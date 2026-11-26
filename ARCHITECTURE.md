@@ -1174,6 +1174,92 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
     that new compiler warnings reach the matrix first; see tests/README.md.
   - *Decomposition (2026-10-28):* STEP-M13-010 … 060 in order; 020, 030
     and 040 depend on 010 only and may interleave within the WIP limit.
+- **M14 — firmware 1.3.1: `encedo-hem-c-api` 2.0.0** *(planned by user
+  decision 2026-11-26; high-level plan only — no REQ drafted or revised,
+  no step created yet; decomposition per REQUIREMENTS-MANAGEMENT §5.3
+  follows)*. The SDK moves to the HEM REST API of firmware 1.3.1.
+  - **Decisions (user, 2026-11-26):**
+    - Firmware 1.2.2 is no longer supported: the SDK targets 1.3.x only;
+      the tags and releases up to 1.2.1 remain for 1.2.2 devices. All
+      releases before this one were internal.
+    - The version is **2.0.0** (public structs, limits and formats
+      change; the 1.0 ABI freeze of REQ-API-008 ends here).
+    - The first release candidate carries all of phases 1–6 below.
+    - Everything up to the release candidate is developed and verified on
+      a virtual HEM; only the final validation uses a physical device.
+  - **Sources, in order of precedence:** the firmware's
+    `docs/openapi_1.3.1.yaml` (encedo_firmware, tag `1.3.1`, 38b47c5f) is
+    the contract; `docs/HEM_API_reference_1.3.x` is secondary, read with
+    `docs/openapi_1.3.1_vs_HEM_API_reference_1.3.x.md` (about 60 places
+    where it is wrong or incomplete). The virtual HEM is
+    [hem-playground](https://github.com/encedo/hem-playground); the
+    development module reports `v1.3.2-sim`, so it is the test vehicle,
+    not the contract — every difference from the OpenAPI is logged, and
+    the physical validation settles it. Starting point: the study of
+    2026-11-15 (24 live tests on the virtual HEM: 11 pass, 13 fail).
+  - **Phase 1 — baseline and harness:** the live suite re-run on the
+    virtual HEM for a fresh failure list; the `my.ence.do` host name pins
+    leave the tests; the OpenAPI-vs-simulator difference log starts.
+  - **Phase 2 — fixes where the SDK is wrong on 1.3.x:**
+    - `ehem_verify`, `ehem_hmac_verify`, `ehem_mldsa_verify` read
+      `{"verified": …}` (today: OK for invalid input);
+    - ECDH-derived cipher / wrap send `hkdf_ctx` (+ `hkdf_salt`) instead
+      of the ignored `ctx`;
+    - ECDSA signatures are raw `r || s`, not DER (sign, verify,
+      `keytype.c`);
+    - AES-GCM IV is 12 bytes;
+    - `ehem_system_config` without `devid`;
+    - status mapping: not found 404, bad input 400, device state / busy
+      409, 406 = storage or operation failure.
+  - **Phase 3 — changed behaviour of bound endpoints:**
+    - keymgmt: `get` returns the list-style record; label / descr limits
+      64 / 128; `update` field by field; key mode `ECDH_RAW`; reserved
+      `descr` prefix `EXTAID`; `derive` redesigned; a stored AES key must
+      match the `alg` size;
+    - auth: device policy (`raw_ecdh_enabled`, `pubkey_in_list`) set once
+      at `auth/init`; exact-match scopes, `scope` arrays; token lifetime
+      5 min default, 12 h cap; `ext/request` `ctx` bound into the reply;
+      user-key change with a user token needs the proof of the current
+      password;
+    - system / logger: 409 while software is installed or the disks are
+      formatted; `logger/key` `nonce_signed` over a labelled nonce; audit
+      log format v2; new `status` fields (`keystore`, …);
+    - transport: keep-alive honoured, strict base64 — checked, little or
+      no change expected.
+  - **Phase 4 — new endpoints:** `crypto/random` (replaces the IV-harvest
+    emulation of `ehem_random`; the MFW `misc/rnd` item closes),
+    `crypto/kdf`, `hmac/otp`, X-Wing encaps / decaps, HPKE seal / open,
+    `defrag/check` / `start`, POST attestation and GET with a nonce,
+    `keymgmt/list/…/pubkey`, `logger/key/<nonce>`, the `logger/list`
+    limit. The `system/upgrade` family, provisioning and `diag/*` stay in
+    BACKLOG.md.
+  - **Phase 5 — docs:** `docs/COVERAGE.md` rebuilt against the OpenAPI
+    (was: the 1.2.2 doc pages); KNOWN-ISSUES swept, each 1.2.2 entry
+    re-checked; API-GUIDE, README; the MFW list re-swept.
+  - **Phase 6 — a virtual HEM in GitHub CI:** the live suite runs in CI
+    against a virtual HEM (REQ-TEST-002 and REQ-BUILD-002 are revised).
+    Simultaneous CI runs must not share one module unprotected (the test
+    setups sweep `EHEMTEST` keys). Two shapes:
+    - *an experiment first, before the release candidate:* hem-playground
+      self-hosted inside the job (Docker Compose, a fresh seeded module
+      per run) — tried on the dev host, then in a CI job. It needs no
+      pool and no locking and would make init / wipe testable; open
+      points: build time per job, the `.env` it needs, the check-in to
+      `api.encedo.com` that gives a module its clock;
+    - *a pool of hosted modules* (the user provides them; a wipe by API
+      is not available yet) — its management (run-namespaced `EHEMTEST`
+      labels, an `exclusive` test label, a manifest of modules and their
+      init profiles, a slot per run) is left for later (user decision
+      2026-11-26) and decided after the experiment.
+  - **Phase 7 — release candidate:** gate step — unit and live suites
+    green on the virtual HEM, in CI; `v2.0.0-rc1` through the release
+    workflow.
+  - **Phase 8 — physical validation and release:** the physical HEM is
+    upgraded to 1.3.1, wiped and initialised again (1.3.1 does not read a
+    key storage written by earlier firmware); the full live suite, the
+    disruptive tests and the attended init / wipe runs; fixes and further
+    candidates as needed; then 2.0.0. The encedo-hem-tool pin bump
+    follows in its own repository.
 - **MFW — firmware-pending** *(created by user decision 2026-08-07: one
   generic future milestone for every feature that is documented — or
   shipped dormant — but MISSING from the running firmware; nothing here
