@@ -8,17 +8,17 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-080 DONE — system status, version and config on firmware 1.3.1. "
-    "ehem_config_info loses devid (required core: hostname + user) and gains policy (EHEM_POLICY_* bitmask), "
-    "eid_sign and http_dosprot_mode; ehem_status_info gains cc_mode, logger, defrag, keystore; ehem_version_info "
-    "gains fwc, blc and the parsed fw_major / fw_minor / fw_patch; EHEM_FLS_* constants; the explicit "
-    "ehem_system_check_firmware (REQ-SYS-015: UNSUPPORTED below 1.3.0, no automatic probe); certificate chains "
-    "canonicalised (CR / LF / space stripped, then strict base64). Proof: ./dev ci gcc + clang 40/40 on both "
-    "backends, ASan 40/40, the gates, MinGW -fsyntax-only; the virtual HEM: test_system_live and test_config_live "
-    "green (the latter both ways for REQ-TEST-009), the live suite 9 pass / 12 fail (was 8 / 13). Status changes: "
-    "REQ-SYS-001 / 002 / 004 needs-reverify → implemented, REQ-SYS-015 approved → implemented; their physical "
-    "criteria are carried by STEP-M14-310. STEP-M14-040 is in doing (its own worktree). Same day, earlier: "
-    "STEP-M14-030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-040 DONE — the verify calls fail closed on firmware 1.3.1. ehem_verify, "
+    "ehem_hmac_verify and ehem_mldsa_verify read the device's boolean `verified` through one strict helper (exactly one "
+    "JSON object, one `verified` member): true → EHEM_OK, false → EHEM_ERR_VERIFY_FAILED (http_status 200, the REQ's "
+    "detail), anything else → EHEM_ERR_PROTOCOL; the 1.2.2 empty-200 / 406 paths are gone (root cause 1 of the "
+    "study closed). Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, the gates, MinGW "
+    "-fsyntax-only, mutation runs against the old binding; the virtual HEM: test_verify_live, test_hmac_live and "
+    "test_pqc_live green with their negative legs, the live suite 11 pass / 10 fail. One simulator difference "
+    "(L16): mode-0 hmac/verify on an Ed25519 key is 404 on the virtual HEM where the OAS says verified:false — "
+    "both are refusals; the physical unit settles it at STEP-M14-310. REQ-OPS-003 / 005 / 008 stay needs-reverify "
+    "(STEP-M14-050, 100, 220 carry their other parts). STEP-M14-130 is in doing (its own worktree). Same day, "
+    "earlier: STEP-M14-080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
