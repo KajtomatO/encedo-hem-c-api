@@ -62,34 +62,57 @@ numbers. `fwv` is the footer name `APP_NAME` = "Encedo nGINE FW v" +
 The normative statement is unchanged.
 
 **Acceptance criteria:**
-- [ ] `ehem_system_version(ctx, &out)` populates a typed struct with
+- [x] `ehem_system_version(ctx, &out)` populates a typed struct with
       required `hwv`, `fwv`; the bootloader triple `blv`/`blk`/`bls` is
       CONDITIONAL (rev 2 — the firmware emits it only when the bootloader
       footer's publisher matches, `if (bldr != NULL)` in api_system.c, so
       a blv-less response is legal and parses with the triple NULL); the
       documented optional fields are NULL when absent; freed by its
       `ehem_*_free()` (unit tests with canned JSON via fake transport,
-      incl. a blv-less fixture).
-- [ ] Unknown JSON fields are ignored; missing required fields yield
-      `EHEM_ERR_PROTOCOL`.
-- [ ] Rev 3 (unit, tests/unit/test_system.c): the OAS `ppa` example (OAS
+      incl. a blv-less fixture). — 2026-11-27 (STEP-M14-080):
+      tests/unit/test_system.c `test_version_oas_ppa` (every member of the
+      `ppa` example, `sd_csd` / `sd_cid` NULL, one GET without
+      Authorization), `test_version_oas_epa` and
+      `test_version_no_footer_keys` (blv-less replies, the group NULL);
+      ASan / LSan clean.
+- [x] Unknown JSON fields are ignored; missing required fields yield
+      `EHEM_ERR_PROTOCOL`. — 2026-11-27: `test_version_with_blc` (an
+      unknown object member ignored), `test_version_missing_required` (no
+      `hwv` → PROTOCOL naming it), `test_check_firmware_failures_pass_through`
+      (no `fwv` → PROTOCOL naming it).
+- [x] Rev 3 (unit, tests/unit/test_system.c): the OAS `ppa` example (OAS
       1662-1673) parses with `fwc` set and `blc` NULL; a fixture with
       `blc` parses it; the `epa` example (no bootloader group) parses with
       `blv`/`blk`/`bls`/`blc`/`fwc` NULL; a reply without `fwk` / `fws`
-      parses.
-- [ ] Rev 3 (unit): `fw_major` / `fw_minor` / `fw_patch` for "Encedo nGINE
+      parses. — 2026-11-27: `test_version_oas_ppa`, `test_version_with_blc`,
+      `test_version_oas_epa`, `test_version_no_footer_keys`.
+- [x] Rev 3 (unit): `fw_major` / `fw_minor` / `fw_patch` for "Encedo nGINE
       FW v1.3.1" → 1/3/1; "… v1.3.1-sim" → 1/3/1; "… v1.3.2-sim" → 1/3/2;
       "… v1.3.1-DIAG-DEBUG" → 1/3/1; "… v1.2.2-DIAG" → 1/2/2; "garbage",
-      "… v1.3" and an empty string → -1/-1/-1 with `EHEM_OK`.
-- [ ] Rev 3: `include/ehem/system.h` documents `fwc`, `blc`, the
+      "… v1.3" and an empty string → -1/-1/-1 with `EHEM_OK`. —
+      2026-11-27: `test_version_fw_numbers` (15 rows: the eight named here
+      plus v1.3.0, v10.20.30, a bare `v2.0.0`, the last of two tokens, and
+      -1 for `v1.3.1x`, a 'v' right after a letter and a 10-digit run —
+      each through `ehem_system_version` → `EHEM_OK`).
+- [x] Rev 3: `include/ehem/system.h` documents `fwc`, `blc`, the
       `fw_*` members and the corrected `fwk` / `hwv` text; docs/API-GUIDE.md
-      lists them (docs_coverage gate).
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      lists them (docs_coverage gate). — 2026-11-27: the struct comment and
+      members (`fwk` = the footer's X25519 ApplicationPublicKey, not a
+      signing key; `hwv` `PPA rev 2.2` / `EPA rev 1.0 @<slot>` /
+      `devboard`; the fw_* parse rule); the API-GUIDE system index row and
+      the "Migrating from 1.x" struct row; docs_coverage Passed.
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
       tests/integration/test_system_live.c reads the version → `EHEM_OK`,
       `fw_major` 1 and `fw_minor` 3; it prints `blv`, `fwc`, `blc` and no
       longer asserts `blv` non-NULL (the bootloader group is conditional);
       the absence of `fwc` / `blc` on the simulator build is logged in
-      docs/FW-1.3.1-DIFFERENCES.md.
+      docs/FW-1.3.1-DIFFERENCES.md. — 2026-11-27 (STEP-M14-080,
+      `v1.3.1-sim`, under the hem.lock): `test_system_live` green alone and
+      in `./dev test it --virtual` — `fw_major` 1 / `fw_minor` 3 asserted
+      (parsed 1.3.1 from the `-sim` name), `blv=Encedo Secure Bootloader
+      v2.0.2 fwc=(absent) blc=(absent)` printed, no `blv` assert; the
+      version row of docs/FW-1.3.1-DIFFERENCES.md records the missing
+      CIDs.
 - [ ] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade; whether that release image
       reports `fwc` (and `blc`) is recorded here.

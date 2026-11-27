@@ -27,6 +27,7 @@ what 2.0 changes.
 #include <ehem/ehem.h>
 #include <ehem/auth.h>
 #include <ehem/keymgmt.h>
+#include <ehem/system.h>
 #include <stdio.h>
 
 int main(void)
@@ -45,7 +46,10 @@ int main(void)
     rc = ehem_ctx_create("https://my.ence.do", &opts, &ctx);
     if (rc != EHEM_OK) { return 1; }
 
-    rc = ehem_login(ctx, "correct horse battery staple");   /* lazy: no I/O */
+    rc = ehem_system_check_firmware(ctx, NULL);   /* 2.x: firmware 1.3.0+ */
+    if (rc == EHEM_OK) {
+        rc = ehem_login(ctx, "correct horse battery staple");   /* lazy: no I/O */
+    }
     if (rc == EHEM_OK) {
         rc = ehem_key_list_all(ctx, &keys);       /* auth happens HERE */
     }
@@ -379,6 +383,40 @@ Anything beyond these is the caller's policy: the SDK does no generic
 retries (`request_pace_ms` offers optional client-side pacing for
 rate-sensitive devices).
 
+### Firmware compatibility
+
+encedo-hem 2.x speaks the HEM REST API of firmware 1.3.x and supports
+**firmware 1.3.0 and newer**; a device that stays on firmware 1.2.x needs
+encedo-hem 1.2.1 (or older). The SDK never probes the firmware by itself —
+no other call, `ehem_ctx_create()` and `ehem_login()` included, sends the
+request — so a consumer calls **`ehem_system_check_firmware(ctx, out)`**
+once per session, at connect, before any cryptographic work (the example
+above does). It sends one unauthenticated `GET /api/system/version` (any
+device state, plain HTTP allowed) — plus, as for every call, the
+expired-certificate recovery of [Automatic recoveries](#automatic-recoveries)
+when the device's TLS certificate has expired and `no_auto_checkin` is off
+(the three check-in legs, then the `GET` once more) — and reads the version
+from `fwv` — the last `v<major>.<minor>.<patch>` token (each number a run of
+1 to 9 decimal digits), an optional `-<suffix>` such as `-DIAG`, `-DEBUG` or
+the virtual HEM's `-sim` allowed:
+
+| `fwv` | Result |
+|---|---|
+| 1.3.0 or newer (`… v1.3.1`, `… v1.3.1-DIAG`, `… v1.3.2-sim`, `… v1.4.0`, `… v2.0.0`) | `EHEM_OK`; with a non-NULL `out`, `*out` is the `ehem_version_info` (free with `ehem_system_version_free`) — a newer firmware than the SDK knows is the caller's risk |
+| below 1.3.0 (`… v1.2.2-DIAG`) | `EHEM_ERR_UNSUPPORTED`, the detail naming both versions: "device firmware v1.2.2 is not supported by encedo-hem 2.x (requires v1.3.0 or newer; encedo-hem 1.2.1 supports 1.2.x); fwv '…'" |
+| no version token (`garbage`, `… v1.3`, an empty string) | `EHEM_ERR_PROTOCOL`, "system/version: cannot read a firmware version from '<fwv>'" |
+
+Every failure leaves `*out` NULL; a NULL `ctx` is `EHEM_ERR_ARG` with no
+I/O, and a transport or device failure of the request returns as
+`ehem_system_version()` returns it. Why check: against firmware 1.2.x most
+2.x bindings fail loudly (no `verified` member, raw `r || s` signatures
+refused), but an ECDH-derived encryption or wrap would silently run
+without the caller's HKDF context, because 1.2.2 ignores the unknown
+field. Every `ehem_system_version()` reply carries the same parsed numbers
+(`fw_major` / `fw_minor` / `fw_patch`, -1 when `fwv` has no token). The
+live test suite's own firmware gate is stricter — 1.3.x only
+(tests/README.md).
+
 ## Migrating from 1.x
 
 2.0.0 is a major version: the HEM firmware 1.3.x API changes public
@@ -403,6 +441,12 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | Automatic recovery whose check-in the device refuses with 409 (busy; 1.3.1 checks busy on check-in) | the original outcome: `EHEM_ERR_NETWORK` (expired certificate), `EHEM_ERR_SCOPE_DENIED` (RTC 403), `EHEM_ERR_AUTH_FAILED` (drift 401) | `EHEM_ERR_STATE`, `http_status` 409, the original cause in the detail (`tls_expired` stays 1 for the certificate); any other failed check-in keeps the original outcome (the RTC 403's now `EHEM_ERR_DEVICE`) | Wait for the install / format to end and repeat the call |
 | JSON body over 7300 B | sent; the device answered 413 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, nothing sent and no login | Keep per-call inputs within the limit (for example the message of an ML-DSA-87 verify) |
 | `/api/keymgmt/` or `/api/crypto/` on an `http://` context | sent with the bearer; the device answered 418 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, no bearer acquired or sent | Use the `https://` URL; auth and system calls (status, login, wipeout) still work over `http://` |
+| `ehem_config_info.devid` | `char *devid`, a required field: on a firmware 1.3.x device every `ehem_system_config()` failed `EHEM_ERR_PROTOCOL` "missing required field 'devid'" | **removed** — firmware 1.3.0 dropped `devid` (the full HKDF of the MCU UID, low entropy); the required core is `hostname` + `user`; a `devid` in a reply is ignored | Use `instanceid` (present on an initialised device) as the device identity; code that reads `devid` no longer compiles |
+| Firmware check | none | `ehem_system_check_firmware()` — `EHEM_OK` from firmware 1.3.0, `EHEM_ERR_UNSUPPORTED` below, `EHEM_ERR_PROTOCOL` for an unreadable `fwv`; never called automatically ([Firmware compatibility](#firmware-compatibility)) | Call it once per session at connect, before cryptographic work (encedo-hem-tool's `status` / login and an encedo-pkcs11 slot open do) |
+| Status / version / config structs | the firmware 1.2.2 field sets | new members (all library-allocated structs — never size them): `ehem_status_info` `has_cc_mode` / `cc_mode`, `logger`, `defrag`, `keystore`; `ehem_version_info` `fwc`, `blc`, `fw_major` / `fw_minor` / `fw_patch`; `ehem_config_info` `has_policy` / `policy`, `eid_sign`, `has_http_dosprot_mode` / `http_dosprot_mode`; new constants `EHEM_FLS_*` (the `fls_state` bits) and `EHEM_POLICY_*` (the device policy bits); the header comments follow the 1.3.1 contract (`storage` is `"<sectors-1>:<rw\|ro\|->"`, PPA only; `fwk` is the footer's X25519 key) | Recompile; read the new members where they help (`has_policy` and `policy` tell whether raw ECDH and public keys in list / search replies are available) |
+| `ehem_system_config_install_cert()` input | `crt_b64` sent as given — firmware 1.3.x demands strict base64 for `crt`, so a line-wrapped chain (the check-in's `newcrt` may be one) would be its 400 | every CR, LF and space removed, then strict standard base64 required (padded, canonical) — otherwise `EHEM_ERR_ARG`, `http_status` 0, nothing sent | Pass the harvested `newcrt_chain` unchanged; other input must be padded standard base64 |
+| `ehem_system_config_install_cert()` refusals | a 400 carried the validator's payload in `device_payload`; 409 = an install in progress | a 400 arrives with an EMPTY body (`device_payload` NULL): not a certificate, issued for another host name, not matching the stored key, or no stored TLS key; 409 = busy (software install, PPA disk format) or a concurrent configuration save (`{"updated":false}`, the certificate stays imported) → `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE` | Report the cause from the call's documentation, not from the payload; repeat after a 409 |
+| `ehem_cert_inspect()` input | lenient base64 (unpadded or non-canonical accepted; a line break refused) | CR, LF and space removed, then strict base64 — the same reading as the install: an unpadded or non-canonical string is `EHEM_ERR_PROTOCOL` | Pass chains in the form the device accepts |
 
 ## Module index
 
@@ -489,12 +533,15 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 
 | Symbol | What it is |
 |---|---|
-| `ehem_system_status`, `ehem_status_info`, `ehem_system_status_free` | device status (no auth) |
-| `ehem_system_version`, `ehem_version_info`, `ehem_system_version_free` | hw/fw/bootloader identity (bootloader triple conditional) |
+| `ehem_system_status`, `ehem_status_info`, `ehem_system_status_free` | device status (no auth, any device state; the soft brick's 503 → `EHEM_ERR_STATE`): FLS state, CC-mode mask (`has_cc_mode` / `cc_mode`), the 1.3.x fault strings `logger` / `defrag` / `keystore`, PPA disk state (`storage` `"<sectors-1>:<rw\|ro\|->"`, `format`) |
+| `EHEM_FLS_KAT`, `EHEM_FLS_TRNG`, `EHEM_FLS_TEMP`, `EHEM_FLS_INTEGRITY`, `EHEM_FLS_MEMORY`, `EHEM_FLS_STACK`, `EHEM_FLS_REMOTE_LOCK`, `EHEM_FLS_SOFT_BRICK` | the `fls_state` bits (0x01 … 0x80) of status and self-test |
+| `ehem_system_version`, `ehem_version_info`, `ehem_system_version_free` | hw/fw/bootloader identity (bootloader group `blv` / `blk` / `bls` / `blc` conditional; release CIDs `fwc` / `blc` on release builds only; the parsed `fw_major` / `fw_minor` / `fw_patch`, -1 when `fwv` has no version) |
+| `ehem_system_check_firmware` | firmware compatibility check — `EHEM_OK` from 1.3.0, `EHEM_ERR_UNSUPPORTED` below, `EHEM_ERR_PROTOCOL` for an unreadable `fwv`; call once at connect, never automatic ([Firmware compatibility](#firmware-compatibility)) |
 | `ehem_system_checkin`, `ehem_checkin_info`, `ehem_checkin_result_free` | 3-leg cloud check-in relay (resyncs the device clock; harvests the delivered cert chain + current serial) |
-| `ehem_cert_inspect`, `ehem_cert_info`, `ehem_cert_info_free` | read a base64-DER chain's leaf identity |
-| `ehem_system_config`, `ehem_config_info`, `ehem_system_config_free` | typed config read |
-| `ehem_system_config_install_cert`, `ehem_cert_install_info`, `ehem_cert_install_free` | install a TLS certificate (reboot required to load it) |
+| `ehem_cert_inspect`, `ehem_cert_info`, `ehem_cert_info_free` | read a base64-DER chain's leaf identity (CR / LF / space removed, then strict base64) |
+| `ehem_system_config`, `ehem_config_info`, `ehem_system_config_free` | typed config read without `devid` (gone in firmware 1.3.0; `instanceid` is the identity): device policy, `eid_sign`, DoS-protection mode; each call mints a single-use `nonce` on the device |
+| `EHEM_POLICY_RAW_ECDH_ENABLED`, `EHEM_POLICY_PUBKEY_IN_SEARCH`, `EHEM_POLICY_PUBKEY_IN_LIST` | the device policy bits of `ehem_config_info.policy` (set once at personalisation) |
+| `ehem_system_config_install_cert`, `ehem_cert_install_info`, `ehem_cert_install_free` | install a TLS certificate (chain canonicalised — CR / LF / space removed, strict base64 else `EHEM_ERR_ARG` with no I/O; reboot required to load it) |
 | `ehem_tls_recover`, `EHEM_DEFAULT_REGISTER_URL` | full TLS restoration via the provisioning cloud (post-wipe) |
 | `ehem_system_reboot` | reboot (drops the token cache) |
 | `ehem_system_wipeout` | factory reset — IRREVERSIBLE: erases config, keys, logs and TLS material; drops the session (attended-only verification) |

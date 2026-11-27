@@ -85,30 +85,60 @@ HEM cannot produce on demand, so they are unit-proven only. The
 normative statement is unchanged.
 
 **Acceptance criteria:**
-- [ ] `ehem_system_status(ctx, &out)` populates a typed struct from the
+- [x] `ehem_system_status(ctx, &out)` populates a typed struct from the
       1.3.x reply fields, with optional fields carrying a present/absent
       indication; freed by its `ehem_*_free()` (unit test with canned JSON
       via fake transport) — rev 3: the fixtures are the OAS `ppa` and
       `epaFresh` examples (OAS 1581-1602) plus a variant with
       `logger:"queue"`, `defrag:"service"`, `keystore:"broken"`; the new
       members are asserted present, and absent (NULL / `has_cc_mode`
-      false) on a reply without them.
-- [ ] Unknown JSON fields are ignored (tolerant parsing, §6); a missing
-      required field yields `EHEM_ERR_PROTOCOL` with detail.
-- [ ] Rev 3: a status 503 → `EHEM_ERR_STATE` with http_status 503 (unit,
+      false) on a reply without them. — 2026-11-27 (STEP-M14-080):
+      tests/unit/test_system.c `test_status_oas_ppa` (the `ppa` example:
+      storage `7811071:rw` / `7811071:-`, ts / time, `has_cc_mode` true /
+      0, every conditional member absent), `test_status_oas_epa_fresh`
+      (`inited` / `https` present false, `hostname`, no storage, integer
+      `temp` 29), `test_status_fault_fields` (`logger` `queue`, `defrag`
+      `service`, `keystore` `broken`, `format` `done`, `cc_mode` 3,
+      `fls_state` = `EHEM_FLS_REMOTE_LOCK | EHEM_FLS_INTEGRITY`, storage
+      `0:-`, `fw_upgrade` true, `tts` false), `test_status_minimal_optionals_absent`
+      (the three strings NULL, `has_cc_mode` false); ASan / LSan clean
+      (`./dev test asan`).
+- [x] Unknown JSON fields are ignored (tolerant parsing, §6); a missing
+      required field yields `EHEM_ERR_PROTOCOL` with detail. — 2026-11-27:
+      `test_status_oas_ppa` (a `repo_stats` object and an unknown array
+      ignored), `test_status_missing_required` (no `uptime` → PROTOCOL
+      naming it, `*out` NULL), `test_status_malformed_json`.
+- [x] Rev 3: a status 503 → `EHEM_ERR_STATE` with http_status 503 (unit,
       REQ-API-013 table); the request carries no Authorization header
-      (unit, recorded request).
-- [ ] Rev 3: `include/ehem/system.h` defines the eight `EHEM_FLS_*`
+      (unit, recorded request). — 2026-11-27: `test_status_503_soft_brick`
+      (STATE, 503, no payload, "soft brick" in the detail, one GET without
+      Authorization); the header absence also in `test_status_oas_ppa`.
+- [x] Rev 3: `include/ehem/system.h` defines the eight `EHEM_FLS_*`
       constants with the OAS bit meanings and documents the corrected
       `storage` / `format` / `inited` / `tts` / `fw_upgrade` / `hostname`
       semantics; docs/API-GUIDE.md lists the new members and constants
-      (docs_coverage gate).
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      (docs_coverage gate). — 2026-11-27: the constants 0x01 … 0x80 with
+      their meanings above `ehem_status_info` (values pinned by
+      `test_fls_constants`), the member comments rewritten (storage
+      `"<sectors-1>:<rw|ro|->"` PPA only and `"0:-"` early; `format` PPA
+      only, busy until `done` after init; `inited` / `tts` only false,
+      `fw_upgrade` only true, `https` only on plain HTTP; `hostname` by the
+      Host header); the API-GUIDE system index and "Migrating from 1.x"
+      rows; docs_coverage Passed on every matrix leg.
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
       `ehem_system_status` → `EHEM_OK`; `has_cc_mode` true; on a PPA-like
       module `storage` has two entries matching `^\d+:(rw|ro|-)$`;
       tests/integration/test_system_live.c prints `cc_mode`, `logger`,
       `defrag`, `keystore`; an OAS-vs-virtual-HEM difference (for example
-      a missing `cc_mode`) is logged in docs/FW-1.3.1-DIFFERENCES.md.
+      a missing `cc_mode`) is logged in docs/FW-1.3.1-DIFFERENCES.md. —
+      2026-11-27 (STEP-M14-080, `v1.3.1-sim`, under the hem.lock):
+      `test_system_live` green alone and in `./dev test it --virtual` —
+      `has_cc_mode` asserted (0), `hwv` `PPA rev 2.2` so the two storage
+      entries were checked against the pattern (both `<n>:-`), the line
+      `fls_state=0 cc_mode=0 logger=(absent) defrag=(absent)
+      keystore=(absent) format=done hostname=(absent)` printed; no
+      difference — the status row of docs/FW-1.3.1-DIFFERENCES.md records
+      the reply (`cc_mode` present, no fault strings, `format` `done`).
 - [ ] Physical validation (STEP-M14-310): the same live test passes on
       the physical device after its 1.3.1 upgrade.
 

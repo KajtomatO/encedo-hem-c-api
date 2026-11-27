@@ -68,13 +68,22 @@ virtual HEM for exactly that reason (and on the removed `devid`). The
 - [x] `grep -rn 'my\.ence\.do' tests/integration tests/disruptive` finds no
       assertion or comparison (comments that name the product default are
       allowed and listed in the step evidence).
-      *(2026-11-27: one line, a comment — test_config_live.c:57, the factory
+      *(2026-11-27: one line, a comment — test_config_live.c:57 (:60 since
+      STEP-M14-080's edit of the file; still the only hit), the factory
       defaults by build (OAS 42); the config and check-in pins are gone —
       STEP-M14-010 evidence.)*
-- [ ] test_config_live: host name compared with `EHEM_TEST_HOSTNAME` when
+- [x] test_config_live: host name compared with `EHEM_TEST_HOSTNAME` when
       set, else non-empty and printed; no `devid` assertion. Live on the
       virtual HEM once with the variable unset and once set to the
       module's configured host name.
+      *(2026-11-27: the devid assert and print are gone with the member
+      (REQ-SYS-004 rev 5); live on the virtual HEM `v1.3.1-sim` under the
+      hem.lock — unset: `test_config_hostname` green, the host name
+      non-empty and printed ("EHEM_TEST_HOSTNAME unset"); set to the
+      module's configured host name (read from the device in the unset
+      run, kept out of tracked files): green, "== EHEM_TEST_HOSTNAME";
+      all 3 functions green both times; a control run with a wrong name
+      failed the comparison — STEP-M14-080 evidence.)*
 - [x] test_checkin_live: the harvested leaf's identity compared as above
       or skipped with a note; live on the virtual HEM both ways.
       *(2026-11-27: the leaf CN is compared by the device's rule

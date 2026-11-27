@@ -89,6 +89,7 @@ ehem_signature_free
 ehem_storage_lock
 ehem_storage_unlock
 ehem_system_attestation
+ehem_system_check_firmware
 ehem_system_checkin
 ehem_system_config
 ehem_system_config_free

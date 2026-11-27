@@ -2,9 +2,14 @@
  * test_config.c — the system config + reboot bindings (REQ-SYS-004, REQ-SYS-005)
  * driven offline through the fake transport.
  *
- * verifies: REQ-SYS-004 (GET /api/system/config typed + tolerant parse, scope
- *           system:config, cert-install POST body {"tls":{"crt":…}} +
- *           updated/reboot_required, 400/409 mapping, _free NULL-safe),
+ * verifies: REQ-SYS-004 (GET /api/system/config typed + tolerant parse of the
+ *           firmware 1.3.1 reply — the OAS `ppa` / `epa` examples, no devid,
+ *           required core hostname + user, the policy bits, eid_sign,
+ *           dosprot — scope system:config, config GET 409 → STATE;
+ *           cert-install POST body {"tls":{"crt":…}} with the chain
+ *           canonicalised (CR / LF / space removed, strict base64 else ARG
+ *           with no I/O) + updated/reboot_required, the empty-body 400 /
+ *           409 / 500 mapping, _free NULL-safe),
  *           REQ-API-013 (the 2.0 device table: install-cert 400 → ARG, 409 →
  *           STATE, shutdown 409 → STATE, each with the device status),
  *           REQ-SYS-005 (reboot: authenticated GET, accepts the empty 200 the
@@ -30,6 +35,7 @@
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <cmocka.h>
 
@@ -40,6 +46,7 @@
 #include "ejwt.h"             /* internal: base64url encoder for crafted tokens */
 #include "transport.h"
 #include "fake_transport.h"
+#include "fixtures/cert_fixture.h"
 #include "fixtures/ejwt_login_vector.h"
 
 /* The login challenge the fake device serves (fixture inputs). */
@@ -99,18 +106,39 @@ static ehem_ctx *logged_in_ctx(ehem_transport *fake)
 /* config GET (REQ-SYS-004)                                                   */
 /* -------------------------------------------------------------------------- */
 
+/* OAS 1.3.1 2078-2104 — config example `ppa` (PPA, initialised; no devid —
+ * removed in 1.3.0). */
 static const char CONFIG_FULL[] =
-    "{\"iat\":1769356977,\"uts\":1769356978,\"devid\":\"3dfd39eb56787905\","
-    "\"eid\":\"EIDBASE64\",\"eid_sign\":\"SIGN\",\"user\":\"usb C\","
-    "\"email\":\"\",\"hostname\":\"my.ence.do\",\"dnsd\":false,"
-    "\"trusted_ts\":true,\"trusted_backend\":true,\"allow_keysearch\":true,"
-    "\"origin\":\"*\",\"ctx\":0,\"ip\":\"192.168.7.1/24\","
-    "\"http_option_hsts\":false,\"http_option_dosprot_mode\":0,"
-    "\"genuine_id\":\"0123fd3c60540abbee\",\"instanceid\":\"uuid-1\","
-    "\"storage_mode\":81,\"storage_disk0size\":8388607,"
-    "\"storage_capacity\":242753531,"
-    "\"spk\":\"SESSIONKEY\",\"nonce\":\"SESSIONNONCE\"}";
+    "{\"iat\":1790000000,\"uts\":1792900000,"
+    "\"instanceid\":\"378a463a-70a8-4d52-b199-b20cc4b8833c\","
+    "\"eid\":\"2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs=\","
+    "\"eid_sign\":\"FgGbp8ddkg5JjxKlt36pUNHKKQQs6W8nU2mM1kVXc2M=\","
+    "\"user\":\"John Doe\",\"email\":\"john@example.com\","
+    "\"hostname\":\"my.ence.do\",\"dnsd\":true,\"trusted_ts\":false,"
+    "\"trusted_backend\":true,\"allow_keysearch\":false,"
+    "\"policy\":[\"raw_ecdh_enabled\"],\"origin\":\"*\",\"ctx\":0,"
+    "\"ip\":\"192.168.7.1/24\",\"http_option_hsts\":false,"
+    "\"http_option_dosprot_mode\":0,\"genuine_id\":\"0123a5f61c9e2d4bee\","
+    "\"storage_mode\":163,\"storage_disk0size\":1000000,"
+    "\"storage_capacity\":15622140,"
+    "\"spk\":\"6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=\","
+    "\"nonce\":\"oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0=\"}";
 
+/* OAS 1.3.1 2105-2127 — config example `epa` (no PPA-only fields; policy []). */
+static const char CONFIG_EPA[] =
+    "{\"iat\":1790000000,\"uts\":1792900000,"
+    "\"instanceid\":\"9c1f5e2a-0b7d-4c3e-8f21-5a6b7c8d9e0f\","
+    "\"eid\":\"2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs=\","
+    "\"eid_sign\":\"FgGbp8ddkg5JjxKlt36pUNHKKQQs6W8nU2mM1kVXc2M=\","
+    "\"user\":\"hsm-operator\",\"email\":\"ops@example.com\","
+    "\"hostname\":\"epa117.cloud.ence.do\",\"dnsd\":false,\"trusted_ts\":true,"
+    "\"trusted_backend\":true,\"allow_keysearch\":true,\"policy\":[],"
+    "\"origin\":\"*\",\"ctx\":0,\"ip\":\"192.168.103.1/24\","
+    "\"http_option_hsts\":true,\"http_option_dosprot_mode\":2,"
+    "\"spk\":\"6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=\","
+    "\"nonce\":\"oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0=\"}";
+
+/* verifies: REQ-SYS-004 — the OAS `ppa` example, every member. */
 static void test_config_get_full(void **state)
 {
     (void)state;
@@ -127,31 +155,36 @@ static void test_config_get_full(void **state)
     assert_non_null(cfg);
 
     /* Required core. */
-    assert_string_equal(cfg->devid, "3dfd39eb56787905");
     assert_string_equal(cfg->hostname, "my.ence.do");
-    assert_string_equal(cfg->user, "usb C");
+    assert_string_equal(cfg->user, "John Doe");
 
-    /* Optional strings (email is present-but-empty). */
-    assert_string_equal(cfg->email, "");
-    assert_string_equal(cfg->eid, "EIDBASE64");
-    assert_string_equal(cfg->instanceid, "uuid-1");
+    /* Optional strings. */
+    assert_string_equal(cfg->email, "john@example.com");
+    assert_string_equal(cfg->eid, "2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs=");
+    assert_string_equal(cfg->eid_sign, "FgGbp8ddkg5JjxKlt36pUNHKKQQs6W8nU2mM1kVXc2M=");
+    assert_string_equal(cfg->instanceid, "378a463a-70a8-4d52-b199-b20cc4b8833c");
     assert_string_equal(cfg->origin, "*");
     assert_string_equal(cfg->ip, "192.168.7.1/24");
-    assert_string_equal(cfg->genuine_id, "0123fd3c60540abbee");
+    assert_string_equal(cfg->genuine_id, "0123a5f61c9e2d4bee");
 
     /* Optional numbers. */
-    assert_true(cfg->has_iat);               assert_int_equal(cfg->iat, 1769356977);
-    assert_true(cfg->has_uts);               assert_int_equal(cfg->uts, 1769356978);
+    assert_true(cfg->has_iat);               assert_int_equal(cfg->iat, 1790000000);
+    assert_true(cfg->has_uts);               assert_int_equal(cfg->uts, 1792900000);
     assert_true(cfg->has_ctx);               assert_int_equal(cfg->ctx, 0);
-    assert_true(cfg->has_storage_mode);      assert_int_equal(cfg->storage_mode, 81);
-    assert_true(cfg->has_storage_disk0size); assert_int_equal(cfg->storage_disk0size, 8388607);
-    assert_true(cfg->has_storage_capacity);  assert_int_equal(cfg->storage_capacity, 242753531);
+    assert_true(cfg->has_storage_mode);      assert_int_equal(cfg->storage_mode, 163);
+    assert_true(cfg->has_storage_disk0size); assert_int_equal(cfg->storage_disk0size, 1000000);
+    assert_true(cfg->has_storage_capacity);  assert_int_equal(cfg->storage_capacity, 15622140);
+    assert_true(cfg->has_http_dosprot_mode); assert_int_equal(cfg->http_dosprot_mode, 0);
+
+    /* Device policy: ["raw_ecdh_enabled"] → the one bit. */
+    assert_true(cfg->has_policy);
+    assert_int_equal(cfg->policy, EHEM_POLICY_RAW_ECDH_ENABLED);
 
     /* Optional booleans. */
-    assert_true(cfg->has_dnsd);            assert_false(cfg->dnsd);
-    assert_true(cfg->has_trusted_ts);      assert_true(cfg->trusted_ts);
+    assert_true(cfg->has_dnsd);            assert_true(cfg->dnsd);
+    assert_true(cfg->has_trusted_ts);      assert_false(cfg->trusted_ts);
     assert_true(cfg->has_trusted_backend); assert_true(cfg->trusted_backend);
-    assert_true(cfg->has_allow_keysearch); assert_true(cfg->allow_keysearch);
+    assert_true(cfg->has_allow_keysearch); assert_false(cfg->allow_keysearch);
     assert_true(cfg->has_http_hsts);       assert_false(cfg->http_hsts);
 
     /* The scoped GET carries a bearer; the challenge GET did not. */
@@ -166,7 +199,65 @@ static void test_config_get_full(void **state)
     fake_transport_free(fake);
 }
 
-/* Minimal response: only the required core; optionals absent. */
+/* verifies: REQ-SYS-004 — the OAS `epa` example: policy [] → has_policy true
+ * and 0; dosprot 2; the PPA-only members absent. */
+static void test_config_get_epa(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "epa");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CONFIG_EPA), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_config_info *cfg = NULL;
+    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_OK);
+    assert_non_null(cfg);
+    assert_string_equal(cfg->hostname, "epa117.cloud.ence.do");
+    assert_string_equal(cfg->user, "hsm-operator");
+    assert_true(cfg->has_policy);
+    assert_int_equal(cfg->policy, 0);
+    assert_true(cfg->has_http_dosprot_mode);
+    assert_int_equal(cfg->http_dosprot_mode, 2);
+    assert_null(cfg->genuine_id);
+    assert_false(cfg->has_storage_mode);
+    assert_false(cfg->has_storage_disk0size);
+    assert_false(cfg->has_storage_capacity);
+
+    ehem_system_config_free(cfg);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-004 — a reply that still carries `devid` (a 1.2.x-era
+ * body) parses; the field is ignored like any unknown one. */
+static void test_config_devid_ignored(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "dev");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"devid\":\"3dfd39eb56787905\",\"hostname\":\"H\",\"user\":\"U\"}"), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_config_info *cfg = NULL;
+    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_OK);
+    assert_non_null(cfg);
+    assert_string_equal(cfg->hostname, "H");
+    assert_string_equal(cfg->user, "U");
+
+    ehem_system_config_free(cfg);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Minimal response: only the required core (hostname + user); optionals
+ * absent — the 1.3.x members too. */
 static void test_config_get_minimal(void **state)
 {
     (void)state;
@@ -176,29 +267,34 @@ static void test_config_get_minimal(void **state)
     assert_non_null(fake);
     push_login(fake, "min");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"devid\":\"D\",\"hostname\":\"H\",\"user\":\"U\"}"), 0);
+        "{\"hostname\":\"H\",\"user\":\"U\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_config_info *cfg = NULL;
     assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_OK);
     assert_non_null(cfg);
 
-    assert_string_equal(cfg->devid, "D");
     assert_string_equal(cfg->hostname, "H");
     assert_string_equal(cfg->user, "U");
     assert_null(cfg->email);
     assert_null(cfg->ip);
+    assert_null(cfg->eid_sign);
+    assert_null(cfg->instanceid);
     assert_false(cfg->has_iat);
     assert_false(cfg->has_ctx);
     assert_false(cfg->has_dnsd);
     assert_false(cfg->has_http_hsts);
+    assert_false(cfg->has_http_dosprot_mode);
+    assert_false(cfg->has_policy);
+    assert_int_equal(cfg->policy, 0);
 
     ehem_system_config_free(cfg);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* A missing required field is EHEM_ERR_PROTOCOL with detail. */
+/* A missing required field (user, then hostname) is EHEM_ERR_PROTOCOL naming
+ * it. verifies: REQ-SYS-004 */
 static void test_config_missing_required(void **state)
 {
     (void)state;
@@ -208,13 +304,131 @@ static void test_config_missing_required(void **state)
     assert_non_null(fake);
     push_login(fake, "bad");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"devid\":\"D\",\"hostname\":\"H\"}"), 0);   /* no "user" */
+        "{\"hostname\":\"H\",\"instanceid\":\"I\"}"), 0);   /* no "user" */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"user\":\"U\",\"instanceid\":\"I\"}"), 0);       /* no "hostname" */
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_config_info *cfg = NULL;
     assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_ERR_PROTOCOL);
     assert_null(cfg);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "user"));
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "'user'"));
+
+    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_ERR_PROTOCOL);
+    assert_null(cfg);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "'hostname'"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-004 — the policy array → EHEM_POLICY_* bits: all three →
+ * 0x7; an unknown name next to a known one → only the known bit; a
+ * non-string element ignored; a non-array → has_policy false. */
+static void test_config_policy_variants(void **state)
+{
+    (void)state;
+    static const struct {
+        const char *body;
+        bool        has;
+        unsigned    bits;
+    } cases[] = {
+        { "{\"hostname\":\"H\",\"user\":\"U\",\"policy\":[\"raw_ecdh_enabled\","
+          "\"pubkey_in_search\",\"pubkey_in_list\"]}", true, 0x7u },
+        { "{\"hostname\":\"H\",\"user\":\"U\",\"policy\":[\"future_policy\","
+          "\"pubkey_in_list\"]}", true, EHEM_POLICY_PUBKEY_IN_LIST },
+        { "{\"hostname\":\"H\",\"user\":\"U\",\"policy\":[42,"
+          "\"pubkey_in_search\"]}", true, EHEM_POLICY_PUBKEY_IN_SEARCH },
+        { "{\"hostname\":\"H\",\"user\":\"U\",\"policy\":[]}", true, 0u },
+        { "{\"hostname\":\"H\",\"user\":\"U\",\"policy\":\"raw_ecdh_enabled\"}",
+          false, 0u },
+    };
+    size_t i;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "pol");
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      cases[i].body), 0);
+    }
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        ehem_config_info *cfg = NULL;
+        assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_OK);
+        assert_non_null(cfg);
+        if (cfg->has_policy != cases[i].has || cfg->policy != cases[i].bits) {
+            fail_msg("case %u: has_policy %d policy 0x%x, want %d 0x%x",
+                     (unsigned)i, (int)cfg->has_policy, cfg->policy,
+                     (int)cases[i].has, cases[i].bits);
+        }
+        ehem_system_config_free(cfg);
+    }
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-004 — the policy bit values (shared with the init
+ * parameters, D9). */
+static void test_policy_constants(void **state)
+{
+    (void)state;
+    assert_int_equal(EHEM_POLICY_RAW_ECDH_ENABLED, 0x1u);
+    assert_int_equal(EHEM_POLICY_PUBKEY_IN_SEARCH, 0x2u);
+    assert_int_equal(EHEM_POLICY_PUBKEY_IN_LIST, 0x4u);
+}
+
+/* verifies: REQ-SYS-004 — both config calls declare scope system:config: a
+ * device 403 (empty body, OAS 1.3.1 2136-2139 / 2484-2490) names it. */
+static void test_config_calls_declare_system_config(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "c403");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_config_info *cfg = NULL;
+    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_ERR_SCOPE_DENIED);
+    assert_null(cfg);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'system:config'"));
+    assert_int_equal(ehem_system_config_install_cert(ctx, "Q1JU", NULL),
+                     EHEM_ERR_SCOPE_DENIED);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'system:config'"));
+    assert_string_equal(fake_transport_request(fake, 2)->path, "/api/system/config");
+    assert_int_equal(fake_transport_request(fake, 3)->method, EHEM_HTTP_POST);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-004 — config GET while the device is busy (software
+ * install / disk format): an empty 409 → EHEM_ERR_STATE (REQ-API-013). */
+static void test_config_get_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "c409");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_config_info *cfg = (ehem_config_info *)0x1;
+    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_ERR_STATE);
+    assert_null(cfg);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_null(ehem_last_error(ctx)->device_payload);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -238,7 +452,7 @@ static void test_install_cert_body_and_flags(void **state)
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_cert_install_info *res = NULL;
     assert_int_equal(
-        ehem_system_config_install_cert(ctx, "TESTCERTB64", &res), EHEM_OK);
+        ehem_system_config_install_cert(ctx, "VEVTVENFUlQ=", &res), EHEM_OK);
     assert_non_null(res);
     assert_true(res->updated);
     assert_true(res->reboot_required);
@@ -248,7 +462,7 @@ static void test_install_cert_body_and_flags(void **state)
     assert_int_equal(post->method, EHEM_HTTP_POST);
     assert_string_equal(post->path, "/api/system/config");
     assert_non_null(post->body);
-    assert_string_equal((const char *)post->body, "{\"tls\":{\"crt\":\"TESTCERTB64\"}}");
+    assert_string_equal((const char *)post->body, "{\"tls\":{\"crt\":\"VEVTVENFUlQ=\"}}");
     assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
     assert_string_equal(fake_transport_request_header(fake, 2, "Content-Type"),
                         "application/json");
@@ -273,12 +487,130 @@ static void test_install_cert_no_reboot_and_null_out(void **state)
     ehem_ctx *ctx = logged_in_ctx(fake);
     /* NULL out is allowed (caller doesn't need the flags). */
     assert_int_equal(
-        ehem_system_config_install_cert(ctx, "C", NULL), EHEM_OK);
+        ehem_system_config_install_cert(ctx, "Q1JU", NULL), EHEM_OK);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-SYS-004 (D26) — a chain wrapped with CR LF line breaks and
+ * spaces (the check-in's newcrt form) is sent with every CR, LF and space
+ * removed. */
+static void test_install_cert_wrapped_chain_canonicalised(void **state)
+{
+    (void)state;
+    static const char leaf[] = EHEM_FX_LEAF_B64;
+    char wrapped[sizeof leaf * 2];
+    char expect[sizeof leaf + 32];
+    size_t i;
+    size_t o = 0;
+    set_now(EJWT_FX_NOW);
+
+    /* " <64 chars>\r\n <64 chars>\r\n ... " — PEM-style wrapping plus the
+     * spaces a provisioning chain may carry. */
+    wrapped[o++] = ' ';
+    for (i = 0; leaf[i] != '\0'; i++) {
+        wrapped[o++] = leaf[i];
+        if ((i + 1) % 64 == 0) {
+            wrapped[o++] = '\r';
+            wrapped[o++] = '\n';
+            wrapped[o++] = ' ';
+        }
+    }
+    wrapped[o++] = '\n';
+    wrapped[o] = '\0';
+    assert_true(o < sizeof wrapped);
+    snprintf(expect, sizeof expect, "{\"tls\":{\"crt\":\"%s\"}}", leaf);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "wrap");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"updated\":true,\"reboot_required\":true}"), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_cert_install_info *res = NULL;
+    assert_int_equal(ehem_system_config_install_cert(ctx, wrapped, &res),
+                     EHEM_OK);
+    assert_non_null(res);
+    assert_true(res->updated && res->reboot_required);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        expect);
+
+    ehem_cert_install_free(res);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-004 (D26) — a chain that is not strict base64 after the
+ * CR / LF / space removal (bad padding, a non-alphabet character, empty) is
+ * EHEM_ERR_ARG with http_status 0 and zero transport calls (no login
+ * either). */
+static void test_install_cert_not_strict_refused(void **state)
+{
+    (void)state;
+    static const char *const bad[] = {
+        "Zg=",            /* length not a multiple of 4 */
+        "Zh==",           /* non-canonical last character */
+        "Zg",             /* padding missing */
+        "Z-==",           /* base64url alphabet */
+        "Zg==\t",         /* a tab is not removed */
+        "Zm9v!A==",       /* non-alphabet character */
+        "Zg==Zg==",       /* '=' inside */
+        "",               /* empty */
+        " \r\n \r\n",     /* empty after the removal */
+    };
+    size_t i;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        ehem_cert_install_info *res = (ehem_cert_install_info *)0x1;
+        if (ehem_system_config_install_cert(ctx, bad[i], &res) != EHEM_ERR_ARG) {
+            fail_msg("case %u not refused", (unsigned)i);
+        }
+        assert_null(res);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_non_null(strstr(ehem_last_error(ctx)->message, "install-cert:"));
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* An oversized chain (the body would exceed the device's 7300 B) is refused
+ * before the login and any I/O (REQ-NET-007's pre-check).
+ * verifies: REQ-SYS-004 */
+static void test_install_cert_oversized_refused(void **state)
+{
+    (void)state;
+    char *chain = malloc(7300 + 1);
+    set_now(EJWT_FX_NOW);
+    assert_non_null(chain);
+    memset(chain, 'A', 7300);          /* strict base64, 7300 chars */
+    chain[7300] = '\0';
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_system_config_install_cert(ctx, chain, NULL),
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "7300"));
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    free(chain);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-004 — a TLS import failure is a 400 with an EMPTY body
+ * (OAS 1.3.1 2280-2282): EHEM_ERR_ARG, told apart from the SDK's own
+ * validation by http_status 400, no device payload (REQ-API-013). */
 static void test_install_cert_400_validator(void **state)
 {
     (void)state;
@@ -287,25 +619,25 @@ static void test_install_cert_400_validator(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "e400");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400,
-        "{\"error\":\"bad certificate\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400, NULL), 0);
 
-    /* A device 400 is rejected input: EHEM_ERR_ARG, told apart from the SDK's
-     * own validation by http_status 400 (verifies: REQ-API-013). */
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_cert_install_info *res = NULL;
     assert_int_equal(
-        ehem_system_config_install_cert(ctx, "C", &res), EHEM_ERR_ARG);
+        ehem_system_config_install_cert(ctx, "Q1JU", &res), EHEM_ERR_ARG);
     assert_null(res);
     assert_int_equal(ehem_last_error(ctx)->http_status, 400);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "rejected input"));
-    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "bad certificate"));
+    assert_null(ehem_last_error(ctx)->device_payload);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-static void test_install_cert_409_in_progress(void **state)
+/* verifies: REQ-SYS-004 — 409 busy (empty body) and 409 {"updated":false}
+ * (a concurrent configuration save) → EHEM_ERR_STATE; 500 (import failure)
+ * → EHEM_ERR_DEVICE (REQ-API-013). */
+static void test_install_cert_409_and_500(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -313,16 +645,31 @@ static void test_install_cert_409_in_progress(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "e409");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409,
-        "{\"error\":\"install in progress\"}"), 0);
+        "{\"updated\":false}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
 
-    /* 409 = device state (busy installing): STATE (verifies: REQ-API-013). */
     ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_cert_install_info *res = (ehem_cert_install_info *)0x1;
+
     assert_int_equal(
-        ehem_system_config_install_cert(ctx, "C", NULL), EHEM_ERR_STATE);
+        ehem_system_config_install_cert(ctx, "Q1JU", &res), EHEM_ERR_STATE);
+    assert_null(res);
     assert_int_equal(ehem_last_error(ctx)->http_status, 409);
-    assert_non_null(strstr(ehem_last_error(ctx)->device_payload,
-                           "install in progress"));
+    assert_null(ehem_last_error(ctx)->device_payload);
+
+    assert_int_equal(
+        ehem_system_config_install_cert(ctx, "Q1JU", NULL), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(ehem_last_error(ctx)->device_payload);
+    assert_string_equal(ehem_last_error(ctx)->device_payload, "{\"updated\":false}");
+
+    res = (ehem_cert_install_info *)0x1;
+    assert_int_equal(
+        ehem_system_config_install_cert(ctx, "Q1JU", &res), EHEM_ERR_DEVICE);
+    assert_null(res);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -807,12 +1154,21 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_config_get_full),
+        cmocka_unit_test(test_config_get_epa),
+        cmocka_unit_test(test_config_devid_ignored),
         cmocka_unit_test(test_config_get_minimal),
         cmocka_unit_test(test_config_missing_required),
+        cmocka_unit_test(test_config_policy_variants),
+        cmocka_unit_test(test_policy_constants),
+        cmocka_unit_test(test_config_calls_declare_system_config),
+        cmocka_unit_test(test_config_get_409_state),
         cmocka_unit_test(test_install_cert_body_and_flags),
         cmocka_unit_test(test_install_cert_no_reboot_and_null_out),
+        cmocka_unit_test(test_install_cert_wrapped_chain_canonicalised),
+        cmocka_unit_test(test_install_cert_not_strict_refused),
+        cmocka_unit_test(test_install_cert_oversized_refused),
         cmocka_unit_test(test_install_cert_400_validator),
-        cmocka_unit_test(test_install_cert_409_in_progress),
+        cmocka_unit_test(test_install_cert_409_and_500),
         cmocka_unit_test(test_reboot_empty_200_drops_cache),
         cmocka_unit_test(test_reboot_403),
         cmocka_unit_test(test_wipeout_200_drops_session),

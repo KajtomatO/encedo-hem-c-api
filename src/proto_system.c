@@ -1,11 +1,11 @@
 /*
  * proto_system.c — bindings for the `system` API group: status, version, the
- * check-in handshake (+ cert harvest), device config, cert install, reboot,
- * and the factory-reset wipeout.
+ * firmware check, the check-in handshake (+ cert harvest), device config,
+ * cert install, reboot, and the factory-reset wipeout.
  *
  * implements: REQ-SYS-001, REQ-SYS-002, REQ-SYS-003, REQ-SYS-004, REQ-SYS-005,
  *             REQ-SYS-007, REQ-SYS-008, REQ-SYS-011, REQ-SYS-013, REQ-SYS-014,
- *             REQ-SYS-006, REQ-API-005
+ *             REQ-SYS-006, REQ-SYS-015, REQ-API-005
  *
  * The first real protocol bindings and the template the rest follow: build a
  * request → send through the shared request path (proto_common, which also
@@ -60,6 +60,15 @@ static bool opt_str(const ehem_json *obj, const char *key, char **dst)
 /* status                                                                     */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * GET /api/system/status reply (firmware 1.3.x SystemStatusReply, OAS 1.3.1
+ * 10008-10135) → ehem_status_info. The SDK's required core stays ctx /
+ * fls_state / uptime / temp (an integer `temp` reads into the double);
+ * `cc_mode` is OAS-required but parsed optional (tolerant parsing,
+ * ARCHITECTURE §6), as are the 1.3.x fault strings logger / defrag /
+ * keystore (firmware api_system.c:216-229 at tag 1.3.1).
+ * implements: REQ-SYS-001
+ */
 static ehem_rc parse_status(ehem_ctx *ctx, const ehem_json *root,
                             ehem_status_info **out)
 {
@@ -71,7 +80,7 @@ static ehem_rc parse_status(ehem_ctx *ctx, const ehem_json *root,
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
 
-    /* Required scalars (always present per the doc). */
+    /* Required scalars (the firmware always emits them). */
     if (!ehem_json_get_int64(root, "ctx", &s->ctx)) {
         missing = "ctx";
     } else if (!ehem_json_get_int64(root, "fls_state", &s->fls_state)) {
@@ -90,12 +99,16 @@ static ehem_rc parse_status(ehem_ctx *ctx, const ehem_json *root,
     /* Optional strings. */
     if (!opt_str(root, "ts", &s->ts) ||
         !opt_str(root, "hostname", &s->hostname) ||
-        !opt_str(root, "format", &s->format)) {
+        !opt_str(root, "format", &s->format) ||
+        !opt_str(root, "logger", &s->logger) ||
+        !opt_str(root, "defrag", &s->defrag) ||
+        !opt_str(root, "keystore", &s->keystore)) {
         goto oom;
     }
 
-    /* Optional number / booleans (has_* distinguishes 0/false from absent). */
+    /* Optional numbers / booleans (has_* distinguishes 0/false from absent). */
     if (ehem_json_get_int64(root, "time", &s->time))          { s->has_time = true; }
+    if (ehem_json_get_int64(root, "cc_mode", &s->cc_mode))    { s->has_cc_mode = true; }
     if (ehem_json_get_bool(root, "fw_upgrade", &s->fw_upgrade)) { s->has_fw_upgrade = true; }
     if (ehem_json_get_bool(root, "inited", &s->inited))        { s->has_inited = true; }
     if (ehem_json_get_bool(root, "https", &s->https))          { s->has_https = true; }
@@ -124,7 +137,7 @@ static ehem_rc parse_status(ehem_ctx *ctx, const ehem_json *root,
         }
     }
 
-    /* NB: no repo_stats here — fw v1.2.2 emits it only from the selftest
+    /* NB: no repo_stats here — the firmware emits it only from the selftest
      * handler (keys `fragmented`/`freeslots`); a status-side parse could
      * never populate and was removed at STEP-M9-015. A repo_stats object in
      * a status body is ignored like any unknown field. */
@@ -171,6 +184,9 @@ void ehem_system_status_free(ehem_status_info *status)
     free(status->ts);
     free(status->hostname);
     free(status->format);
+    free(status->logger);
+    free(status->defrag);
+    free(status->keystore);
     free(status);
 }
 
@@ -178,6 +194,83 @@ void ehem_system_status_free(ehem_status_info *status)
 /* version                                                                    */
 /* -------------------------------------------------------------------------- */
 
+/* Read a run of 1..9 decimal digits at *p into *val and advance *p past it.
+ * Returns false when there is no digit, or more than 9 (an int stays exact). */
+static bool read_version_number(const char **p, int *val)
+{
+    const char *s = *p;
+    int n = 0;
+    int v = 0;
+
+    while (*s >= '0' && *s <= '9') {
+        if (++n > 9) {
+            return false;
+        }
+        v = v * 10 + (*s - '0');
+        s++;
+    }
+    if (n == 0) {
+        return false;
+    }
+    *p = s;
+    *val = v;
+    return true;
+}
+
+static bool is_ascii_alnum(char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+           (c >= 'A' && c <= 'Z');
+}
+
+/*
+ * The firmware version inside `fwv` — the footer name "Encedo nGINE FW v"
+ * APP_VERSION, where DIAG / DEBUG builds append "-DIAG" / "-DEBUG"
+ * (Firmware/src/main.h:41, :69, :74-78 at tag 1.3.1; OAS 1.3.1 1666) and the
+ * virtual HEM "-sim": the LAST token "v<major>.<minor>.<patch>" with the 'v'
+ * at the start or after a character that is not a letter or digit, then the
+ * end, a blank or a "-<suffix>" — the live suite's firmware gate rule
+ * (REQ-TEST-008), with each digit run capped at 9 (read_version_number; a
+ * token with a longer run does not count, the gate has no cap). -1 / -1 / -1
+ * when there is no such token.
+ * implements: REQ-SYS-002
+ */
+static void parse_fw_version(const char *fwv, int *major, int *minor,
+                             int *patch)
+{
+    const char *p;
+
+    *major = *minor = *patch = -1;
+    for (p = fwv; *p != '\0'; p++) {
+        const char *q = p + 1;
+        int v_major, v_minor, v_patch;
+
+        if (*p != 'v' || (p != fwv && is_ascii_alnum(p[-1]))) {
+            continue;
+        }
+        if (!read_version_number(&q, &v_major) || *q++ != '.' ||
+            !read_version_number(&q, &v_minor) || *q++ != '.' ||
+            !read_version_number(&q, &v_patch)) {
+            continue;
+        }
+        if (*q != '\0' && *q != '-' && *q != ' ' && *q != '\t') {
+            continue;
+        }
+        *major = v_major;
+        *minor = v_minor;
+        *patch = v_patch;
+    }
+}
+
+/*
+ * GET /api/system/version reply (firmware 1.3.x SystemVersionReply, OAS 1.3.1
+ * 10137-10189) → ehem_version_info: required hwv / fwv (fwk / fws, required
+ * in the OAS, stay optional), the release CIDs fwc / blc optional (release
+ * builds only; blc in the conditional bootloader group, OAS 1644-1647,
+ * api_system.c:295-299, :316-320), and fw_major / fw_minor / fw_patch
+ * parsed from fwv.
+ * implements: REQ-SYS-002
+ */
 static ehem_rc parse_version(ehem_ctx *ctx, const ehem_json *root,
                              ehem_version_info **out)
 {
@@ -205,15 +298,19 @@ static ehem_rc parse_version(ehem_ctx *ctx, const ehem_json *root,
                              "system/version: missing required field '%s'", missing);
     }
 
+    parse_fw_version(v->fwv, &v->fw_major, &v->fw_minor, &v->fw_patch);
+
     /* Optional strings. blv is CONDITIONAL, not required: the firmware
-     * emits the blv/blk/bls triple only when the bootloader footer's
+     * emits the blv/blk/bls(/blc) group only when the bootloader footer's
      * publisher matches (api_system.c `if (bldr != NULL)`) — relaxed at
      * STEP-M9-015 (REQ-SYS-002 rev 2). */
     if (!opt_str(root, "blv", &v->blv) ||
         !opt_str(root, "fwk", &v->fwk) ||
         !opt_str(root, "fws", &v->fws) ||
+        !opt_str(root, "fwc", &v->fwc) ||
         !opt_str(root, "blk", &v->blk) ||
         !opt_str(root, "bls", &v->bls) ||
+        !opt_str(root, "blc", &v->blc) ||
         !opt_str(root, "uis", &v->uis) ||
         !opt_str(root, "sd_csd", &v->sd_csd) ||
         !opt_str(root, "sd_cid", &v->sd_cid)) {
@@ -259,12 +356,72 @@ void ehem_system_version_free(ehem_version_info *version)
     free(version->blv);
     free(version->fwk);
     free(version->fws);
+    free(version->fwc);
     free(version->blk);
     free(version->bls);
+    free(version->blc);
     free(version->uis);
     free(version->sd_csd);
     free(version->sd_cid);
     free(version);
+}
+
+/* -------------------------------------------------------------------------- */
+/* firmware check (REQ-SYS-015)                                               */
+/* -------------------------------------------------------------------------- */
+
+/* The oldest firmware encedo-hem 2.x supports (D1, D5). */
+#define FW_MIN_MAJOR 1
+#define FW_MIN_MINOR 3
+
+/*
+ * One GET /api/system/version through ehem_system_version() (no token, the
+ * same parse), then the verdict on (fw_major, fw_minor): >= (1, 3) OK, below
+ * UNSUPPORTED, no version token PROTOCOL. Never called by the SDK itself —
+ * no automatic probe (D5).
+ * implements: REQ-SYS-015
+ */
+ehem_rc ehem_system_check_firmware(ehem_ctx *ctx, ehem_version_info **out)
+{
+    ehem_version_info *v = NULL;
+    ehem_rc rc;
+
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+
+    rc = ehem_system_version(ctx, &v);
+    if (rc != EHEM_OK) {
+        return rc;           /* transport / device status / parse — as there */
+    }
+    if (v->fw_major < 0) {
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                           "system/version: cannot read a firmware version "
+                           "from '%s'", v->fwv);
+        ehem_system_version_free(v);
+        return rc;
+    }
+    if (v->fw_major < FW_MIN_MAJOR ||
+        (v->fw_major == FW_MIN_MAJOR && v->fw_minor < FW_MIN_MINOR)) {
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_UNSUPPORTED, 200, NULL,
+                           "device firmware v%d.%d.%d is not supported by "
+                           "encedo-hem 2.x (requires v%d.%d.0 or newer; "
+                           "encedo-hem 1.2.1 supports 1.2.x); fwv '%s'",
+                           v->fw_major, v->fw_minor, v->fw_patch,
+                           FW_MIN_MAJOR, FW_MIN_MINOR, v->fwv);
+        ehem_system_version_free(v);
+        return rc;
+    }
+
+    if (out != NULL) {
+        *out = v;
+    } else {
+        ehem_system_version_free(v);
+    }
+    return EHEM_OK;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -488,10 +645,64 @@ void ehem_checkin_result_free(ehem_checkin_info *result)
 /* certificate inspection (REQ-SYS-006; hem-tool's cert-install builds on it)  */
 /* -------------------------------------------------------------------------- */
 
+/* Outcome of canonical_chain(). */
+typedef enum {
+    CHAIN_OK,
+    CHAIN_EMPTY,        /* nothing but CR / LF / space (or nothing at all) */
+    CHAIN_NOT_STRICT,   /* not strict base64 after the removal */
+    CHAIN_NOMEM
+} chain_rc;
+
+/*
+ * The canonical form of a base64 certificate chain (decision D26): every CR,
+ * LF and space removed — the chain a check-in delivers may be line-wrapped
+ * (OAS 1.3.1 362-372, 10285-10287) — and what remains strict standard base64
+ * (ehem_b64_std_is_canonical: padded, canonical, standard alphabet), which
+ * is what the device demands for config `tls.crt` (OAS 10451-10455). On
+ * CHAIN_OK *out is a malloc'd NUL-terminated copy (caller frees) of length
+ * *out_len; on every other outcome *out is NULL.
+ * implements: REQ-SYS-004
+ */
+static chain_rc canonical_chain(const char *in, char **out, size_t *out_len)
+{
+    size_t n = strlen(in);
+    size_t i;
+    size_t o = 0;
+    char *s;
+
+    *out = NULL;
+    *out_len = 0;
+    s = malloc(n + 1);
+    if (s == NULL) {
+        return CHAIN_NOMEM;
+    }
+    for (i = 0; i < n; i++) {
+        if (in[i] != '\r' && in[i] != '\n' && in[i] != ' ') {
+            s[o++] = in[i];
+        }
+    }
+    s[o] = '\0';
+    if (o == 0) {
+        free(s);
+        return CHAIN_EMPTY;
+    }
+    if (!ehem_b64_std_is_canonical(s, o)) {
+        free(s);
+        return CHAIN_NOT_STRICT;
+    }
+    *out = s;
+    *out_len = o;
+    return CHAIN_OK;
+}
+
+/* Reads the chain the way ehem_system_config_install_cert() sends it
+ * (canonical_chain), so a chain it accepts also passes the device's base64
+ * check. implements: REQ-SYS-004 (D26: a wrapped chain is inspectable) */
 ehem_rc ehem_cert_inspect(ehem_ctx *ctx, const char *crt_b64,
                           ehem_cert_info **out)
 {
     uint8_t *der = NULL;
+    char *b64 = NULL;
     size_t b64_len;
     size_t der_len;
     ehem_cert_fields f;
@@ -504,17 +715,27 @@ ehem_rc ehem_cert_inspect(ehem_ctx *ctx, const char *crt_b64,
     *out = NULL;
     ehem_ctx_clear_error(ctx);
 
-    b64_len = strlen(crt_b64);
-    if (b64_len == 0) {
+    switch (canonical_chain(crt_b64, &b64, &b64_len)) {
+    case CHAIN_OK:
+        break;
+    case CHAIN_EMPTY:
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, NULL,
                              "cert: empty certificate string");
+    case CHAIN_NOT_STRICT:
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, NULL,
+                             "cert: not valid base64 (strict, padded, after "
+                             "removing CR / LF / space)");
+    default:
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     der = malloc(b64_len);              /* decoded is never larger than input */
     if (der == NULL) {
+        free(b64);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
-    der_len = ehem_b64_std_decode(crt_b64, b64_len, der, b64_len);
-    if (der_len == (size_t)-1) {
+    der_len = ehem_b64_std_decode(b64, b64_len, der, b64_len);
+    free(b64);
+    if (der_len == (size_t)-1) {        /* not reached: the input is strict */
         free(der);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, NULL,
                              "cert: not valid base64");
@@ -560,6 +781,53 @@ void ehem_cert_info_free(ehem_cert_info *info)
 /* config (REQ-SYS-004)                                                       */
 /* -------------------------------------------------------------------------- */
 
+/* Device policy names (OAS 1.3.1 10372-10377) → EHEM_POLICY_* bits. */
+static const struct {
+    const char *name;
+    unsigned    bit;
+} POLICY_NAMES[] = {
+    { "raw_ecdh_enabled", EHEM_POLICY_RAW_ECDH_ENABLED },
+    { "pubkey_in_search", EHEM_POLICY_PUBKEY_IN_SEARCH },
+    { "pubkey_in_list",   EHEM_POLICY_PUBKEY_IN_LIST   },
+};
+
+/* The `policy` array → c->policy bits: has_policy only for an array ([] → 0),
+ * unknown names and non-string elements ignored (firmware api_system.c:1293,
+ * policy_to_json). */
+static void parse_policy(const ehem_json *root, ehem_config_info *c)
+{
+    const ehem_json *arr = ehem_json_get(root, "policy");
+    size_t n;
+    size_t i;
+    size_t k;
+
+    if (!ehem_json_is_array(arr)) {
+        return;
+    }
+    c->has_policy = true;
+    n = ehem_json_array_size(arr);
+    for (i = 0; i < n; i++) {
+        const char *name;
+        if (!ehem_json_as_string(ehem_json_array_get(arr, i), &name)) {
+            continue;
+        }
+        for (k = 0; k < sizeof POLICY_NAMES / sizeof POLICY_NAMES[0]; k++) {
+            if (strcmp(name, POLICY_NAMES[k].name) == 0) {
+                c->policy |= POLICY_NAMES[k].bit;
+            }
+        }
+    }
+}
+
+/*
+ * GET /api/system/config reply (firmware 1.3.x SystemConfigReply, OAS 1.3.1
+ * 10322-10420) → ehem_config_info. Required core hostname + user (both always
+ * emitted, api_system.c:1286-1288); `devid` is no longer read — 1.3.0
+ * removed it (DEV-505, OAS 437, 2061-2063, api_system.c:1270) and one that
+ * still arrives is ignored like any unknown field. New in 1.3.x: the policy
+ * array, eid_sign, http_option_dosprot_mode.
+ * implements: REQ-SYS-004
+ */
 static ehem_rc parse_config(ehem_ctx *ctx, const ehem_json *root,
                             ehem_config_info **out)
 {
@@ -572,11 +840,7 @@ static ehem_rc parse_config(ehem_ctx *ctx, const ehem_json *root,
     }
 
     /* Required strings. */
-    if (!ehem_json_get_string(root, "devid", &str)) {
-        missing = "devid";
-    } else if ((c->devid = dup_str(str)) == NULL) {
-        goto oom;
-    } else if (!ehem_json_get_string(root, "hostname", &str)) {
+    if (!ehem_json_get_string(root, "hostname", &str)) {
         missing = "hostname";
     } else if ((c->hostname = dup_str(str)) == NULL) {
         goto oom;
@@ -594,6 +858,7 @@ static ehem_rc parse_config(ehem_ctx *ctx, const ehem_json *root,
     /* Optional strings (email may be present but empty — kept as ""). */
     if (!opt_str(root, "email", &c->email) ||
         !opt_str(root, "eid", &c->eid) ||
+        !opt_str(root, "eid_sign", &c->eid_sign) ||
         !opt_str(root, "instanceid", &c->instanceid) ||
         !opt_str(root, "origin", &c->origin) ||
         !opt_str(root, "ip", &c->ip) ||
@@ -614,6 +879,12 @@ static ehem_rc parse_config(ehem_ctx *ctx, const ehem_json *root,
     if (ehem_json_get_int64(root, "storage_capacity", &c->storage_capacity)) {
         c->has_storage_capacity = true;
     }
+    if (ehem_json_get_int64(root, "http_option_dosprot_mode",
+                            &c->http_dosprot_mode)) {
+        c->has_http_dosprot_mode = true;
+    }
+
+    parse_policy(root, c);
 
     /* Optional booleans (has_* distinguishes false from absent). */
     if (ehem_json_get_bool(root, "dnsd", &c->dnsd))                       { c->has_dnsd = true; }
@@ -656,11 +927,11 @@ void ehem_system_config_free(ehem_config_info *config)
     if (config == NULL) {
         return;
     }
-    free(config->devid);
     free(config->hostname);
     free(config->user);
     free(config->email);
     free(config->eid);
+    free(config->eid_sign);
     free(config->instanceid);
     free(config->origin);
     free(config->ip);
@@ -668,12 +939,22 @@ void ehem_system_config_free(ehem_config_info *config)
     free(config);
 }
 
+/*
+ * POST /api/system/config {"tls":{"crt":…}} — the certificate-only TLS import
+ * (OAS 1.3.1 2280-2306). The chain is canonicalised first (D26: CR / LF /
+ * space removed, then strict base64, else EHEM_ERR_ARG with no I/O); the
+ * shared path refuses a body over 7300 B (REQ-NET-007) and maps the device's
+ * empty 400 → ARG, 409 → STATE, 500 → DEVICE (REQ-API-013).
+ * implements: REQ-SYS-004
+ */
 ehem_rc ehem_system_config_install_cert(ehem_ctx *ctx, const char *crt_b64,
                                         ehem_cert_install_info **out)
 {
     ehem_json *root = NULL;
     ehem_json *body_obj;
     ehem_json *tls;
+    char *chain = NULL;
+    size_t chain_len;
     char *body;
     ehem_rc rc;
 
@@ -685,17 +966,35 @@ ehem_rc ehem_system_config_install_cert(ehem_ctx *ctx, const char *crt_b64,
     }
     ehem_ctx_clear_error(ctx);
 
-    /* Build the cert-only body {"tls":{"crt":"<crt_b64>"}} through the JSON
+    switch (canonical_chain(crt_b64, &chain, &chain_len)) {
+    case CHAIN_OK:
+        break;
+    case CHAIN_EMPTY:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "install-cert: the certificate chain is empty");
+    case CHAIN_NOT_STRICT:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "install-cert: the certificate chain is not "
+                             "strict base64 after removing CR / LF / space "
+                             "(standard alphabet, padded, canonical)");
+    default:
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+
+    /* Build the cert-only body {"tls":{"crt":"<chain>"}} through the JSON
      * layer (REQ-BUILD-003) — replaces the stored cert, keeps the private key. */
     body_obj = ehem_json_new_object();
     if (body_obj == NULL) {
+        free(chain);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     tls = ehem_json_add_object(body_obj, "tls");
-    if (tls == NULL || !ehem_json_add_string(tls, "crt", crt_b64)) {
+    if (tls == NULL || !ehem_json_add_string(tls, "crt", chain)) {
         ehem_json_free(body_obj);
+        free(chain);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
+    free(chain);
     body = ehem_json_print(body_obj);
     ehem_json_free(body_obj);
     if (body == NULL) {
@@ -706,7 +1005,7 @@ ehem_rc ehem_system_config_install_cert(ehem_ctx *ctx, const char *crt_b64,
                                  body, "system:config", EHEM_TLS_REQ_DEFAULT, &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
-        return rc;   /* 400 validator / 409 in-progress → mapped with detail */
+        return rc;   /* > 7300 B / 400 / 403 / 409 / 500 — mapped with detail */
     }
 
     if (out != NULL) {

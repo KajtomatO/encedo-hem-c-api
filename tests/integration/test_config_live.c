@@ -2,10 +2,12 @@
  * test_config_live.c — live authenticated GET /api/system/config against the
  * configured live HEM (EHEM_TEST_URL).
  *
- * verifies: REQ-SYS-004 (the config binding end-to-end: login + a scoped
- *           system:config call returns the typed struct with a non-empty
- *           hostname, equal to EHEM_TEST_HOSTNAME when that is set —
- *           REQ-TEST-009) — the M2-gate open criterion. Unlike test_auth_live this
+ * verifies: REQ-SYS-004 (the config binding end-to-end on firmware 1.3.x:
+ *           login + a scoped system:config call returns the typed struct
+ *           without devid, with a non-empty hostname, equal to
+ *           EHEM_TEST_HOSTNAME when that is set — REQ-TEST-009 — and the
+ *           device policy array; instanceid and the policy printed).
+ *           REQ-TEST-009 (the host name rule). Unlike test_auth_live this
  *           uses ONLY the public API (ehem_login + ehem_system_config), so it
  *           links the shared library like the other integration tests.
  *           REQ-SYS-007 (live selftest: fls_state==0, repo_stats present,
@@ -49,7 +51,8 @@ static void test_config_hostname(void **state)
                  ehem_rc_str(rc), ehem_last_error(ctx)->message);
     }
     assert_non_null(cfg);
-    assert_non_null(cfg->devid);
+    /* Firmware 1.3.x: no devid (removed in 1.3.0); the required core is
+     * hostname + user, the device identity is instanceid (REQ-SYS-004). */
     assert_non_null(cfg->user);
     assert_non_null(cfg->hostname);
     /* REQ-TEST-009: no host name pin — the device's own name is compared with
@@ -60,11 +63,22 @@ static void test_config_hostname(void **state)
     if (expect != NULL) {
         assert_string_equal(cfg->hostname, expect);
     }
+    /* The device policy array is always emitted on 1.3.x (api_system.c:1293);
+     * its value is the module's, printed only. */
+    assert_true(cfg->has_policy);
 
-    printf("[test_config_live] devid=%s hostname=%s (%s) user=%s — config "
-           "GET OK\n", cfg->devid, cfg->hostname,
+    printf("[test_config_live] hostname=%s (%s) user=%s instanceid=%s "
+           "policy=0x%x [%s%s%s] eid_sign=%s dosprot_mode=%s%lld — config "
+           "GET OK\n", cfg->hostname,
            expect != NULL ? "== EHEM_TEST_HOSTNAME" : "EHEM_TEST_HOSTNAME unset",
-           cfg->user);
+           cfg->user, cfg->instanceid != NULL ? cfg->instanceid : "(absent)",
+           cfg->policy,
+           (cfg->policy & EHEM_POLICY_RAW_ECDH_ENABLED) ? " raw_ecdh_enabled" : "",
+           (cfg->policy & EHEM_POLICY_PUBKEY_IN_SEARCH) ? " pubkey_in_search" : "",
+           (cfg->policy & EHEM_POLICY_PUBKEY_IN_LIST) ? " pubkey_in_list" : "",
+           cfg->eid_sign != NULL ? "present" : "(absent)",
+           cfg->has_http_dosprot_mode ? "" : "(absent) ",
+           (long long)cfg->http_dosprot_mode);
 
     ehem_system_config_free(cfg);
     assert_int_equal(ehem_logout(ctx), EHEM_OK);

@@ -2,7 +2,8 @@
  * test_ejwt.c — base64 codecs + eJWT builder (src/ejwt.h).
  *
  * verifies: REQ-AUTH-001 (base64/base64url round-trip + rejection; the eJWT
- *           reproduces the python-client fixture byte-for-byte)
+ *           reproduces the python-client fixture byte-for-byte),
+ *           REQ-SYS-004 (the strict base64 check ehem_b64_std_is_canonical)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -94,6 +95,66 @@ static void test_base64_reject(void **state)
     /* insufficient output capacity → error, not overflow. */
     assert_int_equal(ehem_b64_std_encode((const uint8_t *)"foobar", 6, enc, 4), NPOS);
     assert_int_equal(ehem_b64_std_decode("Zm9vYmFy", 8, out, 2), NPOS);
+}
+
+/* --- the firmware's strict base64 check (OAS 1.3.1 362-372) ---------------- *
+ * verifies: REQ-SYS-004 (the checker behind the canonical install-cert chain) */
+static void test_b64_std_strict_check(void **state)
+{
+    (void)state;
+    static const char *const ok[] = {
+        "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy",
+        "////", "+/+/", "AAAA", "AA==",
+    };
+    static const char *const refused[] = {
+        "Zh==",     /* non-canonical: the unused 4 bits of 'h' are not zero */
+        "Zm9=",     /* non-canonical: the unused 2 bits of '9' are not zero */
+        "Zg",       /* no padding */
+        "Zg=",      /* length not a multiple of 4 */
+        "Z-==",     /* base64url character */
+        "Z_==",
+        "Zg==\n",   /* trailing whitespace */
+        "Zg ==",
+        "Z\r\ng==",
+        "Zg=a",     /* '=' not only at the end */
+        "Zg==Zg==",
+        "=Zg=",
+        "Z===",     /* three '=' */
+        "====",
+        "Zm9v!A==", /* non-alphabet character */
+        "",         /* empty */
+    };
+    size_t i;
+    uint8_t out[16];
+
+    for (i = 0; i < sizeof ok / sizeof ok[0]; i++) {
+        if (!ehem_b64_std_is_canonical(ok[i], strlen(ok[i]))) {
+            fail_msg("refused '%s'", ok[i]);
+        }
+        /* ...and the decoder agrees. */
+        assert_int_not_equal(ehem_b64_std_decode(ok[i], strlen(ok[i]), out,
+                                                 sizeof out), NPOS);
+    }
+    for (i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        if (ehem_b64_std_is_canonical(refused[i], strlen(refused[i]))) {
+            fail_msg("accepted '%s'", refused[i]);
+        }
+    }
+
+    /* `n` bounds the check, NUL included; NULL is refused. */
+    assert_true(ehem_b64_std_is_canonical("Zg==trailing", 4));
+    assert_false(ehem_b64_std_is_canonical("Zg\0=", 4));
+    assert_false(ehem_b64_std_is_canonical(NULL, 4));
+    assert_false(ehem_b64_std_is_canonical("Zg==", 0));
+
+    /* Every encoder output is canonical (0..7 bytes, all remainders). */
+    for (i = 0; i <= 7; i++) {
+        static const uint8_t data[7] = { 0xff, 0x00, 0x7f, 0x80, 0x01, 0xfe, 0x55 };
+        char enc[16];
+        size_t n = ehem_b64_std_encode(data, i, enc, sizeof enc);
+        assert_int_not_equal(n, NPOS);
+        assert_true(i == 0 || ehem_b64_std_is_canonical(enc, n));
+    }
 }
 
 /* Decode the payload segment of an eJWT into a NUL-terminated JSON string. */
@@ -197,6 +258,7 @@ int main(void)
         cmocka_unit_test(test_base64_roundtrip),
         cmocka_unit_test(test_base64_known_vectors),
         cmocka_unit_test(test_base64_reject),
+        cmocka_unit_test(test_b64_std_strict_check),
         cmocka_unit_test(test_ejwt_matches_python_fixture),
         cmocka_unit_test(test_ejwt_exp_and_args),
     };

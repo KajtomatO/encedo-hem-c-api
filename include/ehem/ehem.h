@@ -104,7 +104,9 @@ typedef enum ehem_rc {
     EHEM_ERR_PROTOCOL,         /* malformed/unparseable response or missing field */
     EHEM_ERR_ARG,              /* invalid argument from the caller */
     EHEM_ERR_NOMEM,            /* out of memory */
-    EHEM_ERR_UNSUPPORTED,      /* operation/parameter not supported by this build */
+    EHEM_ERR_UNSUPPORTED,      /* operation/parameter not supported by this build,
+                                * or (2.0) a device firmware this SDK does not
+                                * support (ehem_system_check_firmware) */
     EHEM_ERR_BACKEND_MISMATCH, /* the crypto library loaded at run time is not the
                                 * one this SDK was built against (1.2, REQ-API-010)
                                 * — ehem_global_init() refused it; no SDK call can

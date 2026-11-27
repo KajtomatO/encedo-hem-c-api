@@ -1,17 +1,21 @@
 /*
  * system.h — Encedo HEM C SDK, `system` protocol bindings.
  *
- * implements: REQ-SYS-001, REQ-SYS-002, REQ-API-005
+ * implements: REQ-SYS-001, REQ-SYS-002, REQ-SYS-015, REQ-API-005
  *
  * Unauthenticated device introspection: GET /api/system/status and
- * GET /api/system/version. Both return a typed struct the library allocates
- * and the caller releases with the matching ehem_*_free() (REQ-API-005).
+ * GET /api/system/version, plus the firmware compatibility check built on
+ * the version reply. Both return a typed struct the library allocates and
+ * the caller releases with the matching ehem_*_free() (REQ-API-005).
  *
- * Field sets follow encedo-hem-api-doc system/status.md and system/version.md
- * (fetched 2026-07-15). Optional fields are marked present/absent: optional
- * strings are NULL when absent; optional numbers/booleans carry a `has_*`
- * flag (0/false being valid values). Unknown fields in the device response are
- * ignored (tolerant parsing); a missing REQUIRED field is EHEM_ERR_PROTOCOL.
+ * Field sets follow the HEM firmware 1.3.1 OpenAPI contract
+ * (SystemStatusReply, SystemVersionReply, SystemConfigReply). Optional fields
+ * are marked present/absent: optional strings are NULL when absent; optional
+ * numbers/booleans carry a `has_*` flag (0/false being valid values). The SDK
+ * requires only a minimal core of each reply (named per struct) and parses
+ * everything else as optional, also fields the contract lists as required.
+ * Unknown fields in the device response are ignored (tolerant parsing); a
+ * missing REQUIRED field is EHEM_ERR_PROTOCOL.
  */
 #ifndef EHEM_SYSTEM_H
 #define EHEM_SYSTEM_H
@@ -27,77 +31,169 @@ extern "C" {
 #endif
 
 /*
- * GET /api/system/status result (filled by ehem_system_status()). Required
- * fields (always present per the doc): ctx, fls_state, uptime, temp. Everything
- * else is optional. The struct is named `_info` so it does not collide with the
- * ehem_system_status() function (C has one namespace for both).
+ * The failure (FLS) state bits of ehem_status_info.fls_state and
+ * ehem_selftest_info.fls_state / last_fls_state (firmware 1.3.x, OAS 1.3.1
+ * SystemStatusReply.fls_state). 0 = OK; a bit stays set until power-up. In an
+ * FLS state the endpoints that check it answer 409 (EHEM_ERR_STATE); status,
+ * version and the configuration calls do not check it. Bits KAT..INTEGRITY
+ * are maskable by the CC-mode setting (ehem_status_info.cc_mode), except the
+ * configuration CRC and the policy check, which set EHEM_FLS_INTEGRITY
+ * directly.
+ */
+#define EHEM_FLS_KAT         0x01  /* a known-answer self-test (CAST) failed */
+#define EHEM_FLS_TRNG        0x02  /* TRNG entropy / health test failed (also the
+                                    * quick check at boot, or a failed session
+                                    * key generation; not maskable) */
+#define EHEM_FLS_TEMP        0x04  /* temperature out of range (calibrated
+                                    * sensor only) */
+#define EHEM_FLS_INTEGRITY   0x08  /* key-repository integrity, configuration
+                                    * CRC, or a device policy word with an
+                                    * invalid code */
+#define EHEM_FLS_MEMORY      0x10  /* a memory allocation failed */
+#define EHEM_FLS_STACK       0x20  /* a task stack overflowed (reported after
+                                    * the restart it caused, for that boot) */
+#define EHEM_FLS_REMOTE_LOCK 0x40  /* remote lock (check-in action L; replaces
+                                    * the value) */
+#define EHEM_FLS_SOFT_BRICK  0x80  /* remote soft brick (check-in action B):
+                                    * never seen in a reply — the device then
+                                    * answers every request but the check-in
+                                    * with 503 (EHEM_ERR_STATE) until power-up */
+
+/*
+ * GET /api/system/status result (filled by ehem_system_status()). Required by
+ * the SDK: ctx, fls_state, uptime, temp. Everything else is optional — also
+ * cc_mode, which the contract lists as required (a reply without it parses
+ * with has_cc_mode false). Many fields exist only in one state or one build
+ * and carry only one value when present (see each member). The struct is
+ * named `_info` so it does not collide with the ehem_system_status() function
+ * (C has one namespace for both).
  */
 typedef struct ehem_status_info {
     /* Required. */
-    int64_t ctx;         /* context number */
-    int64_t fls_state;   /* fail-state value (0 = no errors) */
-    int64_t uptime;      /* seconds since boot (primary presence indicator) */
-    double  temp;        /* chip temperature, Celsius */
+    int64_t ctx;         /* configured context value (uint32, config `ctx`) */
+    int64_t fls_state;   /* failure state bitmask, EHEM_FLS_* (0 = OK) */
+    int64_t uptime;      /* seconds since power-up */
+    double  temp;        /* MCU temperature, degrees C (an integer on 1.3.x) */
 
-    /* storage: per-disk status strings (doc: array; may be empty). */
+    /* storage — PPA builds only (empty on EPA): one string per disk, Disk0
+     * (plain) then Disk1 (encrypted): "<sectors-1>:rw" (mounted writable),
+     * "<sectors-1>:ro" (mounted read-only) or "<sectors-1>:-" (not ready /
+     * locked); "0:-" before the SD card is mapped, early after power-up. The
+     * number is the disk's last sector, not a byte count. */
     char  **storage;
     size_t  storage_count;
 
     /* Optional strings (NULL when absent). */
-    char *ts;            /* current time, ISO 8601 — only if RTC is set */
-    char *hostname;      /* device hostname */
-    char *format;        /* disk formatting state during personalization */
+    char *ts;        /* UTC time "YYYY-MM-DDThh:mm:ssZ" — only while the RTC
+                      * is set */
+    char *hostname;  /* the configured host name — present only when the
+                      * request's Host header does not start with it (access
+                      * by IP address, a proxy name, no Host header). A device
+                      * reached by its own name omits it: read the name with
+                      * ehem_system_config(). */
+    char *format;    /* PPA only, while or after a disk format since power-up:
+                      * "status1".."status9" in progress, "done" finished.
+                      * After ehem_device_init() a PPA formats its disks and
+                      * answers 409 (EHEM_ERR_STATE) everywhere but status and
+                      * version until this reads "done". */
+    char *logger;    /* only while the audit log is not being written: "open"
+                      * (the session log cannot be created), "write" (a write
+                      * / sync error), "rename" (the log stays in log.tmp),
+                      * "mqtt" (EPA: the broker is unavailable) or "queue"
+                      * (events were dropped) */
+    char *defrag;    /* "service" only: a key-storage reclaim could not finish
+                      * at boot — the key storage is locked and key operations
+                      * fail until Encedo recovers the device */
+    char *keystore;  /* "broken" only: the boot found broken ranges in the key
+                      * chain — the keys in them are lost, the others work;
+                      * GET /api/system/defrag/check has the details */
 
-    /* Optional number (Unix timestamp — only if RTC is set). */
+    /* Optional number (Unix time — only while the RTC is set). */
     bool    has_time;
     int64_t time;
 
-    /* Optional booleans. */
-    bool has_fw_upgrade; bool fw_upgrade; /* successful reboot post-upgrade */
-    bool has_inited;     bool inited;     /* false if device unpersonalized */
-    bool has_https;      bool https;      /* HTTPS availability */
-    bool has_tts;        bool tts;        /* false if TrustedTime disabled */
+    /* Optional CC-mode mask: a set bit = that runtime self-test is disabled
+     * (0x01 KAT, 0x02 TRNG, 0x04 temperature, 0x08 integrity — the
+     * EHEM_FLS_* bit positions); 0 = CC mode, every self-test on. */
+    bool    has_cc_mode;
+    int64_t cc_mode;
 
-    /* NB: key-repository statistics (repo_stats) are NOT part of status —
-     * fw v1.2.2 emits them only from GET /api/system/selftest (see
-     * ehem_selftest_info's repo_* fields). A status-side surface removed at
-     * STEP-M9-015: it could never populate on any real firmware. */
+    /* Optional booleans — each is sent with one value only, so has_* is the
+     * information. */
+    bool has_fw_upgrade; bool fw_upgrade; /* only true: after a successful
+                                           * firmware upgrade, until the next
+                                           * reboot */
+    bool has_inited;     bool inited;     /* only false: the device is not
+                                           * initialised */
+    bool has_https;      bool https;      /* only on a plain-HTTP connection:
+                                           * true when the HTTPS server runs */
+    bool has_tts;        bool tts;        /* only false: the trusted-time
+                                           * option (config trusted_ts) is
+                                           * off */
+
+    /* NB: key-repository statistics (repo_stats) are NOT part of status — the
+     * firmware emits them only from GET /api/system/selftest (see
+     * ehem_selftest_info's repo_* fields). */
 } ehem_status_info;
 
 /*
  * GET /api/system/version result (filled by ehem_system_version()). Required
- * fields: hwv, fwv. The bootloader triple blv/blk/bls is CONDITIONAL — the
- * firmware emits it only when the bootloader footer's publisher matches the
- * firmware's (fw api_system.c `if (bldr != NULL)`), so all three may be NULL
- * on a legal response (relaxed at STEP-M9-015; the doc marks them conditional
- * too). The signing blobs and the rest are optional strings (NULL when
- * absent). Named `_info` to avoid colliding with the function.
+ * by the SDK: hwv, fwv (the contract also requires fwk / fws; the SDK parses
+ * them optional). The bootloader group blv / blk / bls / blc is CONDITIONAL —
+ * the firmware emits it only when the bootloader footer's Publisher key
+ * equals the firmware footer's — and the release CIDs fwc / blc exist only on
+ * release builds (R&D, DIAG and simulator builds carry none). Optional
+ * strings are NULL when absent. Named `_info` to avoid colliding with the
+ * function.
  */
 typedef struct ehem_version_info {
     /* Required. */
-    char *hwv;   /* hardware version, e.g. "PPA rev 2.2" */
-    char *fwv;   /* firmware version */
+    char *hwv;   /* hardware: "PPA rev 2.2", "EPA rev 1.0 @<slot>" (the chip's
+                  * slot in the EPA module) or "devboard" */
+    char *fwv;   /* firmware footer name, e.g. "Encedo nGINE FW v1.3.1"; DIAG /
+                  * DEBUG builds append "-DIAG" / "-DEBUG", the virtual HEM
+                  * "-sim" */
 
-    /* Conditional bootloader triple (present only with a publisher-matched
+    /* The firmware version parsed from fwv: the LAST "v<major>.<minor>.<patch>"
+     * token (a 'v' at the start or after a character that is not a letter or
+     * digit, three dot-separated runs of 1 to 9 decimal digits, then the
+     * end, a blank or a "-<suffix>"; a token with a longer run does not
+     * count). All three are -1 when fwv has no such token — not an error
+     * here; ehem_system_check_firmware() decides what that means. */
+    int fw_major;
+    int fw_minor;
+    int fw_patch;
+
+    /* Firmware footer (optional strings). */
+    char *fwk;   /* base64 (32 B) X25519 ApplicationPublicKey of the firmware
+                  * footer (the check-in `aud`) — not a signing key */
+    char *fws;   /* base64 (64 B) firmware signature */
+    char *fwc;   /* firmware release CID (CIDv1, base32, 59 chars) — release
+                  * builds only */
+
+    /* Conditional bootloader group (present only with a Publisher-matched
      * bootloader footer). */
-    char *blv;   /* bootloader version */
-    char *blk;   /* bootloader signing public key */
-    char *bls;   /* bootloader signature */
+    char *blv;   /* bootloader name, e.g. "Encedo Secure Bootloader v2.0.2" */
+    char *blk;   /* base64 (32 B) bootloader Ed25519 Publisher key */
+    char *bls;   /* base64 (64 B) bootloader signature */
+    char *blc;   /* bootloader release CID — in the group, and only when that
+                  * footer carries a CID */
 
-    /* Optional signing key/signature blobs (base64). */
-    char *fwk;   /* firmware signing public key */
-    char *fws;   /* firmware signature */
-
-    /* Optional. */
-    char *uis;     /* Encedo Manager version hash */
-    char *sd_csd;  /* microSD CSD (requires token) */
-    char *sd_cid;  /* microSD CID (requires token) */
+    /* PPA only (optional strings). */
+    char *uis;     /* base64 (32 B) hash of the installed web UI */
+    char *sd_csd;  /* SD card CSD register (hex) — on an initialised PPA only
+                    * with a token, which this call does not send */
+    char *sd_cid;  /* SD card CID register (hex) — same condition */
 } ehem_version_info;
 
 /*
- * Fetch device status. On success writes *out (caller frees with
- * ehem_system_status_free) and returns EHEM_OK. On failure returns an ehem_rc
- * and leaves *out NULL; detail is retrievable via ehem_last_error(ctx).
+ * Fetch device status: GET /api/system/status, unauthenticated (no
+ * Authorization header), answered in every device state — also while the
+ * device is busy or in an FLS state. On success writes *out (caller frees
+ * with ehem_system_status_free) and returns EHEM_OK. On failure returns an
+ * ehem_rc and leaves *out NULL; detail is retrievable via
+ * ehem_last_error(ctx). The one device refusal is the remote soft brick:
+ * HTTP 503 → EHEM_ERR_STATE.
  */
 EHEM_API ehem_rc ehem_system_status(ehem_ctx *ctx, ehem_status_info **out);
 
@@ -105,14 +201,50 @@ EHEM_API ehem_rc ehem_system_status(ehem_ctx *ctx, ehem_status_info **out);
 EHEM_API void ehem_system_status_free(ehem_status_info *status);
 
 /*
- * Fetch device version info. On success writes *out (caller frees with
+ * Fetch device version info: GET /api/system/version, unauthenticated, any
+ * device state. On success writes *out (caller frees with
  * ehem_system_version_free) and returns EHEM_OK; otherwise returns an ehem_rc,
- * leaves *out NULL, and records detail on the context.
+ * leaves *out NULL, and records detail on the context. A fwv without a
+ * version token is not an error here (fw_major / fw_minor / fw_patch -1).
  */
 EHEM_API ehem_rc ehem_system_version(ehem_ctx *ctx, ehem_version_info **out);
 
 /* Release a version struct from ehem_system_version(). NULL is a no-op. */
 EHEM_API void ehem_system_version_free(ehem_version_info *version);
+
+/*
+ * Check that the device runs a firmware this SDK supports: encedo-hem 2.x
+ * targets HEM firmware 1.3.0 and newer. Sends one unauthenticated
+ * GET /api/system/version (any device state, plain HTTP allowed) and parses
+ * it as ehem_system_version() does — like every call, when the device's TLS
+ * certificate has expired and ehem_options.no_auto_checkin is off, the
+ * refused GET is followed by the automatic check-in recovery (the three
+ * check-in legs, then the GET once more on a fresh connection) — then
+ * judges fw_major / fw_minor:
+ *   - 1.3.0 or newer (1.3.1, 1.3.1-DIAG, 1.3.2-sim, 1.4.0, 2.0.0, ...) →
+ *     EHEM_OK — a newer firmware than the SDK knows is the caller's risk;
+ *   - below 1.3.0 → EHEM_ERR_UNSUPPORTED, the detail naming the version
+ *     found and the 1.3.0 required ("device firmware v1.2.2 is not supported
+ *     by encedo-hem 2.x (requires v1.3.0 or newer; encedo-hem 1.2.1 supports
+ *     1.2.x); ..."). Devices on firmware 1.2.x need encedo-hem 1.2.1;
+ *   - a fwv without a version token → EHEM_ERR_PROTOCOL, the detail quoting
+ *     fwv ("cannot read a firmware version from '<fwv>'").
+ * A reply without hwv / fwv, a device status or a transport failure returns
+ * as ehem_system_version() returns it. NULL ctx → EHEM_ERR_ARG with no I/O.
+ *
+ * `out` may be NULL. On EHEM_OK with a non-NULL `out`, *out receives the
+ * version struct (free with ehem_system_version_free); on every other return
+ * *out is NULL.
+ *
+ * Call it once per session, at connect, before cryptographic work: against
+ * firmware 1.2.x most 2.x bindings fail loudly, but an ECDH-derived
+ * encryption or wrap would silently run without the caller's HKDF context
+ * (1.2.2 ignores the field). The SDK never calls it on its own — no other
+ * function, ehem_ctx_create() and ehem_login() included, sends this request.
+ * implements: REQ-SYS-015
+ */
+EHEM_API ehem_rc ehem_system_check_firmware(ehem_ctx *ctx,
+                                            ehem_version_info **out);
 
 /*
  * Result of the check-in handshake (filled by ehem_system_checkin()). The
@@ -184,12 +316,16 @@ typedef struct ehem_cert_info {
 /*
  * Inspect a base64 DER certificate chain (such as ehem_checkin_info.newcrt_chain
  * or the argument to ehem_system_config_install_cert()): decode it and read the
- * identity of the LEAF certificate — the first one in the chain. On success
+ * identity of the LEAF certificate — the first one in the chain. The chain is
+ * read as ehem_system_config_install_cert() sends it: every CR, LF and space
+ * is removed first (the check-in's chain may be line-wrapped), and what
+ * remains must be strict standard base64 (padded, canonical). On success
  * writes *out (caller frees with ehem_cert_info_free) and returns EHEM_OK;
- * returns EHEM_ERR_ARG on a NULL argument, EHEM_ERR_PROTOCOL if `crt_b64` is not
- * valid base64 or the bytes do not parse as a certificate (detail on the
- * context). Reads structure only — it does not verify the chain, signatures, or
- * whether the certificate is currently within its validity window.
+ * returns EHEM_ERR_ARG on a NULL argument, EHEM_ERR_PROTOCOL if `crt_b64` is
+ * empty or not strict base64 after that removal, or the bytes do not parse as
+ * a certificate (detail on the context). Reads structure only — it does not
+ * verify the chain, signatures, or whether the certificate is currently within
+ * its validity window.
  */
 EHEM_API ehem_rc ehem_cert_inspect(ehem_ctx *ctx, const char *crt_b64,
                                    ehem_cert_info **out);
@@ -203,48 +339,89 @@ EHEM_API void ehem_cert_info_free(ehem_cert_info *info);
  * ========================================================================== */
 
 /*
- * GET /api/system/config result (filled by ehem_system_config()). Required core
- * fields: devid, hostname, user. Everything else is optional with the same
- * has_* / NULL discipline as ehem_status_info. The device also returns the
- * session-crypto values `spk` and `nonce` and a few niche fields (eid_sign,
- * http_option_dosprot_mode); these have no SDK use case yet and are deliberately
- * NOT surfaced (unknown fields are ignored — tolerant parsing, ARCHITECTURE §6).
+ * The device policy bits of ehem_config_info.policy — the policies set once
+ * at personalisation (POST /api/auth/init, ehem_device_init()) and read-only
+ * afterwards; absent = off (OAS 1.3.1 SystemConfigReply.policy).
+ */
+#define EHEM_POLICY_RAW_ECDH_ENABLED 0x1u  /* "raw_ecdh_enabled": ECDH without a
+                                            * hash alg returns the raw shared
+                                            * secret on every ECDH key (without
+                                            * it only keys with mode ECDH_RAW
+                                            * do; others are refused, 403) */
+#define EHEM_POLICY_PUBKEY_IN_SEARCH 0x2u  /* "pubkey_in_search": an
+                                            * authenticated key search may
+                                            * return the public keys */
+#define EHEM_POLICY_PUBKEY_IN_LIST   0x4u  /* "pubkey_in_list": the key list's
+                                            * /pubkey form returns the public
+                                            * keys */
+
+/*
+ * GET /api/system/config result (filled by ehem_system_config()). Required
+ * core fields: hostname, user (the two the firmware always emits; the
+ * contract lists more as required — the SDK parses them optional).
+ * Everything else is optional with the same has_* / NULL discipline as
+ * ehem_status_info. The 1.x member `devid` is gone: firmware 1.3.0 removed it
+ * (it was the full HKDF of the MCU UID — low entropy); `instanceid` is the
+ * device identity, and a `devid` in a reply is ignored. The device also
+ * returns the user-key change values `spk` and `nonce`; they have no SDK use
+ * yet (no passphrase-change binding) and are deliberately NOT surfaced
+ * (unknown fields are ignored — tolerant parsing, ARCHITECTURE §6).
  */
 typedef struct ehem_config_info {
     /* Required. */
-    char *devid;       /* device id (hex) */
-    char *hostname;    /* configured hostname, e.g. "my.ence.do" */
-    char *user;        /* user identity label */
+    char *hostname;    /* configured host name, e.g. "my.ence.do" (the
+                        * factory default by build: PPA "my.ence.do", EPA
+                        * "_unknown_.cloud.ence.do") */
+    char *user;        /* user name */
 
     /* Optional strings (NULL when absent; may be present-but-empty, e.g. email). */
-    char *email;       /* user email */
-    char *eid;         /* device EID (base64) */
-    char *instanceid;  /* provisioning instance UUID */
-    char *origin;      /* configured CORS origin */
-    char *ip;          /* device IP / CIDR */
-    char *genuine_id;  /* attestation / genuine id */
+    char *email;       /* user e-mail */
+    char *eid;         /* base64 (32 B) device X25519 identity public key */
+    char *eid_sign;    /* base64 (32 B) device Ed25519 identity public key —
+                        * the key ehem_logger_key() exports */
+    char *instanceid;  /* device instance id (UUID, derived from the device
+                        * key) — the device identity; present only on an
+                        * initialised device */
+    char *origin;      /* CORS allow-list (space-separated "*", host[:port],
+                        * "*.domain") */
+    char *ip;          /* device address and prefix length, "a.b.c.d/<n>" */
+    char *genuine_id;  /* PPA only: secure-element serial number (9 B hex) */
 
     /* Optional numbers (has_* distinguishes 0 from absent). */
-    bool has_iat;               int64_t iat;               /* config issued-at (unix) */
-    bool has_uts;               int64_t uts;               /* config update timestamp */
-    bool has_ctx;               int64_t ctx;               /* context number */
-    bool has_storage_mode;      int64_t storage_mode;      /* storage default modes */
-    bool has_storage_disk0size; int64_t storage_disk0size; /* plaintext disk size */
-    bool has_storage_capacity;  int64_t storage_capacity;  /* total storage sectors */
+    bool has_iat;               int64_t iat;               /* unix time of the initialisation (0 = not initialised) */
+    bool has_uts;               int64_t uts;               /* unix time of the last configuration update */
+    bool has_ctx;               int64_t ctx;               /* context value (uint32) */
+    bool has_storage_mode;      int64_t storage_mode;      /* PPA only: storage mode bits */
+    bool has_storage_disk0size; int64_t storage_disk0size; /* PPA only: plain disk size, sectors */
+    bool has_storage_capacity;  int64_t storage_capacity;  /* PPA only: total sectors of both disks - 2 */
+    bool has_http_dosprot_mode; int64_t http_dosprot_mode; /* http_option_dosprot_mode: 0 = off,
+                                                            * 1..4 = header block time limit, s */
+
+    /* Device policy (EHEM_POLICY_* bits): has_policy is true when the reply
+     * carries the `policy` array, [] giving 0; an unknown policy name is
+     * ignored; a reply without the array (or with a non-array) leaves
+     * has_policy false. */
+    bool     has_policy;
+    unsigned policy;
 
     /* Optional booleans (has_* distinguishes false from absent). */
-    bool has_dnsd;            bool dnsd;             /* mDNS/DNS responder enabled */
-    bool has_trusted_ts;      bool trusted_ts;       /* trusted-time source */
-    bool has_trusted_backend; bool trusted_backend;  /* trusted remote backend */
-    bool has_allow_keysearch; bool allow_keysearch;  /* key-search security mode */
-    bool has_http_hsts;       bool http_hsts;        /* HSTS enabled (http_option_hsts) */
+    bool has_dnsd;            bool dnsd;             /* DNS server enabled (settable on PPA only) */
+    bool has_trusted_ts;      bool trusted_ts;       /* trusted-time option */
+    bool has_trusted_backend; bool trusted_backend;  /* remote actions from the check-in backend allowed */
+    bool has_allow_keysearch; bool allow_keysearch;  /* tokenless prefix key search allowed */
+    bool has_http_hsts;       bool http_hsts;        /* Strict-Transport-Security on HTTPS (http_option_hsts) */
 } ehem_config_info;
 
 /*
- * Read device configuration. Authenticated with scope "system:config". On
- * success writes *out (caller frees with ehem_system_config_free) and returns
- * EHEM_OK; otherwise returns an ehem_rc, leaves *out NULL, and records detail on
- * the context.
+ * Read device configuration: GET /api/system/config, authenticated with scope
+ * "system:config" (the device also accepts "logger:get" and "auth:ext:pair",
+ * any role; a valid token is needed in every device state). SIDE EFFECT: every
+ * call makes the device mint a fresh single-use `nonce` (valid 15 min, for a
+ * user-key change) — harmless, but not free of state. On success writes *out
+ * (caller frees with ehem_system_config_free) and returns EHEM_OK; otherwise
+ * returns an ehem_rc, leaves *out NULL, and records detail on the context. A
+ * busy device (software install, PPA disk format) answers 409 →
+ * EHEM_ERR_STATE; a reply without hostname or user → EHEM_ERR_PROTOCOL.
  */
 EHEM_API ehem_rc ehem_system_config(ehem_ctx *ctx, ehem_config_info **out);
 
@@ -259,15 +436,32 @@ typedef struct ehem_cert_install_info {
 
 /*
  * Install a TLS certificate: POST /api/system/config with body
- * {"tls":{"crt":"<crt_b64>"}} — the cert-only variant that replaces the stored
- * certificate and keeps the stored private key. `crt_b64` is the base64 DER
- * certificate chain. Authenticated with scope "system:config". On success
- * writes *out (caller frees with ehem_cert_install_free; may be NULL if the
- * caller does not need the flags) and returns EHEM_OK; a validator failure is
- * HTTP 400 (device payload in ehem_last_error), an install already in progress
- * is HTTP 409 → EHEM_ERR_DEVICE. Firmware v1.2.2 loads the TLS certificate only
- * at boot, so a successful install typically sets reboot_required — follow with
- * ehem_system_reboot().
+ * {"tls":{"crt":"<chain>"}} — the cert-only variant that replaces the stored
+ * certificate and keeps the stored private key (the `DNS:<hostname>` TLS key).
+ * `crt_b64` is the base64 DER certificate chain, leaf first; the SDK removes
+ * every CR, LF and space from it (the chain a check-in delivers may be
+ * line-wrapped) and sends what remains, which must be strict standard base64
+ * (padded, canonical, non-empty) — otherwise EHEM_ERR_ARG with no network
+ * I/O. A chain whose request body would exceed the device's 7300-byte limit
+ * (about 5460 B of DER) is EHEM_ERR_ARG before anything is sent, too.
+ * Authenticated with scope "system:config"; the device also demands a
+ * passphrase or master session (a mobile session gets 403 →
+ * EHEM_ERR_SCOPE_DENIED).
+ *
+ * The device checks that the leaf parses, is issued for its host name (SAN
+ * DNS, or CN without SAN DNS; a wildcard only as the whole left-most label)
+ * and matches the stored key; a certificate identical to the stored one
+ * counts as imported. On success writes *out (caller frees with
+ * ehem_cert_install_free; may be NULL if the caller does not need the flags)
+ * and returns EHEM_OK with updated and reboot_required true: the HTTPS server
+ * uses the new certificate after a reboot — follow with ehem_system_reboot().
+ * Device refusals (detail on the context): 400 — not a certificate, issued
+ * for another host name, not matching the stored key, or no stored TLS key —
+ * arrives with an EMPTY body → EHEM_ERR_ARG, http_status 400, device_payload
+ * NULL; 409 — busy (software install, PPA disk format; empty body) or a
+ * concurrent configuration save ({"updated":false}: the certificate stays
+ * imported, repeat the call) → EHEM_ERR_STATE; 500 — the import failed →
+ * EHEM_ERR_DEVICE.
  */
 EHEM_API ehem_rc ehem_system_config_install_cert(ehem_ctx *ctx,
                                                  const char *crt_b64,
@@ -332,10 +526,11 @@ EHEM_API ehem_rc ehem_system_wipeout(ehem_ctx *ctx);
  * was set after a pre-clock run.
  */
 typedef struct ehem_selftest_info {
-    int64_t fls_state;            /* current fail-state after THIS run; 0 = OK */
+    int64_t fls_state;            /* current fail-state after THIS run, EHEM_FLS_*
+                                   * bits; 0 = OK */
     int64_t selftest_ts;          /* timestamp of this run */
     int64_t last_selftest_ts;     /* previous run */
-    int64_t last_fls_state;       /* fail-state at the previous run */
+    int64_t last_fls_state;       /* fail-state at the previous run (EHEM_FLS_*) */
     int64_t last_entropytest_ts;  /* most recent entropy self-test */
     int64_t last_kat_ts;          /* most recent known-answer-test pass */
     bool    kat_busy;             /* a KAT run is in progress (absent→false) */

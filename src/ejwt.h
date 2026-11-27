@@ -14,6 +14,7 @@
 #ifndef EHEM_EJWT_H
 #define EHEM_EJWT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -47,6 +48,20 @@ size_t ehem_b64_std_decode(const char *in, size_t in_len,
                            uint8_t *out, size_t out_cap);
 size_t ehem_b64url_decode(const char *in, size_t in_len,
                           uint8_t *out, size_t out_cap);
+
+/*
+ * The firmware 1.3.x strict check for standard base64 input (OAS 1.3.1
+ * "Encodings", 362-372): true when the `n` chars at `s` are non-empty, a
+ * multiple of 4 long, use only the standard alphabet (A-Z a-z 0-9 + /, so
+ * '-' / '_' and every whitespace character are refused), carry '=' padding
+ * only at the end (at most two), and are canonical — the unused low bits of
+ * the last data character are zero ("Zg==" passes, "Zh==" does not). A
+ * NULL `s` is false. The device answers 400 to anything else, so a binding
+ * that forwards caller base64 checks it first.
+ *
+ * implements: REQ-SYS-004 (the install-cert chain, D26)
+ */
+bool ehem_b64_std_is_canonical(const char *s, size_t n);
 
 /*
  * Build the compact eJWT for a login challenge (REQ-AUTH-001). Mirrors the

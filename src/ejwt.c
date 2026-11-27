@@ -136,6 +136,49 @@ size_t ehem_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t ou
     return b64_decode(in, in_len, out, out_cap, B64_URL_ALPHA);
 }
 
+/* Index of `c` in the standard alphabet, or -1. */
+static int b64_std_index(char c)
+{
+    const char *hit;
+    if (c == '\0') {
+        return -1;
+    }
+    hit = strchr(B64_STD_ALPHA, c);
+    return (hit != NULL) ? (int)(hit - B64_STD_ALPHA) : -1;
+}
+
+/* implements: REQ-SYS-004 (the strict check behind the install-cert chain) */
+bool ehem_b64_std_is_canonical(const char *s, size_t n)
+{
+    size_t pad = 0;
+    size_t data;
+    size_t i;
+    int last;
+
+    if (s == NULL || n == 0 || n % 4 != 0) {
+        return false;
+    }
+    if (s[n - 1] == '=') {
+        pad = (s[n - 2] == '=') ? 2 : 1;
+    }
+    data = n - pad;
+    for (i = 0; i < data; i++) {
+        if (b64_std_index(s[i]) < 0) {
+            return false;           /* outside the alphabet, or '=' too early */
+        }
+    }
+    /* Canonical: the bits of the last data character that encode no byte are
+     * zero — 4 of them before "==", 2 before "=". */
+    last = b64_std_index(s[data - 1]);
+    if (pad == 2) {
+        return (last & 0x0F) == 0;
+    }
+    if (pad == 1) {
+        return (last & 0x03) == 0;
+    }
+    return true;
+}
+
 /*
  * Shared tail of every compact token: "<b64url(header)>.<b64url(payload)>.
  * <b64url(HMAC-SHA256)>" — the signing input is the first two segments joined
