@@ -23,6 +23,8 @@ usage: scripts/trace/trace_gen.py [OUT]   (no OUT: print the summary only, write
 """
 import re, glob, os, sys, importlib.util
 
+sys.dont_write_bytecode = True   # no __pycache__ next to the committed scripts
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = sys.argv[1] if len(sys.argv) > 1 else None
