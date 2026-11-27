@@ -103,7 +103,7 @@ wire `listed` and never "fewer than requested".
       public key byte-exact, the two AES keys NULL / 0). Mutation (the walk
       ends on "fewer than requested"): this test and
       `test_list_all_multipage_walk` fail.
-- [ ] Live on the virtual HEM (policy `pubkey_in_list` off, as the module
+- [x] Live on the virtual HEM (policy `pubkey_in_list` off, as the module
       reports on 2026-11-26): `ehem_key_list_all` with
       `EHEM_KEY_LIST_PUBKEY` returns `EHEM_OK`, the same kids as without
       the flag, and no `pubkey` on any entry; the policy value read with
@@ -118,6 +118,12 @@ wire `listed` and never "fewer than requested".
       as the plain walk — asserted on both branches —, every pubkey NULL /
       0, a page of 15 not cut): the STEP-M14-280 playground module (policy
       `[]`) or the physical device — carried to STEP-M14-310 by the lead.
+      — 2026-11-27/28, lead — a FRESH local hem-playground module (f475f49, loopback only, the user's grant for this session) initialised with policy 0x0 by the replay's helper; the development tree at 6ec6723; scratchpad step-m14-280/ci/replay.sh: test_keymgmt_list_pubkey_live printed "module policy 0x0
+      (has_policy 1): pubkey_in_list OFF — the policy-off branch runs"; the
+      plain walk and the `/pubkey` walk 9 entries each (slots 9, total 9, the
+      same kids), every entry's pubkey none (the two system records
+      included), `/list/0/15/pubkey` 9 entries, not cut; green in the full
+      integration run (27 / 27, 22:14-22:24Z) and verbose alone (22:25Z).
 - [x] Live on a module initialised with `EHEM_POLICY_PUBKEY_IN_LIST`
       (REQ-AUTH-011 — the virtual HEM re-initialised with the user's grant,
       the self-hosted module of STEP-M14-280, or the physical device at

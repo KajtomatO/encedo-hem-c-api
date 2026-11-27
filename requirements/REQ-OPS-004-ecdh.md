@@ -193,7 +193,7 @@ history).
       17:50-18:02Z, and `… --openssl`, OpenSSL 3.0.13 18:02-18:14Z: 24 /
       26 binaries each, the two failures test_wrap_live / test_logger_live
       of STEP-M14-070 / -180); alone again on OpenSSL at 18:15Z.
-- [ ] Live policy rule: an `EHEMTEST` CURVE25519 key created with plain
+- [x] Live policy rule: an `EHEMTEST` CURVE25519 key created with plain
       mode `ECDH` gives a 32-byte `SHA2-256` result; without `alg` it gives
       `EHEM_ERR_SCOPE_DENIED` with the hint — asserted only when the
       module's `ehem_system_config` policy lacks
@@ -214,7 +214,15 @@ history).
       hint itself is unit-proven (test_ecdh `test_ecdh_device_errors`).
       Carried by the lead to STEP-M14-280 (the self-hosted playground, a
       fresh module with policy `[]`) or STEP-M14-310; the policy is set
-      once at the init and this run had no wipe grant (L14).
+      once at the init and this run had no wipe grant (L14). — 2026-11-27/28, lead — a FRESH local hem-playground module (f475f49, loopback only, the user's grant for this session) initialised with policy 0x0 by the replay's helper; the development tree at 6ec6723; scratchpad step-m14-280/ci/replay.sh: test_ecdh_live
+      `test_raw_policy_rule_and_peer_errors` read policy 0x0 and asserted the
+      403 leg: a plain mode-ECDH key without `alg` → EHEM_ERR_SCOPE_DENIED,
+      the detail "/api/crypto/ecdh: HTTP 403 (scope, role or device policy;
+      …); raw ECDH needs device policy raw_ecdh_enabled or a key created with
+      mode ECDH_RAW"; the `SHA2-256` result 32 B; and the `ehem_ecdh_hkdf`
+      functions green without the policy (REQ-OPS-013); verbose alone
+      (22:25Z) and in the full run (27 / 27). Also seen at STEP-M14-280 on
+      the pre-240 tree (19:26Z).
 - [x] Live errors: a P-256 key against a CURVE25519 `ext_kid` →
       `EHEM_ERR_ARG`, http_status 400; an all-zero 32-byte X25519 `pubkey`
       → `EHEM_ERR_ARG`, http_status 400; an unknown `ext_kid` →

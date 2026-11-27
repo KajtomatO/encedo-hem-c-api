@@ -116,7 +116,7 @@ rule); both use the one params struct of decision D16.
       — 2026-11-27 (STEP-M14-240), `v1.3.1-sim`, both builds:
       `test_search_filters` — `type` `GENERIC_DER` → ARG / 400, the page
       NULL; also `mode` `SIGN` → ARG / 400.
-- [ ] Live, policy `pubkey_in_search` off (the virtual HEM of 2026-11-26):
+- [x] Live, policy `pubkey_in_search` off (the virtual HEM of 2026-11-26):
       `with_pubkey` returns the same matches with no `pubkey`; the policy
       value read with `ehem_system_config` is recorded.
       — 2026-11-27 (STEP-M14-240): OPEN — the hosted virtual HEM has
@@ -128,7 +128,13 @@ rule); both use the one params struct of decision D16.
       (the same five matches with every pubkey NULL / 0; a page of 15 over
       four ML-DSA-44 matches lists all four): the STEP-M14-280 playground
       module (policy `[]`) or the physical device — carried to STEP-M14-310
-      by the lead.
+      by the lead. — 2026-11-27/28, lead — a FRESH local hem-playground module (f475f49, loopback only, the user's grant for this session) initialised with policy 0x0 by the replay's helper; the development tree at 6ec6723; scratchpad step-m14-280/ci/replay.sh: test_keymgmt_search_live printed "module
+      policy 0x0 (has_policy 1): pubkey_in_search OFF — the policy-off
+      branch runs"; no filter with `with_pubkey` → the same 5 matches (mask
+      0x1f), each "pubkey none" (the P-256 ECDH,ExDSA and ExDSA keys, the
+      ED25519, the CURVE25519 ECDH_RAW and HPKE keys); a page of 15 over four
+      ML-DSA-44 matches listed 4; green in the full run (27 / 27) and verbose
+      alone (22:25Z).
 - [x] Live on a module initialised with `EHEM_POLICY_PUBKEY_IN_SEARCH`
       (REQ-AUTH-011 — the virtual HEM re-initialised with the user's grant,
       the self-hosted module of STEP-M14-280, or the physical device at

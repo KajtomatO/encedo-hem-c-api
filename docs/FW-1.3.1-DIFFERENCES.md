@@ -1091,6 +1091,24 @@ not read it.
   record; `deleted` 1845, then 2051 (N8).
 - No disruptive test, no wipe / init (lead decision L14).
 
+## Run 2026-11-28 (lead, the policy-off branches on a fresh local module)
+
+A fresh local hem-playground module (f475f49, loopback only; the user's grant
+for local init / wipe in this session), initialised with policy `[]` (0x0) by
+the in-job helper of the STEP-M14-280 replay; the development tree at 6ec6723.
+The full `integration` label: **27 / 27** (22:14-22:24Z, 570 s). Verbose
+alone (22:25Z), the branches the hosted module (policy 0x7) cannot take:
+
+- `test_keymgmt_list_pubkey_live` — policy read 0x0: the `/pubkey` walk lists
+  the same 9 records as the plain walk, every pubkey absent, the page of 15
+  not cut (no PQC public key on it) — the `/pubkey` segment accepted and
+  ignored without `pubkey_in_list` (the row above).
+- `test_keymgmt_search_live` — policy 0x0: `with_pubkey` → the same 5 matches,
+  no pubkey on any; four ML-DSA-44 matches on one page of 15.
+- `test_ecdh_live` — policy 0x0: raw ECDH on a plain mode-`ECDH` key → 403 →
+  `EHEM_ERR_SCOPE_DENIED` with the SDK's hint; `SHA2-256` and the
+  `ehem_ecdh_hkdf` functions work without the policy.
+
 ## Open probes
 
 Behaviour the 1.3.1 contract states but no run has checked on the virtual
