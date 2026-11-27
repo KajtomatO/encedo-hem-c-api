@@ -1,30 +1,49 @@
 ---
 id: REQ-AUTH-002
 title: Scope-keyed token cache with silent refresh; logout and credential retention
-status: verified
+status: needs-reverify
 priority: must
-revision: 1
-source: ARCHITECTURE.md §5 (token cache, HEM-AUTH-6/7 upstream); encedo-hem-python-api auth.py (cache semantics)
+revision: 2   # 2026-11-26 (M14): MEANING CHANGE — entries keyed by scope SET (REQ-AUTH-014); a bearer's exp read from a payload segment of any length up to the device's 2048-char cap; a seeded external bearer whose exp cannot be read falls back to 300 s (was 3600 s); verified → needs-reverify until STEP-M14-130 / STEP-M14-160 are done
+source: ARCHITECTURE.md §5 (token cache, HEM-AUTH-6/7 upstream); encedo-hem-python-api auth.py (cache semantics); rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D4 (scope sets) and D10 (3600 s kept; seeded fallback 300 s; payload decode sized from the segment), ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 204-214, 228-243, 1455-1458, 9474-9485 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/main.h:147-149 (AUTH_TOKEN_DEFAULT_LIFETIME 5 min, AUTH_TOKEN_MAX_LIFETIME 12 h) and Firmware/src/api_auth.c:2609-2613 at tag 1.3.1; M14 study auth.json item token-cache-payload-buffers
 depends_on: ["REQ-AUTH-001", "REQ-API-001"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#5-auth--session"]
+  architecture: ["ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 ---
 
 # Scope-keyed token cache with silent refresh; logout and credential retention
 
-The context SHALL cache bearer tokens keyed by scope string. A cached token
-is reused while valid; expiry uses the token's own `exp` claim when its
-payload is readable (the device may shorten lifetimes for some scopes), else
-the requested lifetime (3600 s), minus a 60 s safety skew. On a cache miss
-or expiry the SDK silently re-acquires a token via the REQ-AUTH-001 flow —
-possible only while credential material is retained.
+The context SHALL cache bearer tokens keyed by scope set — one or more
+scope values, served to every member as REQ-AUTH-014 defines — reusing a
+cached token while valid, with expiry taken from the token's own `exp`
+claim when its payload is readable (decoded from a payload segment of any
+length up to the device's 2048-character bearer cap), else from a
+fallback lifetime — the requested 3600 s for a bearer this SDK logged in
+for, 300 s for a bearer seeded from outside the passphrase exchange —
+minus a 60 s safety skew; on a miss or expiry the SDK silently re-acquires
+via the REQ-AUTH-001 flow, which is possible only while credential
+material is retained.
 
-Since STEP-M2-045 the requested lifetime is no longer capped at the ~60 s
-challenge deadline, so the device issues bearers with the full lifetime
-(~3600 s live-proven) and this cache genuinely holds across many calls
-(TTL 3600 s ≫ 60 s skew) instead of re-logging-in almost every request.
+The requested lifetime is not capped at the ~60 s challenge deadline
+(STEP-M2-045), so the device issues bearers with the full requested
+lifetime and this cache holds across many calls (TTL 3600 s ≫ 60 s skew).
+Firmware 1.3.1 caps every issued `exp` at 12 h and gives 5 min when the
+request carries none (OAS 231, 9474-9485; main.h:147-149); the SDK keeps
+requesting `now + 3600` (user decision D10).
+
+- **Seeded bearers:** the mobile confirm engine (REQ-AUTH-009) and
+  `ehem_device_init` (REQ-AUTH-011) place bearers they did not obtain by
+  the passphrase exchange. An `ext/token` bearer lives as long as the
+  authenticator's `authreply` `exp` (capped at 12 h; 5 min when absent —
+  OAS 1455-1458; api_auth.c:2609-2613); when its `exp` cannot be read the
+  cache assumes the firmware default of 300 s, never longer.
+- **Payload size:** 1.3.1 bearers grow to about 1.3 KB (an 8-value array
+  scope, `ctx`, `org`, `actx` — OAS 240-243) and the device refuses any
+  over 2048 characters (OAS 209); the 1.x decoder rejected payload
+  segments over 1024 characters (src/proto_auth.c decode_bearer_exp) and
+  then fell back to `now + 3600`, serving a large mobile bearer long after
+  its real expiry until a 401 retry.
 
 **Credential retention:** `ehem_login` retains the passphrase inside the
 context (zeroized copy) by default so silent refresh works for the
@@ -32,20 +51,46 @@ context's lifetime. An `ehem_options` opt-out (`no_credential_retention`)
 makes the SDK keep only the current tokens: refresh after expiry then fails
 with `EHEM_ERR_AUTH_EXPIRED` and the caller must call `ehem_login` again.
 
-`ehem_logout(ctx)` SHALL zeroize retained credential material and drop the
-entire token cache. `ehem_ctx_destroy` implies logout (REQ-API-001
+`ehem_logout(ctx)` zeroizes retained credential material and drops the
+entire token cache; `ehem_ctx_destroy` implies logout (REQ-API-001
 zeroization).
+
+**Rationale:** the cache is what turns a 600 000-round PBKDF2 login into a
+once-per-hour cost (REQ-AUTH-001). **Revision 2 (2026-11-26, M14 —
+firmware 1.3.1):** (1) 1.3.1 matches scopes exactly and accepts up to 8
+values per token (OAS 248-251, 263-268), so an entry is keyed by the set
+it was requested for and serves each member (REQ-AUTH-014, user decision
+D4) — for a one-value set this is the 1.x behaviour; (2) the payload
+decode is sized from the segment, because 1.3.1 tokens can exceed the 1.x
+1024-character buffer (OAS 240-243); (3) the seeded-bearer fallback drops
+from 3600 s to the firmware's 5-minute default (OAS 1455-1458; user
+decision D10, the auth study's design question 14), so an unreadable
+mobile bearer is never served past its likely expiry. The logout sentence
+no longer carries a second RFC 2119 keyword (one per statement,
+REQUIREMENTS-MANAGEMENT §3.3); its meaning is unchanged.
 
 **Acceptance criteria:**
 - [ ] Two requests needing the same scope perform one token acquisition
       (fake-transport unit test asserting request counts).
-- [ ] Requests needing different scopes acquire and cache independently
-      (unit test).
+- [ ] Requests needing different scopes that no cached set covers acquire
+      and cache independently (unit test); the set behaviour itself is
+      REQ-AUTH-014's criteria.
 - [ ] A token whose `exp` is within the skew window is re-acquired before
       use; the cache honors a shorter device-issued `exp` over the
       requested lifetime (unit tests with crafted token payloads).
+- [ ] A crafted bearer whose payload segment is about 1500 base64url
+      characters (and one at the 2048-character bearer limit) is cached
+      until its own `exp` minus the skew, not the fallback (unit test).
+- [ ] A seeded external bearer whose `exp` cannot be read expires 300 s
+      after seeding, minus the skew; a passphrase-login bearer with an
+      unreadable `exp` keeps the 3600 s fallback (unit tests, pinned
+      clock).
 - [ ] With retention disabled, post-expiry requests fail
       `EHEM_ERR_AUTH_EXPIRED` without a network re-login attempt (unit test).
 - [ ] `ehem_logout` drops the cache and zeroizes credentials; subsequent
       authenticated calls fail `EHEM_ERR_AUTH_FAILED` (or `AUTH_EXPIRED`)
       without sending Authorization headers (unit test); ASan/LSan clean.
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):**
+- [x] Requests needing different scopes acquire and cache independently
+      (unit test).

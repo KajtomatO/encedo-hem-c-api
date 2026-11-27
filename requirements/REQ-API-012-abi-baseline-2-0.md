@@ -1,0 +1,154 @@
+---
+id: REQ-API-012
+title: 2.0 ABI baseline and versioning (supersedes REQ-API-008)
+status: approved
+priority: must
+revision: 1
+source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decisions D1 — the SDK targets firmware 1.3.x only, version 2.0.0, the 1.0 freeze ends and 2.0.0 re-freezes, every removal/rename listed in docs/API-GUIDE.md "Migrating from 1.x" — and D22 — the version line at STEP-M14-020 before the first ABI break, SONAME 2, package-lib.sh derives the SONAME, a working tests/unit/exports_baseline_2.0.txt frozen at the RC gate STEP-M14-300, exports_baseline_1.0.txt deleted, the Windows DLL name unchanged, ehem.h states the 2.x promise); ARCHITECTURE.md §11 M14 decisions ("The version is 2.0.0 … the 1.0 ABI freeze of REQ-API-008 ends here") and phase 7 (release candidate); ARCHITECTURE.md §4 (ABI/versioning); REQ-API-008 (the 1.0 freeze this replaces); the M14 cross-cutting study 2026-11-26 (items version-2-0-0-soname and exports-baseline-2-0: CMakeLists.txt:12, :403, :512-515, scripts/release/package-lib.sh:380, tests/unit/check_exports.cmake:129-151, include/ehem/ehem.h:45-64)
+depends_on: ["REQ-API-003", "REQ-API-006"]
+supersedes: "REQ-API-008"
+superseded_by: null
+traces:
+  architecture: ["ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#11-milestones"]
+---
+
+# 2.0 ABI baseline and versioning
+
+Release 2.0.0 SHALL re-freeze the public ABI for the whole 2.x line: shared
+library SONAME 2, the exported-symbol baseline
+`tests/unit/exports_baseline_2.0.txt` enforced by the export gate from the
+release-candidate gate on, and the 1.x growth disciplines carried into 2.x.
+
+- **Version line (STEP-M14-020, before the first ABI-breaking commit of
+  M14, so no build ever carries SONAME 1 with a broken ABI):**
+  `project(VERSION 2.0.0)` in CMakeLists.txt; `ehem_version()` and the
+  `User-Agent` read `2.0.0` (both from `EHEM_VERSION_STRING`);
+  `SOVERSION ${PROJECT_VERSION_MAJOR}` yields `libencedo-hem.so.2` /
+  `.so.2.0.0`; the CMake package version file keeps
+  `COMPATIBILITY SameMajorVersion`, so a `find_package(encedo-hem 1.x)`
+  request does not match a 2.x package; `encedo-hem.pc` carries `2.0.0`.
+  The MinGW DLL keeps the name `libencedo-hem.dll` (no side-by-side install
+  on Windows; the version travels with the package). Packaging derives the
+  SONAME from the project major instead of naming `.so.1`
+  (`scripts/release/package-lib.sh:380` today) — the release side of this
+  is REQ-BUILD-010.
+- **Export baseline:** STEP-M14-020 points the export gate at a *working*
+  `tests/unit/exports_baseline_2.0.txt` (the tree's exports at that point)
+  and deletes `tests/unit/exports_baseline_1.0.txt` (git history keeps it).
+  Until the RC gate every step that removes or renames an exported symbol
+  edits the working list in the same commit. The RC gate (STEP-M14-300)
+  freezes the list to every symbol the 2.0.0 candidate exports; from then
+  on the list only grows (additions are 2.x minors) and a missing baseline
+  symbol fails the gate. The gate text names this REQ and speaks of "the
+  frozen baseline" instead of "1.0-frozen".
+- **The 2.x ABI promise** (stated at `ehem_version()` in `ehem.h` as the
+  1.x promise was, and in docs/API-GUIDE.md "Conventions"), within 2.x:
+  - exported symbols are never removed and never change signature;
+    additions are minor versions;
+  - `ehem_options` keeps `abi_size` as its first field, stamped by
+    `ehem_options_init()`, grows append-only, zero = default for every
+    scalar; every other caller-allocated input struct that carries
+    `abi_size` and an `*_init()` function (`ehem_init_params`; the new
+    `ehem_hpke_params` and `ehem_attest_params`) follows the same rule;
+  - `ehem_rc` is append-only and never renumbered — the 1.x values keep
+    their numbers in 2.0.0, which appends `EHEM_ERR_STATE` and
+    `EHEM_ERR_VERIFY_FAILED` (REQ-API-003);
+  - library-allocated output structs can grow in minors (callers never
+    size them; each is released by its own `ehem_*_free()`);
+  - `ehem_build_info` keeps its 1.x layout in 2.0.0 and that size for the
+    whole 2.x line; a new fact takes a `reserved` slot (REQ-API-011);
+  - every other caller-allocated public struct without `abi_size` (for
+    example `ehem_key_create_params`, `ehem_key_import_params`, and the
+    2.0 additions `ehem_derive_args`, `ehem_key_search_params`,
+    `ehem_key_derive_params`, `ehem_otp_params`) keeps its size and layout
+    for the whole 2.x line, and so does every public macro that sizes a
+    member of a public struct; changing either is a major version.
+- **Migration notes:** docs/API-GUIDE.md gains a section "Migrating from
+  1.x" that lists every removal, rename, signature change and changed
+  outcome between 1.2.1 and 2.0.0. At least the items decided on
+  2026-11-26:
+  - *removed fields:* `ehem_config_info.devid`;
+    `ehem_key_type_info.sig_der`; `ehem_ciphertext.has_iv` / `has_tag`;
+  - *renamed fields:* `ehem_key_type_info.sig_max_len` → `sig_len` (exact
+    length per family); `ehem_attestation_info.csr_pem` → `csr_b64`
+    (base64 DER);
+  - *changed member shapes:* `ehem_ciphertext` iv / tag as
+    `iv[EHEM_CIPHER_IV_MAX]` + `iv_len`, `tag[16]` + `tag_len`;
+    `ehem_logger_key_info` nonce as `nonce[EHEM_LOGGER_NONCE_MAX]` +
+    `nonce_len`;
+  - *removed or replaced macros:* `EHEM_CIPHER_IV_LEN` (→
+    `EHEM_CIPHER_IV_MAX`, `EHEM_CIPHER_GCM_IV_LEN`,
+    `EHEM_CIPHER_CBC_IV_LEN`, `EHEM_CIPHER_CHACHA_NONCE_LEN`);
+    `EHEM_CIPHER_HKDF_CTX_MAX` (64; → the shared `EHEM_HKDF_CTX_MAX` /
+    `EHEM_HKDF_SALT_MAX`, 128 each, REQ-OPS-006); the three
+    `EHEM_CIPHER_ALG_AES*_ECB` literals; every public limit macro whose
+    value changes (for example `EHEM_CIPHER_AAD_MAX` 16 → 256);
+  - *changed signatures:* `ehem_random` (kid removed), `ehem_sign`
+    (`flags`), `ehem_mldsa_sign` / `ehem_mldsa_verify` (`mode`),
+    `ehem_encrypt` / `ehem_decrypt` / `ehem_wrap` / `ehem_unwrap`
+    (`const ehem_derive_args *`), `ehem_key_update`, `ehem_key_search` /
+    `ehem_key_search_all` (params struct), `ehem_key_list` /
+    `ehem_key_list_all` (`flags`), `ehem_key_create` / `ehem_key_derive` (stored record out, derive
+    params struct), `ehem_logger_list` (offset, limit),
+    `ehem_system_wipeout` (mode);
+  - *changed outcomes without a signature change:* device 400 / 413 /
+    418 → `EHEM_ERR_ARG` (was `EHEM_ERR_DEVICE`); 409 / 503 →
+    `EHEM_ERR_STATE` (was `EHEM_ERR_DEVICE`); the RTC-not-set 403 of the
+    login and `ext/request` / `ext/token` paths → `EHEM_ERR_DEVICE` (was
+    `EHEM_ERR_SCOPE_DENIED`; REQ-API-013, REQ-AUTH-003); a key get / delete / update 406 →
+    `EHEM_ERR_DEVICE` (was `EHEM_ERR_NOT_FOUND`); a search 404 →
+    `EHEM_ERR_NOT_FOUND` (was an empty page); a failed verification →
+    `EHEM_ERR_VERIFY_FAILED` (was `EHEM_ERR_DEVICE`); ECDSA signatures in
+    and out are raw `r || s`, not DER; `ehem_checkin_info.cert_updated`
+    true only for `newcrt == "OK"`; `ehem_ecdh` refuses the HKDF-* algs
+    (→ `ehem_ecdh_hkdf`);
+  - *platform:* firmware 1.3.x only (devices on 1.2.2 stay on SDK ≤
+    1.2.1); SONAME 2; `find_package(encedo-hem 2 …)`.
+  Later M14 steps that change the public surface add their items to the
+  section in the same commit.
+
+**Rationale:** 1.3.1 changes public structs, limits, encodings and
+outcomes (ARCHITECTURE.md §11 M14), so the 1.0 freeze of REQ-API-008 ends
+with a major version (user decision 2026-11-26, D1). The consumers —
+encedo-pkcs11 and encedo-hem-tool (which pins
+`find_package(encedo-hem <pin> EXACT)` and maps `EHEM_ERR_ARG` to a usage
+exit code) — need the same promise again for 2.x, and a list of what
+moved, because the name-only export gate (check_exports.cmake compares
+names, not signatures, struct layouts or constant values) catches none of
+the real 2.0 breaks: removed fields, a resized array inside a public
+struct, changed limits, changed outcomes. Bumping the version at the first
+breaking commit instead of at the docs step keeps every intermediate
+development build honest about its ABI (study item version-2-0-0-soname,
+recommendation Q8). The Windows DLL name stays because Windows consumers
+ship the DLL beside their executable (Q9).
+
+**Acceptance criteria:**
+- [ ] Version line (STEP-M14-020): `project(VERSION 2.0.0)`;
+      `test_version` passes (`ehem_version()` equals the project version);
+      the shared library builds as `libencedo-hem.so.2.0.0` with SONAME
+      `libencedo-hem.so.2` (`readelf -d`); the package version file reports
+      2.0.0 and a consumer asking for 1.2 does not find it; MinGW cross
+      build still names `libencedo-hem.dll`.
+- [ ] Export gate (STEP-M14-020): `tests/unit/exports_baseline_1.0.txt`
+      deleted; the gate reads `tests/unit/exports_baseline_2.0.txt`; its
+      messages name REQ-API-012; negative test recorded (a fabricated
+      baseline symbol → the gate exits 1).
+- [ ] `include/ehem/ehem.h` at `ehem_version()` states the 2.x promise
+      above (no "1.x" promise text left in the public headers), and
+      docs/API-GUIDE.md "Conventions" repeats it (STEP-M14-020; the guide
+      text can land with STEP-M14-270).
+- [ ] RC gate (STEP-M14-300): the working list equals the exports of the
+      2.0.0 candidate (every `EHEM_API` symbol in the headers, the
+      `export_symbols` CTest green on every ci.yml leg) and is frozen;
+      the commit is recorded.
+- [ ] Migration notes (STEP-M14-270, re-checked at STEP-M14-300):
+      docs/API-GUIDE.md "Migrating from 1.x" names every exported symbol
+      removed or changed in signature and every public struct member,
+      macro and enum value removed, renamed or resized between the
+      `v1.2.1` headers and the 2.0.0 candidate headers — checked by a
+      scripted diff of the two header sets (recorded in the step
+      evidence) — plus the changed outcomes listed above.
+- [ ] Unit: the backward-compat direction of `ehem_options` still holds in
+      2.0 (an options block whose `abi_size` predates the newest field gets
+      defaults; `abi_size` 0 is refused — tests/unit/test_context.c, as
+      under REQ-API-008).

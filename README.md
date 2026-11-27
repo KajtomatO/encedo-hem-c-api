@@ -5,6 +5,12 @@ A portable **C99 client library** (the *Encedo HEM C SDK*, symbol prefix
 device over its REST/HTTPS API. Its first consumer is the `encedo-pkcs11`
 module.
 
+> **In development: 2.0.0 for HEM firmware 1.3.x** (milestone M14,
+> decomposed 2026-11-26; see ARCHITECTURE.md §11). 2.0.0 supports
+> firmware 1.3.x only and breaks the ABI (SONAME `.so.2`); devices on
+> firmware 1.2.2 stay on 1.2.1. Until 2.0.0 is released the text below
+> describes 1.2.1.
+>
 > **Status: 1.2.1 (2026-11-03)** — the latest release is
 > [1.2.1](https://github.com/KajtomatO/encedo-hem-c-api/releases/latest)
 > (M13 gate passed 2026-11-03; tested as `v1.2.1-rc2`).

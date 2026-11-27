@@ -1,39 +1,60 @@
 ---
 id: REQ-SYS-011
 title: Binding for /api/system/config/attestation — device attestation material
-status: verified
+status: needs-reverify
 priority: should
-revision: 4
-source: ARCHITECTURE.md §11 (M7: system group); encedo-hem-api-doc system/config-attestation.md, system/config-provisioning.md (provisioning EXCLUDED — factory-only, 403 once initialised); encedo_firmware api_system.c:2285 api_get_system_config_attestation (fw v1.2.2); approved 2026-07-17
-depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-SYS-006"]
+revision: 5   # 2026-11-26 (M14): MEANING CHANGE — the route exists on every build (PPA and, since DEV-505, EPA — signer the EPA attestation key, 409 without it); the CSR member is renamed `csr_pem` → `csr_b64` (standard base64 DER PKCS#10 v1, as the device always sent it; decision D17); the `genuine` token's signature is raw r‖s; the 1.3.1 statuses map by REQ-API-013 (409 busy / FLS / no EPA key → EHEM_ERR_STATE); the "PPA-only, EPA 404" text and the fw 1.2.2 live records move to History; verified → needs-reverify until STEP-M14-260 is done
+source: ARCHITECTURE.md §11 (M7: system group); encedo-hem-api-doc system/config-attestation.md, system/config-provisioning.md (provisioning EXCLUDED — factory-only, 403 once initialised); encedo_firmware api_system.c:2285 api_get_system_config_attestation (fw v1.2.2); approved 2026-07-17; rev 5 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D17 (`ehem_attestation_info.csr_pem` renamed `csr_b64`, base64 DER), D11 ("GET attestation keeps system:config"), D6 (ECDSA signatures raw r‖s) and D2 (device status mapping, REQ-API-013) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 4 ("POST attestation and GET with a nonce") — the companion bindings REQ-SYS-018 / REQ-SYS-019; OAS 1.3.1 252-257 (GET attestation needs any valid token, no scope), 398-400 (both attestation routes also on EPA), 436 (genuine token raw r‖s), 2561-2688 (`GET /api/system/config/attestation`: build table 2571-2580, PPA / EPA material 2582-2597, access 2599-2601, check order 2603-2608, prefix route 2610-2612, `genuine` format 2614-2619, 404 2655-2659, 409 2660-2666, 500 tags 2670-2685) and 10707-10743 (`SystemAttestationGetReply`: `csr` "standard base64 DER PKCS#10 v1 CSR (not PEM)" 10719-10728, `genuine` 10735-10743) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:3510 (PPA `api_get_system_config_attestation`) and :3696 (EPA, DEV-505: 409 without the attestation key) at tag 1.3.1; the M14 system study 2026-11-26 (item attestation-get; design question 6 — the CSR was base64 DER on 1.2.2 as well, `atecc608a_gen_csr` Base64_Encode_NoNl of the DER; SDK src/proto_system.c:879-927, include/ehem/system.h:381-395); baseline run 2026-11-26 on the virtual HEM (attestation returned the provisioned `crt` shape, issuer "Encedo EPA Custody CA"; test_attestation_live passes)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-SYS-006", "REQ-API-013"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#6-protocol-bindings"]
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#11-milestones"]
 ---
 
 # Binding for /api/system/config/attestation — device attestation material
 
 The SDK SHALL provide `ehem_system_attestation(ctx, &out)` over
-`GET /api/system/config/attestation`, returning the ATECC608 attestation
+`GET /api/system/config/attestation`, returning the device's attestation
 material in a caller-owned struct with nullable variant fields.
 
-- **Two response shapes** (tolerant parse, doc + handler):
-  - provisioned chip (the normal path): `{crt, genuine}` — `crt` is the
-    base64-DER device certificate, inspectable with the existing public
-    `ehem_cert_inspect` (REQ-SYS-006);
-  - fresh chip: `{csr, key, genuine}` — PEM CSR + base64-DER attestation
-    public key.
-  The struct exposes `crt_b64`, `csr_pem`, `key_b64` (each NULL when
-  absent) and `genuine` (always present — attestation token proving a
-  real ATECC608; missing → `EHEM_ERR_PROTOCOL`).
-- **Auth:** any valid bearer, no scope check (firmware limits tracking,
-  not capability); the SDK requests `system:config` (same choice and
-  rationale as REQ-SYS-007, shares that token).
-- PPA-only; absent route → 404 → `EHEM_ERR_NOT_FOUND`, tests skip.
-- Errors: 409 (install busy / fls_state) → `EHEM_ERR_DEVICE`; 500 with
-  `"atecc_N"` body (secure-element I/O failure) → `EHEM_ERR_DEVICE`
-  with the body preserved in detail.
+- **Builds and shapes** (rev 5, tolerant parse; OAS 2571-2597): every
+  build answers — PPA signs with ATECC608 slot 0, EPA (since DEV-505)
+  with the EPA attestation key derived from the bootstrap `att`:
+  - PPA, chip provisioned (the normal path): `{crt, genuine}` — `crt` is
+    the base64-DER device certificate, inspectable with the existing
+    public `ehem_cert_inspect` (REQ-SYS-006);
+  - PPA, chip not provisioned: `{csr, key, genuine}` — `csr` the
+    standard base64 DER PKCS#10 v1 CSR for the slot-0 key, `key` the
+    base64-DER SubjectPublicKeyInfo of the slot-1 attestation key;
+  - EPA: `{crt, genuine}` when the HEM attestation certificate is known,
+    otherwise `{csr, genuine}` — never `key`;
+  - DIAG builds add `csr` (PPA also `key`) next to `crt`.
+  The struct exposes `crt_b64`, `csr_b64` (rev 5: renamed from
+  `csr_pem`, decision D17 — the CSR is base64 DER, never PEM, OAS
+  10719-10728), `key_b64` (each NULL when absent) and `genuine` (always
+  present; missing → `EHEM_ERR_PROTOCOL`). The rename is listed in
+  docs/API-GUIDE.md "Migrating from 1.x".
+- **`genuine`** (no nonce): `<SKID>.<TS>.<SIG>` — SKID = base64 SHA-1 of
+  the signing public key `04‖X‖Y`, TS = base64 of the decimal string
+  "device time + 60", SIG = base64 of the raw ECDSA P-256 `r ‖ s`
+  (64 bytes) over SHA-256 of that decimal TS string (OAS 2614-2619; raw
+  since 1.3.0, DEV-484 — was DER). It verifies with the public key of
+  `crt` (or `csr`); the SDK passes it through verbatim and does not
+  verify it (verification helpers are BACKLOG.md, decision D3). The
+  nonce-bound form is REQ-SYS-018; `ehem_tls_recover` (REQ-SYS-013) uses
+  this nonce-less form, the one provisioning accepts.
+- **Auth:** an initialised device accepts any valid bearer, no scope check
+  (OAS 252-257, 2599-2600); a device that is not initialised needs none.
+  The SDK requests `system:config` (D11: same choice and rationale as
+  REQ-SYS-007, shares that token).
+- **Errors** (REQ-API-013; OAS 2603-2608): 409 → `EHEM_ERR_STATE` —
+  software install or disk format busy, an FLS state, or (EPA) no
+  attestation key; 500 with a bare `atecc_1` … `atecc_5` tag (PPA
+  secure-element step failed; not JSON) → `EHEM_ERR_DEVICE` with the tag
+  preserved in `device_payload`; 500 with an empty body →
+  `EHEM_ERR_DEVICE`; 404 only for a path that is neither the route nor
+  route + `/…` (not produced by the SDK).
 - *(Re-dispositioned 2026-08-07 (user decision: provisioning moves to
   milestone M11) and again 2026-10-07 (user decision: M11 retired,
   provisioning parked in `BACKLOG.md`) — the exclusion below is not
@@ -41,14 +62,54 @@ material in a caller-owned struct with nullable variant fields.
 - **`POST /api/system/config/provisioning` is deliberately NOT bound:**
   factory-first-run-only (403 on any initialised device, one-shot per
   ATECC608) — zero consumer value for an SDK client; recorded here so
-  the M9 sweep doesn't re-litigate it.
+  the M9 sweep doesn't re-litigate it. (Still in BACKLOG.md for 2.0.0,
+  decision D3.)
 
 **Rationale:** M7 milestone "remaining system group". Attestation lets a
 consumer prove device genuineness (CC-evaluation material); the cert
 path reuses the REQ-SYS-006 inspection surface rather than growing a new
 ASN.1 seam.
 
+**Revision 5 (2026-11-26, M14 — firmware 1.3.1):** DEV-505 brought the
+route to EPA (OAS 398-400, 2571-2597), so "PPA-only; absent route → 404"
+no longer holds: an EPA answers with its own attestation key, or 409
+when it has none. The 1.x member name `csr_pem` was wrong from the start
+— the device sends base64 DER (OAS 10719-10728), and so did 1.2.2
+(`atecc608a_gen_csr` base64-encodes the DER despite its "PEM" comment,
+per the system study) — and 2.0.0 is the place to fix it (D17, design
+question 6). The `genuine` signature became raw `r ‖ s` (DEV-484, OAS
+436), matching decision D6 for every ECDSA signature the SDK handles.
+The route is now a prefix route whose `/<nonce>` form binds the token to
+a caller challenge (REQ-SYS-018), and `POST` on the same path issues a
+signed attestation JWT (REQ-SYS-019). The 1.2.2 live records stay below
+(fw 1.2.2, history).
+
 **Acceptance criteria:**
+- [ ] Rev 5 (unit, tests/unit/test_config.c): the OAS `ppaDiag` example
+      (crt + csr + key + genuine) parses with `csr_b64` and `key_b64` set;
+      a `{crt, genuine}` fixture → `csr_b64` / `key_b64` NULL; the OAS
+      `epaDiag` example (crt + csr, no key) parses; absent `genuine` →
+      `EHEM_ERR_PROTOCOL`; the request declares scope `system:config`.
+- [ ] Rev 5 (unit): 409 → `EHEM_ERR_STATE`; 500 body `atecc_1` →
+      `EHEM_ERR_DEVICE` with the tag in `device_payload`; 500 empty →
+      `EHEM_ERR_DEVICE`.
+- [ ] Rev 5: include/ehem/system.h names `csr_b64` (base64 DER PKCS#10)
+      and documents both builds, the `genuine` format with raw `r ‖ s`,
+      the 409 causes and the `atecc_N` tags; no "PEM", "PPA-only" or
+      "EPA 404" text is left; docs/API-GUIDE.md "Migrating from 1.x"
+      lists the rename.
+- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      tests/integration/test_config_live.c `test_attestation_live` →
+      `EHEM_OK`; the shape (crt / csr / key) is printed and recorded in
+      docs/FW-1.3.1-DIFFERENCES.md; `genuine` has three dot-separated
+      segments whose last decodes to exactly 64 bytes (raw `r ‖ s`); with
+      `crt` present `ehem_cert_inspect` parses it; the 1.x "404 → EPA skip"
+      branch becomes a note for a 409.
+- [ ] Physical validation (STEP-M14-310): on the physical PPA after its
+      1.3.1 upgrade, the `crt` shape with the ATECC device identity; the
+      `genuine` SIG is 64 bytes.
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): both shapes parsed (crt-variant,
       csr-variant); absent `genuine` → `EHEM_ERR_PROTOCOL`; 500 body
       `"atecc_1"` lands in last-error detail; 404/409 mapping.
@@ -61,3 +122,11 @@ ASN.1 seam.
       the my.ence.do ZeroSSL leaf) — consumers must not conflate the
       two; the attestation cert proves hardware genuineness, the TLS
       cert proves endpoint identity.
+- [x] Record of the 1.x text replaced at rev 5: "returning the ATECC608
+      attestation material"; "fresh chip: `{csr, key, genuine}` — PEM CSR
+      + base64-DER attestation public key. The struct exposes `crt_b64`,
+      `csr_pem`, `key_b64` …"; "PPA-only; absent route → 404 →
+      `EHEM_ERR_NOT_FOUND`, tests skip"; "Errors: 409 (install busy /
+      fls_state) → `EHEM_ERR_DEVICE`; 500 with `"atecc_N"` body
+      (secure-element I/O failure) → `EHEM_ERR_DEVICE` with the body
+      preserved in detail".

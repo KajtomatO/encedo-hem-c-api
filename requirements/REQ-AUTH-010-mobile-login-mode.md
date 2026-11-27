@@ -1,15 +1,15 @@
 ---
 id: REQ-AUTH-010
 title: Mobile login mode — ehem_login_mobile and confirm_timeout_ms option
-status: verified
+status: needs-reverify
 priority: must
-revision: 3
-source: user decision 2026-07-22 (M8 decomposition); start_point REQUIREMENTS-hem.md HEM-SDK-2 (mobile base auth), HEM-AUTH-2 (block until confirmation or confirm_timeout), HEM-CFG-3 (confirm_timeout config key); rev bump 2026-08-06 = STEP-M9-057 confirm_notice hook (user request at gate prep)
+revision: 4   # 2026-11-26 (M14): MEANING CHANGE of the consequences bullet — exact scope matching leaves no broader scope, so the way to fewer pushes is a prefetched scope set (`ehem_auth_prefetch`, REQ-AUTH-014); the bearer lifetime is the authreply `exp` (the phone stamps 15 min; device cap 12 h, 5 min when absent), not the authreq rewrite; `ensure_token` in mobile mode acquires the looked-up value or set; the attended real-phone run is re-proven on firmware 1.3.1 (physical validation, STEP-M14-310); verified → needs-reverify until STEP-M14-160 is done and that attended run is recorded
+source: user decision 2026-07-22 (M8 decomposition); start_point REQUIREMENTS-hem.md HEM-SDK-2 (mobile base auth), HEM-AUTH-2 (block until confirmation or confirm_timeout), HEM-CFG-3 (confirm_timeout config key); rev bump 2026-08-06 = STEP-M9-057 confirm_notice hook (user request at gate prep); rev 4 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D4 (scope sets, `ehem_auth_prefetch`), ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 244-251, 263-268, 1068-1070, 1328-1335, 1455-1458 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.c:133-176 (exact match) and Firmware/src/api_auth.c:2609-2613 (bearer exp) at tag 1.3.1; M14 study auth.json item mobile-mode-consequences
 depends_on: ["REQ-AUTH-001", "REQ-AUTH-002", "REQ-AUTH-009"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#4-public-api--conventions"]
+  architecture: ["ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#11-milestones"]
 ---
 
 # Mobile login mode — ehem_login_mobile and confirm_timeout_ms option
@@ -25,25 +25,35 @@ flow, bounded by a new `ehem_options.confirm_timeout_ms`.
   context (last call wins, prior credential material scrubbed).
   `ehem_logout` clears the mode and the whole token cache as today.
 - **`ensure_token(ctx, scope)` in mobile mode:** cache hit → return, as
-  today. Miss → REQ-AUTH-009 begin/wait/cancel for exactly the requested
-  scope with `confirm_timeout_ms`; the acquired bearer lands in the
-  same scope-keyed cache, so the 401-retry and every existing binding
-  work unchanged. `EHEM_ERR_USER_REJECTED` / `EHEM_ERR_CONFIRM_TIMEOUT`
-  surface from whatever binding triggered acquisition (HEM-AUTH-2: same
+  today. Miss → REQ-AUTH-009 begin/wait/cancel for exactly the looked-up
+  value or set with `confirm_timeout_ms`; the acquired bearer lands in the
+  same set-keyed cache (REQ-AUTH-014), so the 401-retry and every existing
+  binding work unchanged. `ehem_auth_prefetch` runs the same flow once
+  for a whole set. `EHEM_ERR_USER_REJECTED` / `EHEM_ERR_CONFIRM_TIMEOUT`
+  surface from whatever call triggered acquisition (HEM-AUTH-2: same
   UX as a pinpad reader).
 - **`confirm_timeout_ms`:** append-only `ehem_options` field; 0 → default
   60 000 (HEM-CFG-3's example `confirm_timeout = 60`). Applies per
   acquisition, not per API call.
 - **Documented consequences (not smoothed over):**
-  - Per-KID scopes (`keymgmt:use:<kid>`) mean ONE PUSH PER KID and a
-    15-minute bearer (REQ-AUTH-007 rewrite) — a `sign` on a fresh KID in
-    mobile mode blocks on the phone. Consumers wanting fewer pushes
-    request broader scopes (the start_point "session scope" idea is the
-    consumer's choice; the SDK stays scope-exact).
+  - **One push per acquisition.** Firmware 1.3.x matches scopes exactly
+    (OAS 244-251; api.c:133-176), so no broader scope stands in for
+    another, and the per-KID scope `keymgmt:use:<kid>` has no wider form:
+    a `sign` on a fresh KID in mobile mode blocks on the phone. A consumer
+    wanting fewer pushes prefetches a scope set — `ehem_auth_prefetch`
+    with up to 8 values asks once for all of them (REQ-AUTH-014); the
+    start_point "session scope" idea maps to that set, the consumer's
+    choice; the SDK stays scope-exact.
+  - **Bearer lifetime:** the mobile bearer lives as long as the
+    authreply's `exp` — the Encedo phone app stamps `iat` + 900 (15 min;
+    REQ-AUTH-008); the device caps it at 12 h and gives 5 min when it is
+    absent (OAS 1455-1458; api_auth.c:2609-2613). The authreq's 900 /
+    3600 s (`keymgmt:use` key info, REQ-AUTH-007) is the authreq lifetime,
+    not the bearer's.
   - The bearer's `sub` is the authenticator kid, not `U` — endpoints
-    demanding `sub=="U"` (the pairing trio, REQ-AUTH-006) will 403 under
-    a mobile-acquired token. Pairing management therefore requires a
-    passphrase login; recorded in the header docs.
+    demanding `sub=="U"` (the pairing trio, REQ-AUTH-006, OAS 1068-1070)
+    will 403 under a mobile-acquired token. Pairing management therefore
+    requires a passphrase login; recorded in the header docs.
   - `checkin_on_login` (REQ-AUTH-005) applies to the first mobile
     acquisition too — the flow needs the RTC set just like the
     challenge GET (REQ-AUTH-007's 403 recovery is the reactive
@@ -55,6 +65,16 @@ Routing it through the existing `ensure_token` chokepoint (the
 REQ-AUTH-003 design) means zero changes in the twenty-odd existing
 bindings and one place where the two auth modes diverge.
 
+**Revision 4 (2026-11-26, M14 — firmware 1.3.1):** the rev 3 advice "request
+broader scopes" relied on the 1.2.2 prefix match (`strstr(scope,X)==scope`);
+1.3.1 matches exactly, so that advice now produces 403s. The firmware's
+replacement is a scope array of up to 8 values per token (OAS 263-268),
+which the SDK exposes as `ehem_auth_prefetch` (user decision D4). The rev 3
+"15-minute bearer (REQ-AUTH-007 rewrite)" conflated the authreq lifetime
+with the bearer's; the bearer's lifetime is the authreply `exp`
+(REQ-AUTH-007 rev 3). The `confirm_notice` hook below receives the set
+string when a set is acquired.
+
 **Acceptance criteria:**
 - [x] Unit (tests/unit/test_mobile.c, 2026-07-23, STEP-M8-060): after
       `ehem_login_mobile`, a binding call on a cache miss runs the
@@ -65,6 +85,16 @@ bindings and one place where the two auth modes diverge.
 - [x] Unit: pairing-trio call in mobile mode fails fast with the
       documented sub!=U outcome (no push fired for an endpoint that
       cannot accept the resulting token).
+- [ ] Docs (rev 4): the `ehem_login_mobile` comment in
+      include/ehem/auth.h names `ehem_auth_prefetch` as the way to fewer
+      pushes, states the bearer-lifetime rule above, and gives no
+      "broader scopes" advice (grep-checked).
+- [ ] Attended (real phone, fw 1.3.1 — physical validation STEP-M14-310):
+      `ehem_login_mobile` + `ehem_system_config` → push approved → config
+      data returned; deny → `EHEM_ERR_USER_REJECTED`; unanswered →
+      `EHEM_ERR_CONFIRM_TIMEOUT`.
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Live (attended, real phone, STEP-M8-080, 2026-08-05):
       `ehem_login_mobile` + `ehem_system_config` (via `hem-tool ext
       login`) → push approved → config data returned (hostname
@@ -76,7 +106,8 @@ bindings and one place where the two auth modes diverge.
 `confirm_notice_arg` — the confirm engine invokes it once per DELIVERED
 push (after the broker accepted the confirmation request, including
 after a drift-recovery re-fire; never on a failed begin) with the
-REQUESTED scope and the effective wait bound. NULL default = off; the
+REQUESTED scope — on 2.x the requested set string when a set is acquired
+(REQ-AUTH-014) — and the effective wait bound. NULL default = off; the
 library never prints — consumers own the UI (hem-tool prints its
 `mobile:` line from it). Unit: tests/unit/test_confirm.c
 test_confirm_notice_hook.

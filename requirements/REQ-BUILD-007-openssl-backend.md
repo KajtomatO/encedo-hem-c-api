@@ -3,8 +3,8 @@ id: REQ-BUILD-007
 title: OpenSSL 3.x crypto backend behind the unchanged crypto shim — EHEM_CRYPTO_BACKEND=wolfssl|openssl
 status: verified
 priority: must
-revision: 4   # 2026-10-14 (STEP-M12-090 done): the CI-legs criterion ticked (CI run 38482938701) — every criterion checked; the classifier under an OpenSSL libcurl is REQ-BUILD-009's (STEP-M12-120). No meaning change. Rev 3 = 2026-10-13 (STEP-M12-090): the header-gate criterion ticked, crypto_ref + live-suite evidence recorded; rev 2 (STEP-M12-080): OPEN criterion (compressed-point ECDSA) resolved, four criteria ticked
-source: user decision 2026-10-12 (M12 planning: the alternative library is OpenSSL 3.x — Apache-2.0, so it may be linked statically; static packages use OpenSSL, never wolfSSL); ARCHITECTURE.md §1 (crypto backend switch, wolfSSL the default), §11 M12 part D, §12 risk 1; REQ-AUTH-001 (the shim's contract), REQ-AUTH-012 (PBKDF2-SHA512, SHA-256), REQ-SYS-006 (X.509 leaf parse), REQ-OPS-001 (local ECDSA/EdDSA verify), REQ-TEST-006 (AES-128-CBC); approved 2026-10-12 (M12 decomposition, user: "approve")
+revision: 5   # 2026-11-26 (M14): record only — tests/support/crypto_ref grows for the 1.3.1 live cross-checks (HKDF-SHA256/384/512, HMAC with a hash selector incl. SHA-1, digests, AES-CBC, ChaCha20-Poly1305, key wrap with an IV, the ML-KEM / ML-DSA / X-Wing / HPKE interop primitives; CRYPTO_REF_UNSUPPORTED where a backend lacks a primitive) and the shim's local ECDSA verify takes raw r||s (decision D6); the live criterion's evidence is fw 1.2.2; no meaning change, status kept. Rev 4 = 2026-10-14 (STEP-M12-090 done): the CI-legs criterion ticked (CI run 38482938701) — every criterion checked; the classifier under an OpenSSL libcurl is REQ-BUILD-009's (STEP-M12-120). No meaning change. Rev 3 = 2026-10-13 (STEP-M12-090): the header-gate criterion ticked, crypto_ref + live-suite evidence recorded; rev 2 (STEP-M12-080): OPEN criterion (compressed-point ECDSA) resolved, four criteria ticked
+source: user decision 2026-10-12 (M12 planning: the alternative library is OpenSSL 3.x — Apache-2.0, so it may be linked statically; static packages use OpenSSL, never wolfSSL); ARCHITECTURE.md §1 (crypto backend switch, wolfSSL the default), §11 M12 part D, §12 risk 1; REQ-AUTH-001 (the shim's contract), REQ-AUTH-012 (PBKDF2-SHA512, SHA-256), REQ-SYS-006 (X.509 leaf parse), REQ-OPS-001 (local ECDSA/EdDSA verify), REQ-TEST-006 (AES-128-CBC); approved 2026-10-12 (M12 decomposition, user: "approve"); rev 5 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — user decisions D6 (the crypto shim's local ehem_ecdsa_verify takes raw r||s) and D13 (tests/support/crypto_ref gains HKDF-SHA256/384/512 and whatever the live cross-checks need, CRYPTO_REF_UNSUPPORTED where a backend lacks a primitive) of the M14 decomposition; OAS 1.3.1 436 (ECDSA signatures raw r || s), 6008-6009 (cipher HKDF-SHA512 "encedo-encrypt:v1:"), 6313-6314 (wrap HKDF-SHA512 "encedo-wrap:v1:"), 5154-5161 (derive HKDF-SHA512 "encedo-derive:v1:") (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); the M14 classic-crypto study 2026-11-26 (item crypto-ref-gains) and the M14 PQC study 2026-11-26 (item crypto-ref-pqc-hpke)
 depends_on: ["REQ-AUTH-001", "REQ-API-002", "REQ-API-010", "REQ-BUILD-006"]
 supersedes: null
 superseded_by: null
@@ -78,6 +78,38 @@ primitive the shim needs (Ed448 included), is libcurl's main TLS backend,
 and its opaque objects make the struct-size hazard of REQ-API-010
 impossible by construction. The shim was built as the single wolfCrypt
 includer for exactly this reason (ARCHITECTURE §3 containment rule).
+
+**Revision 5 (2026-11-26, M14 — record only):** the obligation — build and
+pass on OpenSSL 3.x behind the shim, no backend knowledge outside the shim
+and the test-support layer — is unchanged; two facts in the bullets above
+move with firmware 1.3.1:
+- *Shim ECDSA verify:* 1.3.1 signs ECDSA as raw `r || s` (OAS 436), so the
+  shim's local `ehem_ecdsa_verify` takes the raw form (D6) and each
+  backend converts it to what its verify call wants (OpenSSL:
+  `ECDSA_SIG_set0` + `i2d_ECDSA_SIG` before `EVP_DigestVerify`); the
+  "DER signature" in the primitive-mapping bullet describes 1.x.
+- *crypto_ref grows* for the live cross-checks of the 1.3.1 derivations
+  (cipher, wrap and derive use HKDF-SHA512 with versioned labels, OAS
+  6008-6009, 6313-6314, 5154-5161; ECDH hkdf_args, KDF and OTP need more):
+  a hash selector over SHA-1 / SHA-256 / SHA-384 / SHA-512 / SHA3-*,
+  `ref_digest`, `ref_hmac`, `ref_hkdf` (SHA-256/384/512; `ref_hkdf_sha256`
+  kept or wrapped), AES-CBC encrypt (PKCS#7), ChaCha20-Poly1305 encrypt and
+  an IV argument for the key wrap — on both backends, returning
+  `CRYPTO_REF_UNSUPPORTED` where a library lacks a primitive (MSYS2's
+  wolfSSL has no `HAVE_AES_KEYWRAP`; ChaCha20 / Poly1305, SHA-3 and
+  HMAC-SHA1 there are unverified). For the external-interop checks of
+  ML-KEM, ML-DSA, X-Wing and HPKE (REQ-OPS-007 / 008 / 014 / 015 / 016)
+  it also gains ML-KEM and ML-DSA key pairs and operations, SHAKE256,
+  SHA3-256, X25519 / X448 and EC DH — OpenSSL 3.5 has them, the wolfSSL
+  5.7.2 deps build lacks the PQC ones and X448 (`CRYPTO_REF_UNSUPPORTED`,
+  the device round trip stands in) — plus a backend-free RFC 9180 key
+  schedule and the X-Wing combiner in a shared test file. The
+  `tests_backend_free` gate keeps holding: only
+  `tests/support/crypto_ref*.c` include a backend header.
+- The integration-suite criterion below was proven against firmware 1.2.2
+  (fw 1.2.2, history); the OpenSSL build runs the live suite on the virtual
+  HEM with the M14 steps (`./dev test it --virtual --openssl`), recorded in
+  their evidence.
 
 **Acceptance criteria:**
 - [x] `EHEM_CRYPTO_BACKEND` exists (`wolfssl` default, `openssl`, anything

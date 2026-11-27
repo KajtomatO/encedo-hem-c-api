@@ -3,9 +3,9 @@ id: REQ-API-011
 title: Build information API — crypto and transport backend names and versions (compiled against vs loaded)
 status: verified
 priority: should
-revision: 4   # 2026-10-28 (M13 decomposition): annotation only — hem-tool and the REQ-TOOL ids it cites live in encedo-hem-tool since the split (user decision 2026-10-27); no meaning change, status kept. Rev 3 = 2026-10-14 (STEP-M12-090 done): the both-backends criterion ticked (CI run 38482938701). No meaning change. Rev 2 = 2026-10-13 (STEP-M12-020): shape settled (link-mode fields + a fixed-size reserved tail for 1.x growth); unit criteria ticked
-source: user decision 2026-10-12 (M12 planning: `hem-tool --version` shows the SDK version, the wolfSSL version compiled against and the one loaded, and the libcurl version); ARCHITECTURE.md §11 M12 part A; §3 (hem-tool uses the public API only — it cannot include wolfSSL or libcurl headers itself); approved 2026-10-12 (M12 decomposition, user: "approve")
-depends_on: ["REQ-API-006", "REQ-API-008"]
+revision: 5   # 2026-11-26 (M14): record only — "fixed for the whole 1.x line" is carried into 2.x by REQ-API-012 (the struct keeps its 1.x layout in 2.0.0 and that size for all of 2.x); depends_on names REQ-API-012 instead of the superseded REQ-API-008; no meaning change, status kept. Rev 4 = 2026-10-28 (M13 decomposition): annotation only — hem-tool and the REQ-TOOL ids it cites live in encedo-hem-tool since the split (user decision 2026-10-27); no meaning change, status kept. Rev 3 = 2026-10-14 (STEP-M12-090 done): the both-backends criterion ticked (CI run 38482938701). No meaning change. Rev 2 = 2026-10-13 (STEP-M12-020): shape settled (link-mode fields + a fixed-size reserved tail for 1.x growth); unit criteria ticked
+source: user decision 2026-10-12 (M12 planning: `hem-tool --version` shows the SDK version, the wolfSSL version compiled against and the one loaded, and the libcurl version); ARCHITECTURE.md §11 M12 part A; §3 (hem-tool uses the public API only — it cannot include wolfSSL or libcurl headers itself); approved 2026-10-12 (M12 decomposition, user: "approve"); rev 5 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — the fixed-size rule continues for 2.x under REQ-API-012 (user decisions D1 / D22 of the M14 decomposition)
+depends_on: ["REQ-API-006", "REQ-API-012"]
 supersedes: null
 superseded_by: null
 traces:
@@ -68,6 +68,15 @@ loaded (user decision 2026-10-12) and must explain a REQ-API-010 refusal;
 it uses the public API only (ARCHITECTURE §3, §8), so the SDK has to hand
 the facts over. A consumer such as encedo-pkcs11 gets the same
 diagnostics for its own logs.
+
+**Revision 5 (2026-11-26, M14 — record only):** 2.0.0 ends the 1.0
+freeze (REQ-API-008 → REQ-API-012). This struct is not among the 2.0
+changes: it keeps the 1.x layout above (eight named fields, then
+`reserved[8]`), and REQ-API-012 carries the rule into 2.x — its size is
+fixed for the whole 2.x line, a new fact takes a `reserved` slot. The
+phrase "for the whole 1.x line" above and in `ehem.h` reads "for the whole
+2.x line" from 2.0.0 (the header text is rewritten with the 2.x promise at
+STEP-M14-020). The criteria and their evidence are unchanged.
 
 **Acceptance criteria:**
 - [x] Declared in `include/ehem/ehem.h`, exported (an addition to the

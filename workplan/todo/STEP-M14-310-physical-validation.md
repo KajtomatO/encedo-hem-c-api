@@ -1,0 +1,123 @@
+---
+id: STEP-M14-310
+title: "Physical validation (attended) — the physical HEM upgraded to 1.3.1, wiped over http:// and initialised again, TLS re-provisioned, the full live and disruptive suites and the attended init / wipe runs on it, the cloud paths; fixes as STEP-M14-311, 312, … and further rcs as needed"
+milestone: M14
+implements: ["REQ-SYS-013", "REQ-NET-005"]
+traces:
+  architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#9-testing-policy"]
+depends_on: ["STEP-M14-300"]
+evidence:
+  commits: []
+  tests: []
+  notes: null
+reopened: []
+cancelled: null
+---
+
+**Goal:** the 2.0.0 release candidate is proven on real hardware
+(ARCHITECTURE §11 M14 phase 8): the physical HEM (today `my.ence.do` on fw
+1.2.2, hem.env `EHEM_TEST_URL`) runs firmware 1.3.1, is wiped over plain HTTP
+and initialised again (1.3.1 cannot read a key storage written by earlier
+firmware), gets its TLS identity back through `ehem_tls_recover` (REQ-SYS-013:
+the provisioning cloud accepts the 1.3.x raw r‖s genuine token), and passes
+the full live suite, the disruptive suite and the attended init / wipe runs;
+the cloud paths are exercised (check-in renewal and REQ-NET-005's
+newcrt-aware recovery, the broker); every row of the difference log gets its
+physical-device column; every "physical validation (STEP-M14-310)" criterion
+of the M14 REQs is closed or explicitly left open with its reason. Failures
+become fix steps STEP-M14-311, 312, … and further release candidates.
+
+**Notes:** attended by the user throughout; nothing here runs unattended.
+The physical unit has had no authenticated or mutating request since M14
+began (D28; the firmware gate's one read-only `GET /api/system/version` is
+the exception, L4) — this is the first real contact.
+
+*Sequence* —
+1. *Before:* the user confirms that nothing on the unit's 1.2.2 key storage
+   is still needed (it becomes unreadable).
+2. *Upgrade (the user):* firmware 1.3.1 through Encedo's tooling — the SDK
+   does not bind `system/upgrade` (BACKLOG item 1).
+3. *Wipe over http:// (OAS 452-463):* with the RC build, a scratch program on
+   the public API (or the encedo-hem-tool build pinned to the rc, if it
+   exists): `ehem_login` + `ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC)` on
+   `http://<device address>` — auth/token and `POST /api/system/config` are
+   served over plain HTTP and the wipe works in an FLS state (OAS 2318-2328;
+   STEP-M14-030's pre-check leaves `/api/auth/` and `/api/system/` open).
+   Record whether HTTPS answers after the wipe (PPA keeps `/tmp` TLS).
+4. *Clock and init:* `ehem_system_checkin` (RTC; or the first login's `iat`
+   with `trusted_ts` off), then `ehem_device_init` (REQ-AUTH-011, attended)
+   with the passphrase from hem.env and a policy the user chooses — proposed:
+   `EHEM_POLICY_PUBKEY_IN_LIST | EHEM_POLICY_PUBKEY_IN_SEARCH`, raw ECDH off,
+   so the policy-on branches of REQ-KEY-010 / 011 that the virtual HEM
+   (`policy:[]`) cannot reach are covered while the raw-ECDH 403 negative stays
+   testable (the policy is set once; record the choice); poll
+   `ehem_system_status` until `format` is `done` (the PPA post-init disk format
+   makes the device answer 409 meanwhile).
+5. *TLS (REQ-SYS-013):* after init + reboot HTTPS loads only the keystore
+   record `DNS:<hostname>`, so `ehem_tls_recover` over the device's
+   `http://` URL (attestation → the provisioning cloud's register call → the
+   bundle installed; the import answers `updated` / `reboot_required` true) →
+   `ehem_system_reboot` → `https://<hostname>` verifies under system trust
+   (checked with `tls-probe` and `test_checkin_live` with
+   `EHEM_TEST_HOSTNAME`). If the cloud refuses the raw r‖s genuine token,
+   that is the REQ-SYS-013 finding: its status and body recorded in the REQ,
+   the criterion left open, and a fix step or an Encedo issue — the user
+   decides.
+6. *Suites:* `EHEM_TEST_REPEAT=1 ./dev test it` (no `--virtual` — hem.env's
+   `EHEM_TEST_URL`; the firmware gate now accepts the unit) on the wolfSSL and
+   `--openssl` builds and the `deps-openssl` build; then `-d` (keygen matrix,
+   storage — the USB exposure is real here: check the host side —, defrag
+   start, the broker registration); pacing 0 versus 150 ms recorded.
+7. *Attended runs:* REQ-SYS-014 classic wipe + re-init (again);
+   REQ-SYS-022 factory wipe — on PPA it formats the internal disk and removes
+   the web UI, which the SDK cannot re-upload: only with the user's explicit
+   go-ahead, else the criterion stays open with that reason; the no-token
+   `crypto/random` on the freshly wiped, uninitialised unit (REQ-OPS-010);
+   REQ-AUTH-011 init with the policy (step 4).
+8. *Cloud paths:* check-in with a delivered `newcrt` (REQ-SYS-003 /
+   REQ-SYS-006: OK means stored, applied at the next reboot); REQ-NET-005 —
+   the newcrt-aware detail (accepted → "reboot required to apply", refused,
+   none delivered) and, when the unit's served certificate is expired, the
+   happy path check-in → `ehem_system_reboot` → verified connection (never an
+   automatic reboot; if no expired certificate can be produced on demand, the
+   evidence is the unit tests plus the record of what was possible); the
+   broker session (`test_notify_session_live`) and, if the user runs them with
+   the phone app, the mobile flows (REQ-AUTH-009 / 010, REQ-TEST-006).
+9. *KNOWN-ISSUES re-tests:* the sustained-load stall (entry 1, now with the
+   16 s watchdog), the RTC drift (entry 2; the RTC_SET audit line over a day),
+   the keep-alive measurement for BACKLOG item 13 (TLS handshake cost against
+   the 2 s idle close).
+10. *Records:* the physical column of `docs/FW-1.3.1-DIFFERENCES.md` for every
+    row; KNOWN-ISSUES updated from the re-tests.
+
+*Fixes* — each failure gets a step file `STEP-M14-311`, `312`, … in `todo/`
+(implements the REQ it fixes, its own DoD), done before this step closes; a
+code fix means a new candidate (`v2.0.0-rc2` …) through STEP-M14-300's
+procedure (the user tags), and the affected suites re-run on the unit.
+
+*Size:* L.
+
+**Definition of done**
+- [ ] The unit runs firmware 1.3.1 (`ehem_system_version` fwv recorded); the
+      wipe over http:// and the re-init with the recorded policy done; the PPA
+      disk format waited out.
+- [ ] `ehem_tls_recover` on 1.3.1: the cloud accepts the genuine token, the
+      bundle installs, HTTPS verifies after the reboot (REQ-SYS-013 physical
+      criterion ticked — or the refusal recorded and a fix step / issue opened).
+- [ ] `EHEM_TEST_REPEAT=1 ./dev test it` green on the unit for the wolfSSL,
+      OpenSSL and `deps-openssl` builds; `-d` green; the policy-on branches of
+      REQ-KEY-010 / 011 green.
+- [ ] Attended runs: classic wipe + re-init (REQ-SYS-014); the factory wipe run
+      or explicitly declined (REQ-SYS-022); no-token `crypto/random` on the
+      uninitialised unit (REQ-OPS-010); init with policy (REQ-AUTH-011).
+- [ ] Cloud paths: check-in newcrt semantics recorded; REQ-NET-005's
+      newcrt-aware detail observed and the reboot happy path proven or its
+      limit recorded (REQ-NET-005 physical criterion); the broker session
+      green.
+- [ ] Every "physical validation (STEP-M14-310)" criterion of the M14 REQs
+      ticked with evidence or left open with its reason (listed); the
+      difference log's physical column filled; KNOWN-ISSUES entries 1 / 2
+      updated from the re-tests.
+- [ ] Every fix step STEP-M14-311 … in `done/`; the final candidate's tag, run
+      and release ids recorded; TRACE regenerated.
+- [ ] REQ-AUTH-014 attended criterion: one `ehem_auth_prefetch` of a two-value set in mobile mode rings the phone once; record whether the app narrows the set (if the user runs the mobile flows with the phone app).

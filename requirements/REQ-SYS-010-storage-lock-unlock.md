@@ -1,15 +1,15 @@
 ---
 id: REQ-SYS-010
 title: Bindings for /api/storage/unlock and /api/storage/lock — USB-MSC partition visibility
-status: verified
+status: needs-reverify
 priority: must
-revision: 2
-source: ARCHITECTURE.md §11 (M7: storage group); encedo-hem-api-doc storage/unlock.md, storage/lock.md, discrepancies/DISCREPANCIES-HEM-TEST.md §5; encedo_firmware api_storage.c (fw v1.2.2 — including the uninitialized `sub` read in both handlers' scope checks, api_storage.c:44-46/132-134); encedo-hem-python-api storage.py (OQ-24 no-op observation); approved 2026-07-17
-depends_on: ["REQ-AUTH-002", "REQ-AUTH-003"]
+revision: 3   # 2026-11-26 (M14): criteria change — `disk` is limited to 0..1 client-side (2 → EHEM_ERR_ARG without I/O; decisions D8 / D17 — release firmware refuses a `storage:disk2` scope at login); the device's disk / mode / role refusals are 403 → EHEM_ERR_SCOPE_DENIED (was 406 → EHEM_ERR_DEVICE) and 409 → EHEM_ERR_STATE (REQ-API-013); lock works in an FLS state, unlock does not and is not lasting; the 1.2.2 uninitialised-`sub` firmware bug is fixed in 1.3.x (record → history); the disruptive label stays for the USB-exposure reason; the fw 1.2.2 criteria move to History; verified → needs-reverify until STEP-M14-180 is done
+source: ARCHITECTURE.md §11 (M7: storage group); encedo-hem-api-doc storage/unlock.md, storage/lock.md, discrepancies/DISCREPANCIES-HEM-TEST.md §5; encedo_firmware api_storage.c (fw v1.2.2 — including the uninitialized `sub` read in both handlers' scope checks, api_storage.c:44-46/132-134); encedo-hem-python-api storage.py (OQ-24 no-op observation); approved 2026-07-17; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D8 (storage disk 0..1 pre-validated) and D17 ("Storage: disk 0..1 (release firmware), refusals are 403") and D2 (device status mapping, REQ-API-013) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 287 (`storage:disk<N>[:ro|:rw]`: N = 0..1, 0..2 in a DEBUG build), 504-506 (DEV-519: lock works in FLS; FLS / USB reset lock disk 1), 7802-7864 (`GET /api/storage/lock`: check order — 409 not in FLS, then the scope prefix and role `M` refused — 7814-7820, disks 0 / 1 (2 DEBUG) 7821, a locked disk reports no medium also to raw READ(10) 7822-7826, automatic lock 7830-7834, 403 7851-7856, 409 7858), 7866-7918 (`GET /api/storage/unlock`: mode from the scope 7873-7876, check order incl. the FLS 409 7882-7885, not lasting 7889-7891, 403 7906-7909, 409 7911), 7919-7982 (`/rw`, `/ro` suffixes: 403 instead of 406) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_storage.c:19-131 (`api_get_storage_unlock`: FLS 409 at :29-31, `sub` set before use at :54 — DEV-463 E3, 403 for a bad digit at :131 — DEV-438, was 406), :135-203 (`api_get_storage_lock`: no FLS check — DEV-519 M17 at :144, 403 at :203), Firmware/src/api.c:111-125 (`isvalid_scope`: a disk digit 0..1, 0..2 only in DEBUG — the token request fails otherwise) at tag 1.3.1; the M14 system study 2026-11-26 (items storage-lock-unlock, storage-unlock-suffixes; design questions 13 and 20 — the user decided 0..1 over the study's "keep 0..2"; SDK src/proto_storage.c:47-79, include/ehem/storage.h) and the cross-cutting study (item logger-storage-409)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-013"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session"]
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#9-testing-policy"]
 ---
 
 # Bindings for /api/storage/unlock and /api/storage/lock — USB-MSC partition visibility
@@ -24,36 +24,91 @@ arguments, and treating empty-200 as success.
   scope `storage:disk<N>` (read-only) or `storage:disk<N>:rw`
   (writable); lock requests `storage:disk<N>`. The SDK uses the plain
   URL paths (no `/ro`/`/rw` suffix — the tester-proven form; the
-  suffixes exist as a Manager-side narrowing override only).
-- `disk` ∈ {0 (plaintext partition), 1 (encrypted partition)}; 2 is
-  DEBUG-build-only — the SDK accepts 0..2 and lets the device 406 what
-  it doesn't support. Pre-validation: disk outside 0..2 →
-  `EHEM_ERR_ARG`.
+  suffixes exist as a Manager-side narrowing override only). On 1.3.x the
+  device takes the first scope value with the prefix `storage:disk`
+  (the one prefix match of the scope rules) and refuses role `M` (OAS
+  7814-7820).
+- **`disk` ∈ {0 (plaintext partition), 1 (encrypted partition)}** (rev 3,
+  decisions D8 / D17): any other value, 2 included, → `EHEM_ERR_ARG` with
+  no network I/O. A release firmware accepts the scope digit 0..1 only
+  and fails the token request itself for `storage:disk2` (api.c:111-125;
+  OAS 287); disk 2 — the internal volume, DEBUG builds only, always
+  read-only — is not reachable through the SDK.
 - "Unlock" only flips USB-MSC visibility flags (`sd_card_map[n]`); it is
   not a crypto operation (doc note) — but it exposes the partition to
   whatever host the device's USB port is plugged into; the binding docs
-  say so.
+  say so. **Not lasting** (1.3.1, DEV-519): an FLS state, a USB bus reset
+  or a new USB configuration (re-plug, host change, wake-up) locks disk 1
+  again and puts disk 0 back to its power-up mode (OAS 7830-7834,
+  7889-7891). A locked disk now reports no medium to raw `READ(10)` too
+  (OAS 7822-7826 — 1.2.2 still served decrypted sectors of a locked disk
+  1).
 - PPA-only (`USB_MSC_AVAILABLE`); on EPA the route is absent → 404 →
   `EHEM_ERR_NOT_FOUND`, tests skip with a note.
-- Errors: 406 (bad disk digit / mode not allowed by scope) →
-  `EHEM_ERR_DEVICE` with detail; 403 → `EHEM_ERR_SCOPE_DENIED`; 409
-  (fls_state, uninitialised, formatting) → `EHEM_ERR_DEVICE`.
-- **Firmware bug (found by inspection, this decomposition):** both
-  handlers evaluate `strcmp(sub, "M")` on an **uninitialized pointer**
-  (`sub` is only assigned inside the audit-log branch,
-  api_storage.c:44-46 and :132-134) — behavior when the scope prefix
-  matches is undefined: may pass, 403, or hard-fault (which reboots the
-  device via the HardFault handler; the watchdog is disabled). The live
-  probe is therefore **attended and disruptive-gated first**; the test
-  is downgraded to the plain `integration` label only after the device
-  proves stable. Upstream filing candidate.
+- **Errors** (rev 3, REQ-API-013): 403 → `EHEM_ERR_SCOPE_DENIED` — no
+  `storage:disk` scope value, role `M`, or a disk digit this build does
+  not have (DEV-438: was 406; OAS 7851-7856, 7906-7909); 409 →
+  `EHEM_ERR_STATE` — lock: not initialised or busy (software install /
+  disk format), **not** an FLS state (1.3.1 allows a lock in FLS, OAS
+  7814-7816, 7858); unlock: an FLS state, not initialised or busy (OAS 7882-7883,
+  7911); 401 →
+  the auth path as usual.
+- **Firmware bug (fw 1.2.2, history — fixed in 1.3.x):** both 1.2.2
+  handlers evaluated `strcmp(sub, "M")` on an **uninitialized pointer**
+  (`sub` was only assigned inside the audit-log branch,
+  api_storage.c:44-46 and :132-134 of fw v1.2.2) — undefined behavior
+  when the scope prefix matched. 1.3.x sets `sub` before the check
+  (DEV-463 E3, api_storage.c:54 and :166 at tag 1.3.1).
 
 **Rationale:** M7 milestone "storage group". Completes the last
 non-deferred endpoint group; the scope-carries-arguments pattern is
 unique on this device and worth pinning in SDK code + tests before a
 consumer trips over it.
 
+**Revision 3 (2026-11-26, M14 — firmware 1.3.1):** the user limited
+`disk` to 0..1 (D8, D17), departing from the study's recommendation to
+keep 0..2: on a release image the disk-2 scope cannot even be obtained
+(the login fails with 400, which REQ-API-013 maps to `EHEM_ERR_ARG`), so
+an early local refusal says the same thing without a login. 1.3.1 turned
+the disk / mode refusals from 406 into 403 (DEV-438) and lets a lock
+through in an FLS state (DEV-519 M17: the device locks the disks itself
+on FLS), while an unlock stays refused there. The 1.2.2 handler bug
+behind the "attended and disruptive-gated first" rule is fixed; the live
+test keeps the `disruptive` label for the second recorded reason — a
+successful unlock exposes the card to whatever host holds the USB port
+(on the virtual HEM there is no USB host, so the run proves the API path
+only).
+
 **Acceptance criteria:**
+- [ ] Rev 3 (unit, tests/unit/test_logger_storage.c): unlock(0,false)
+      requests scope `storage:disk0`, unlock(1,true) → `storage:disk1:rw`,
+      lock(1) → `storage:disk1` (scope asserted via the recorded
+      challenge/eJWT or the auth seam); plain paths; empty-200 → OK;
+      403 → `EHEM_ERR_SCOPE_DENIED`; 409 → `EHEM_ERR_STATE`; 404 →
+      `EHEM_ERR_NOT_FOUND`; disk 2, 3 and −1 → `EHEM_ERR_ARG` with zero
+      transport calls (unlock and lock).
+- [ ] Rev 3: include/ehem/storage.h documents disk 0..1, the 403
+      refusals, the FLS rules (lock allowed, unlock refused), "not
+      lasting" and the READ(10) fix; the uninitialised-`sub` caution and
+      the "406" text are gone; tests/disruptive/test_storage_live.c
+      comments follow.
+- [ ] Live (disruptive, on the virtual HEM — re-prove on fw 1.3.1,
+      virtual HEM): unlock disk 0 read-only → `EHEM_OK`; status green
+      mid-unlock; lock → `EHEM_OK`; on an EPA-like module both skip with
+      the 404 noted.
+- [x] ~~OPEN~~ **DECIDED (2026-07-18):** the live test STAYS
+      `disruptive`-labeled, two reasons recorded: (1) the handler UB
+      remains UB — clean runs today do not make it safe against firmware
+      changes; (2) a successful unlock exposes the microSD to whatever
+      host holds the device's USB — not appropriate as an unattended
+      every-suite side effect. *(Rev 3: reason (1) is history — fixed in
+      1.3.x; reason (2) keeps the label.)*
+- [ ] Physical validation (STEP-M14-310): the disruptive storage test on
+      the physical device after its 1.3.1 upgrade (attended: the user
+      confirms the disk appears to the USB host while unlocked and
+      disappears after the lock).
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): unlock(0,false) requests scope
       `storage:disk0`, unlock(1,true) → `storage:disk1:rw`, lock(1) →
       `storage:disk1` (scope asserted via the recorded challenge/eJWT or
@@ -71,9 +126,13 @@ consumer trips over it.
       model self-selects scopes, so rw is available to any credential
       holder); PPA routing confirmed (route present — consistent with
       the REQ-SYS-007 se_state PPA determination).
-- [x] ~~OPEN~~ **DECIDED (2026-07-18):** the live test STAYS
-      `disruptive`-labeled, two reasons recorded: (1) the handler UB
-      remains UB — clean runs today do not make it safe against firmware
-      changes; (2) a successful unlock exposes the microSD to whatever
-      host holds the device's USB — not appropriate as an unattended
-      every-suite side effect.
+- [x] Record of the 1.x bullets replaced at rev 3: "`disk` ∈ {0, 1}; 2 is
+      DEBUG-build-only — the SDK accepts 0..2 and lets the device 406 what
+      it doesn't support. Pre-validation: disk outside 0..2 →
+      `EHEM_ERR_ARG`"; "Errors: 406 (bad disk digit / mode not allowed by
+      scope) → `EHEM_ERR_DEVICE` with detail; 403 →
+      `EHEM_ERR_SCOPE_DENIED`; 409 (fls_state, uninitialised, formatting)
+      → `EHEM_ERR_DEVICE`"; and the 1.2.2 handler-bug consequence "the live
+      probe is therefore attended and disruptive-gated first; the test is
+      downgraded to the plain `integration` label only after the device
+      proves stable. Upstream filing candidate."

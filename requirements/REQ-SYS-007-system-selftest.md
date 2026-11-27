@@ -1,11 +1,11 @@
 ---
 id: REQ-SYS-007
 title: Binding for /api/system/selftest — run the self-test battery and read repo stats
-status: verified
+status: needs-reverify
 priority: must
-revision: 2
-source: ARCHITECTURE.md §11 (M7: system group); encedo-hem-api-doc system/selftest.md; encedo_firmware api_system.c:260 api_get_system_selftest (fw v1.2.2); approved 2026-07-17
-depends_on: ["REQ-AUTH-002", "REQ-AUTH-003"]
+revision: 3   # 2026-11-26 (M14): criteria change — ehem_selftest_info gains `cc_mode` and `fls_raw` (-1 when absent) and the four `selftests` booleans with `has_selftests` (decision D17); a 409 (busy before the token, or another on-demand run in progress after the scope check) maps to EHEM_ERR_STATE (REQ-API-013); firmware 1.3.1 enforces the exact scope `system:config` the SDK already requests; the KAT now runs in the background, `fragmented` is a percentage and `freeslots` counts free 32-B chunks; the fw 1.2.2 live records move to History; verified → needs-reverify until STEP-M14-090 is done. Normative statement unchanged
+source: ARCHITECTURE.md §11 (M7: system group); encedo-hem-api-doc system/selftest.md; encedo_firmware api_system.c:260 api_get_system_selftest (fw v1.2.2); approved 2026-07-17; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D17 (ehem_selftest_info gains cc_mode, fls_raw, the selftests booleans has_selftests / st_kat / st_trng / st_temp / st_integrity) and D2 (device status mapping, REQ-API-013) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 1699-1797 (`GET /api/system/selftest`: what runs 1705-1718 — every test, also those disabled by `cc_mode`, the TRNG / temperature / policy / repository / configuration-CRC tests synchronous, the KAT in a background task, `kat_busy` —, access 1720-1726 — exact `system:config` when initialised, no token when not, 409 busy —, check order 1728-1731, one on-demand run at a time 1733-1734, example 1761-1771, 403 1780-1784, 409 1787-1791), 10191-10246 (`SystemSelftestReply`: `cc_mode` 10218-10220, `fls_raw` 10221-10223, `selftests` 10224-10231, `repo_stats` 10232-10243 — `fragmented` a percentage, `freeslots` free 32-B chunks, broken ranges not counted) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:364 (`api_get_system_selftest`; busy 409 at :372-375, the DEV-501 exact `system:config` check at :393-398, the run-in-progress 409 at :406-407) at tag 1.3.1; the M14 system study 2026-11-26 (item selftest-shape-scope; SDK src/proto_system.c:810-868, include/ehem/system.h:334-361); baseline run 2026-11-26 on the virtual HEM (fls_state 0, kat_busy 0, se_state 0, repo total 2 / deleted 316 / invalid 0 / fragmented 0 / freeslots 510, about 4 s; test_selftest_live passes)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-013", "REQ-SYS-001"]
 supersedes: null
 superseded_by: null
 traces:
@@ -17,28 +17,88 @@ traces:
 The SDK SHALL provide `ehem_system_selftest(ctx, &out)` over
 `GET /api/system/selftest`, returning a caller-owned typed struct.
 
-- **Side effect by design:** the endpoint synchronously re-runs the full
-  battery (`self_check(0xFF)` — KAT, entropy, FLS) on every call; the
-  binding documents this and the integration harness accounts for the
-  latency (open criterion).
-- Struct fields (tolerant parse; doc field table): `last_selftest_ts`,
-  `last_fls_state`, `last_entropytest_ts`, `last_kat_ts`, `fls_state`
-  (0 = nominal — the required field), `selftest_ts`, `kat_busy`
-  (absent → false), `repo_stats` {total, deleted, invalid, fragmented,
-  freeslots}, `se_state` (PPA-only; absent → −1). `repo_stats` is ONLY
-  available here (not in status).
-- **Auth:** any valid bearer, NO scope check (firmware "allowed JTW
-  Scope: any"). The SDK requests **`system:config`** — a real firmware
-  scope family, future-proof if the check tightens, and shared with the
-  REQ-SYS-004 token. Open criterion records the any-scope behavior.
-- Errors: 401 → auth path as usual; 500 → `EHEM_ERR_DEVICE`.
+- **Side effect by design** (rev 3, firmware 1.3.x): every call re-runs
+  all self-tests, also those `cc_mode` disables at runtime (their
+  failures go to `fls_raw` only). The TRNG, temperature, policy,
+  key-repository and configuration-CRC tests run synchronously in the call;
+  the KAT runs in a background task — a call made while no KAT runs starts
+  one, a call made while one runs reports `kat_busy` true and does not
+  start another (OAS 1705-1718). The repository test holds the
+  key-repository lock while it reads every record, so key operations wait.
+  The binding documents this; the integration harness accounts for the
+  latency.
+- Struct fields (tolerant parse; OAS 10191-10246): `last_selftest_ts`,
+  `last_fls_state` (FLS before this run), `last_entropytest_ts`,
+  `last_kat_ts`, `fls_state` (0 = nominal — the required field; bits as
+  the `EHEM_FLS_*` constants of REQ-SYS-001), `selftest_ts`, `kat_busy`
+  (absent → false), `repo_stats` {total, deleted, invalid, fragmented —
+  the deleted space as an integer percentage, freeslots — free 32-byte
+  chunks after the end of the key log; broken key-chain ranges are
+  skipped and not counted}, `se_state` (PPA-only; absent → −1).
+  `repo_stats` is ONLY available here (not in status).
+- **New members** (decision D17): `int64_t cc_mode` and `int64_t fls_raw`
+  (−1 when absent); `bool has_selftests` with `bool st_kat, st_trng,
+  st_temp, st_integrity` (true = the test runs at runtime and sets FLS,
+  false = disabled by `cc_mode`; all false when `has_selftests` is
+  false). The OAS lists `cc_mode`, `fls_raw` and `repo_stats` as required
+  (OAS 10194); the SDK keeps `fls_state` its only required field
+  (design question 2 of the system study).
+- **Auth** (rev 3): on an initialised device the firmware demands the
+  exact scope `system:config` (403, audit-logged, otherwise — DEV-501,
+  api_system.c:393-398); a device that is not initialised needs no token.
+  The SDK requests `system:config`, as before, and shares that token with
+  REQ-SYS-004.
+- **Errors** (REQ-API-013): 409 → `EHEM_ERR_STATE` — busy (software
+  install or disk format, checked before the token) or another on-demand
+  run in progress (checked after the scope; one run at a time, a second
+  call is not queued — OAS 1728-1734); 403 → `EHEM_ERR_SCOPE_DENIED`; 401
+  → the auth path as usual; 500 → `EHEM_ERR_DEVICE`. The binding does not
+  retry a 409.
 
 **Rationale:** M7 milestone "remaining system group". fls_state is the
 device's own health verdict and repo_stats the only visibility into key
 slot exhaustion — both feed the hem-tool selftest subcommand
 (REQ-TOOL-013) and give integration suites a device-health probe.
 
+**Revision 3 (2026-11-26, M14 — firmware 1.3.1):** the reply carries the
+CC-mode mask, the raw failure bits of tests that `cc_mode` keeps from
+setting FLS, and which tests run at runtime (OAS 10218-10231) — the user
+decided to surface them (D17). The 1.x header described "a synchronous
+full battery" and "any bearer, no scope check"; on 1.3.1 the KAT is
+asynchronous and the firmware enforces `system:config` (DEV-501: any token
+holder could keep the device busy with the long test). The 1.x choice to
+request `system:config` "future-proof if the check tightens" is what now
+keeps the binding working unchanged. 1.3.1 also allows one on-demand run
+at a time: concurrent suite runs against one shared module can meet the
+run-in-progress 409, which the live test tolerates. The normative
+statement is unchanged.
+
 **Acceptance criteria:**
+- [ ] Rev 3 (unit, tests/unit/test_config.c): the OAS example (OAS
+      1761-1771) parses into the struct including `cc_mode` 0, `fls_raw` 0
+      and `has_selftests` with all four `st_*` true; a fixture with
+      `selftests.trng` false and `cc_mode` 2 parses accordingly; the
+      minimal fixture (no kat_busy / se_state / cc_mode / fls_raw /
+      selftests / repo_stats) → defaults false / −1 / −1 / −1 /
+      `has_selftests` false / −1 each; missing `fls_state` →
+      `EHEM_ERR_PROTOCOL`.
+- [ ] Rev 3 (unit): a 409 → `EHEM_ERR_STATE` with http_status 409 and one
+      request (no retry); 403 → `EHEM_ERR_SCOPE_DENIED`; the request
+      declares scope `system:config`.
+- [ ] Rev 3: include/ehem/system.h documents the new members, the
+      background KAT and `kat_busy`, the exact-scope rule, the two 409
+      causes, `fragmented` as a percentage and `freeslots` as 32-byte
+      chunks; docs/API-GUIDE.md lists the new members.
+- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      tests/integration/test_config_live.c `test_selftest_live` →
+      `EHEM_OK`, `fls_state` 0, `repo_total` ≥ 0, `cc_mode` and
+      `has_selftests` printed; an `EHEM_ERR_STATE` (run in progress on the
+      shared module) is retried once after a pause before it fails; the
+      wall-clock latency is recorded here.
+- [ ] Physical validation (STEP-M14-310): the same live test on the
+      physical device after its 1.3.1 upgrade; `se_state` present (PPA).
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): full-shape fixture parsed into the struct;
       minimal fixture (no kat_busy/se_state) → defaults false/−1;
       missing `fls_state` → `EHEM_ERR_PROTOCOL`; error mapping.
@@ -54,4 +114,10 @@ slot exhaustion — both feed the hem-tool selftest subcommand
 - [x] ~~OPEN~~ **RESOLVED (live probe 2026-07-18, python-driven):** a
       `keymgmt:list`-scoped token IS accepted by selftest (any-scope
       confirmed, matching the firmware's "Scope: any"); the SDK keeps
-      requesting `system:config`.
+      requesting `system:config`. *(Rev 3: 1.3.1 refuses it with 403 —
+      DEV-501.)*
+- [x] Record of the 1.x bullets replaced at rev 3: "the endpoint
+      synchronously re-runs the full battery (`self_check(0xFF)` — KAT,
+      entropy, FLS) on every call"; "Auth: any valid bearer, NO scope check
+      (firmware 'allowed JTW Scope: any')"; "Errors: 401 → auth path as
+      usual; 500 → `EHEM_ERR_DEVICE`".

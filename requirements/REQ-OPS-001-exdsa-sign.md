@@ -1,65 +1,101 @@
 ---
 id: REQ-OPS-001
 title: Binding for /api/crypto/exdsa/sign — ECDSA and EdDSA signatures by KID
-status: verified
+status: needs-reverify
 priority: must
-revision: 1
-source: ARCHITECTURE.md §6, §11 (M4), §12 risk 3; encedo-hem-api-doc crypto/exdsa-sign.md; encedo_firmware api_crypto.c api_post_crypto_exdsa_sign + crypto.c CRYPTO_Sign (fw v1.2.2); HEM-SDK-7 (sign), HEM-OP-1 (single-part); approved 2026-07-16
-depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-KEY-003"]
+revision: 2   # 2026-11-26 (M14): MEANING CHANGE — ECDSA signatures are raw r‖s of 64 / 96 / 132 / 64 bytes, never DER (user decision D6); `ehem_sign` gains `unsigned flags` before `out` with EHEM_SIGN_DETERMINISTIC → `det:true` and unknown bits → EHEM_ERR_ARG, and the alg vocabulary gains the prehashed `ECDSA` (decision D14, sign part); device statuses per REQ-API-013 (400 → EHEM_ERR_ARG, 404 → EHEM_ERR_NOT_FOUND, 406 → EHEM_ERR_DEVICE, 409 → EHEM_ERR_STATE) replace the "406 deliberately not NOT_FOUND" rule; the DER M4-gate record and the 1.x status criterion move to History; verified → needs-reverify until STEP-M14-050 is done
+source: ARCHITECTURE.md §6, §11 (M4), §12 risk 3; encedo-hem-api-doc crypto/exdsa-sign.md; encedo_firmware api_crypto.c api_post_crypto_exdsa_sign + crypto.c CRYPTO_Sign (fw v1.2.2); HEM-SDK-7 (sign), HEM-OP-1 (single-part); approved 2026-07-16; rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D6 (raw r‖s, `sig_len`) and D14 (sign `flags`, EHEM_SIGN_DETERMINISTIC, EHEM_SIGN_ALG_ECDSA) and D2 (device status mapping, REQ-API-013), ARCHITECTURE.md §11 M14 phases 2 and 4; OAS 1.3.1 436 and 439 (raw r‖s; deterministic / prehashed ECDSA among the 1.3.1 changes), 5735-5862 (`POST /api/crypto/exdsa/sign`: access 5748-5755, field check order 5777-5778, statuses 5816-5842), 11888-11953 (`CryptoExdsaSignRequest` — `msg` / ECDSA digest 11902-11910, `alg` 11911-11927, `ctx` 11928-11934, `det` 11936-11941 — and `CryptoExdsaSignReply` 11943-11953) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:809-816 (`det`) and :40-59 (`crypto_err_status`), Firmware/src/crypto.c:88-90 (`ECDSA`, digest 20..64) and :1811-1987 (`CRYPTO_Sign` with `det`) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items ecdsa-raw-rs, sign-det-prehash, crypto-status-reform, crypto-scope-access; design questions 12-14); baseline run 2026-11-26 on the virtual HEM (test_sign_live: SHA256WithECDSA returns 64 bytes of raw r‖s, P-384 96 bytes; the keymgmt:get scope probe still gives 403)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-KEY-003", "REQ-KEY-006", "REQ-API-013"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session"]
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 ---
 
 # Binding for /api/crypto/exdsa/sign — ECDSA and EdDSA signatures by KID
 
 The SDK SHALL provide `ehem_sign(ctx, kid, alg, msg, msg_len, sig_ctx,
-sig_ctx_len, &out)` over `POST /api/crypto/exdsa/sign`, sending
-`{kid, msg(base64), alg[, ctx(base64)]}` and returning the decoded `sign`
-bytes in a caller-owned struct.
+sig_ctx_len, flags, &out)` over `POST /api/crypto/exdsa/sign`, sending
+`{kid, msg(base64), alg[, ctx(base64)][, det:true]}` and returning the
+decoded `sign` bytes — raw `r ‖ s` for ECDSA, raw RFC 8032 bytes for
+EdDSA — in a caller-owned struct.
 
-- **Scope — exact, per KID:** the endpoint accepts only the exact scope
-  `keymgmt:use:<kid-hex>` (doc and firmware agree: `api_post_crypto_exdsa_sign`
-  does a plain `strcmp`, api_crypto.c:456-467 — no `keymgmt:get`/`keymgmt:gen`
-  prefix acceptance like `keymgmt/get` has, and `sub == "M"` is rejected).
-  This is the same scope string REQ-KEY-003 already requests, so the
-  REQ-AUTH-002 cache yields **one token per KID shared by get and sign**.
-  This answers the remaining open part of §12 risk 3 from firmware source:
-  crypto ops cannot share a broader scope; the per-KID token is mandatory.
-  Live confirmation closes the risk (open criterion below).
-- **`alg`** is the doc's literal selector, passed verbatim (no client-side
-  allowlist, same policy as REQ-KEY-005 `type`): `SHA256WithECDSA`
-  (SECP256R1/256K1), `SHA384WithECDSA` (SECP384R1), `SHA512WithECDSA`
-  (SECP521R1), `Ed25519`, `Ed25519ph`, `Ed25519ctx`, `Ed448`, `Ed448ph`
-  (firmware crypto.c:45-52). The SDK header defines string constants for
-  these; unknown strings are the device's 400/406 to report.
-- **The device hashes internally** in every variant (`wc_SignatureGenerate`
-  with the alg's hash for ECDSA; `wc_ed25519[ph|ctx]_sign_msg` for EdDSA) —
-  `msg` is the full message, not a digest, decoded length 1..2048
-  (`MAX_API_POST_CRYTO_MSG_LEN`; zero-length is rejected by firmware
-  `CRYPTO_Sign`). Consumers signing a pre-hashed digest (PKCS#11 CKM_ECDSA)
-  must account for this; the SDK documents it and passes bytes through.
-- **`sig_ctx`** (optional, ≤ 255 bytes decoded per RFC 8032) is the EdDSA
-  context for `Ed25519ctx`/`Ed25519ph`/`Ed448`/`Ed448ph`; NULL omits the
-  field.
-- **Signature wire format**, preserved verbatim in the output: ECDSA →
-  DER-encoded ECDSA-Sig-Value (variable length), EdDSA → raw RFC 8032
-  bytes (Ed25519 64, Ed448 114). Conversion (e.g. DER → fixed r‖s for
-  PKCS#11) is the consumer's job, supported by REQ-KEY-006 metadata.
-
-Client-side pre-validation (`EHEM_ERR_ARG`, no network I/O): malformed kid
-(not 32 hex chars), NULL/empty msg, msg_len > 2048, sig_ctx_len > 255.
-Device errors: 403 → `EHEM_ERR_SCOPE_DENIED`; 400 and 406 →
-`EHEM_ERR_DEVICE` with detail retrievable — 406 is deliberately **not**
-mapped to `EHEM_ERR_NOT_FOUND` because firmware returns it indistinguishably
-for kid-not-found, wrong key type for `alg`, and low-level crypto failure
-(`CRYPTO_Sign` ret −2/−3/100 all → 406).
+- **Public surface (2.0 signature change):**
+  `EHEM_API ehem_rc ehem_sign(ehem_ctx *ctx, const char *kid, const char *alg, const uint8_t *msg, size_t msg_len, const uint8_t *sig_ctx, size_t sig_ctx_len, unsigned flags, ehem_signature **out);`
+  with `#define EHEM_SIGN_DETERMINISTIC (1u << 0)` and `#define
+  EHEM_SIGN_ALG_ECDSA "ECDSA"`; listed in docs/API-GUIDE.md "Migrating
+  from 1.x" (REQ-API-012); examples/sign.c passes `flags`.
+- **Scope — exact, per KID:** one value of the bearer's scope equals
+  exactly `keymgmt:use:<kid>`, compared case-sensitively with the `kid`
+  as sent; role `M` is refused (OAS 5748-5755). No broader scope is
+  accepted, so one cached token per KID serves get (REQ-KEY-003) and every
+  crypto use of the key (REQ-AUTH-002) — the answer to §12 risk 3, closed
+  live at M4 and unchanged on 1.3.1.
+- **`flags`:** `EHEM_SIGN_DETERMINISTIC` sends `"det": true` — RFC 6979
+  nonce, HMAC hash = the hash of `alg` (for `ECDSA`, chosen by the digest
+  length), ignored by the device for EdDSA (OAS 11936-11941). With the
+  flag clear `det` is omitted, so the body is byte-identical to 1.x. Any
+  other bit → `EHEM_ERR_ARG`.
+- **`alg`** is passed verbatim (no client allowlist; the device checks the
+  format before the key lookup and the fit to the curve after it, OAS
+  11911-11927): `SHA256WithECDSA`, `SHA384WithECDSA`, `SHA512WithECDSA`
+  and the prehashed `ECDSA` for P-256 / P-384 / P-521 / secp256k1;
+  `Ed25519`, `Ed25519ph`, `Ed25519ctx` for Ed25519; `Ed448`, `Ed448ph`
+  for Ed448.
+- **`msg`:** 1..2048 bytes decoded. With the `SHA*WithECDSA` and EdDSA
+  selectors it is the full message, hashed by the device. With `ECDSA` it
+  is the digest the host made (PKCS#11 `CKM_ECDSA` style): 20..64 bytes,
+  exactly 32 / 48 / 64 with `det`; a digest longer than the curve order is
+  truncated (FIPS 186-5) (OAS 11902-11910; crypto.c:88-90). The SDK leaves
+  the digest-length rule to the device (400 after the key lookup) and
+  documents it in the header.
+- **`sig_ctx`** (optional, ≤ 255 bytes decoded): the RFC 8032 context for
+  `Ed25519ctx` (required there — the device answers 400 without it),
+  `Ed25519ph`, `Ed448`, `Ed448ph`; ignored for `Ed25519` and ECDSA (OAS
+  11928-11934). NULL omits the field.
+- **Signature format** (decision D6): ECDSA → raw `r ‖ s` (IEEE P1363,
+  as JWS ES256/384/512, WebCrypto and PKCS#11 `CKM_ECDSA`), each half
+  zero-padded big-endian to the curve size: 64 bytes (P-256, secp256k1),
+  96 (P-384), 132 (P-521) — not DER (OAS 11943-11953, 436). EdDSA →
+  Ed25519 64, Ed448 114. The exact length per family is
+  `ehem_key_type_info.sig_len` (REQ-KEY-006); no conversion is left to the
+  consumer.
+- **Pre-validation** (`EHEM_ERR_ARG`, no network I/O): NULL
+  `ctx` / `kid` / `alg` / `msg` / `out`; `kid` not 32 hex characters; an
+  empty `alg`; `msg_len` outside 1..2048; `sig_ctx_len` > 255 or a NULL
+  `sig_ctx` with a nonzero length; an unknown `flags` bit.
+- **Device statuses** (REQ-API-013; OAS 5816-5842, firmware
+  `crypto_err_status` api_crypto.c:40-59): 400 — before the lookup a
+  malformed field (`alg` over 24 characters, `det` not a boolean, …),
+  after it a key that is not an `ExDSA` private key, an `alg` that does
+  not fit the curve, a bad ECDSA digest length, `Ed25519ctx` without
+  `ctx` → `EHEM_ERR_ARG` with http_status 400; 403 →
+  `EHEM_ERR_SCOPE_DENIED`; 404 (kid not found) → `EHEM_ERR_NOT_FOUND`; 406
+  (signing library failure) → `EHEM_ERR_DEVICE`; 409 (self-test failure,
+  not initialised, busy, repository not ready) → `EHEM_ERR_STATE`.
 
 **Rationale:** M4 milestone core (ARCHITECTURE §11) and the PKCS#11
 consumer's first signature (HEM-SDK-7, upstream M5). The M4 gate criterion —
 a signature produced via the SDK verifies locally with wolfCrypt — lives
 here as the live acceptance criterion.
+
+**Revision 2 (2026-11-26, M14 — firmware 1.3.1):** firmware 1.3.1 returns
+ECDSA signatures as raw `r ‖ s` instead of DER (OAS 436, 11943-11953);
+the baseline run on the virtual HEM saw 64 bytes for P-256 and 96 for
+P-384, so the DER assertion of the M4 live test fails, and every header and
+key-type table that said "DER, variable length" is wrong (user decision
+D6: raw everywhere, `sig_der` removed, `sig_max_len` → `sig_len`,
+REQ-KEY-006). 1.3.1 also adds deterministic signing (`det`) and a
+prehashed `ECDSA` selector (OAS 439, 11902-11941); the user took both into
+2.0.0 through an extensible `flags` word rather than a boolean parameter
+(D14, study design question 12), and the prehash selector removes the 1.x
+note that a digest-only consumer "has to arrange its flow around" device
+hashing. 1.3.1 cleaned up the statuses (OAS 434-435): "not found" is now
+404 and a wrong key type or curve 400, so the 1.x rule that 406 stands for
+all three is gone and the binding follows REQ-API-013 with no remap. The
+1.2.2 records — the DER signature verified locally and the scope probe —
+stay below (fw 1.2.2, history); the scope rule itself is unchanged (OAS
+5748-5755), and the baseline run confirmed the `keymgmt:get` 403 on 1.3.1.
 
 **Acceptance criteria:**
 - [x] Request body carries exactly `{kid, msg(b64), alg}` plus `ctx(b64)`
@@ -74,6 +110,43 @@ here as the live acceptance criterion.
       different kids acquire independent tokens. —
       test_sign_shares_get_token (get+sign = 4 requests total; second kid
       → 7 with its own scope decoded from the eJWT).
+- [ ] Rev 2 (unit, STEP-M14-050): `EHEM_SIGN_DETERMINISTIC` adds exactly
+      `"det":true` to the body; `flags` 0 sends no `det` (the byte-exact
+      bodies above stay as they are); bit `1u << 1` → `EHEM_ERR_ARG` with
+      zero transport calls; `EHEM_SIGN_ALG_ECDSA` is sent verbatim.
+- [ ] Rev 2 (unit): the pre-validation list above → `EHEM_ERR_ARG` with
+      zero transport calls; device 400 → `EHEM_ERR_ARG` (http_status 400),
+      403 → `EHEM_ERR_SCOPE_DENIED`, 404 → `EHEM_ERR_NOT_FOUND`, 406 →
+      `EHEM_ERR_DEVICE`, 409 → `EHEM_ERR_STATE`.
+- [ ] Rev 2: include/ehem/crypto.h documents raw `r ‖ s` with the
+      per-curve sizes, `flags`, the `ECDSA` digest rule and the 1.3.1
+      statuses — no "DER" and no "406 … not mapped to NOT_FOUND" text is
+      left for `ehem_sign` / `ehem_signature`; the crypto shim's
+      `ehem_ecdsa_verify` (test use) takes raw `r ‖ s` and its unit
+      vectors are raw (decision D6); examples/sign.c builds in the
+      consumer gate.
+- [ ] Live on the virtual HEM (M4 gate re-proved): `EHEMTEST` SECP256R1,
+      SECP384R1, SECP521R1 and SECP256K1 keys created with mode `ExDSA`
+      sign with their `SHA*WithECDSA` selector; each signature is exactly
+      64 / 96 / 132 / 64 bytes and verifies locally (crypto shim, raw
+      `r ‖ s`) against the public key from `ehem_key_get`; an `EHEMTEST`
+      ED25519 key signs via `Ed25519` and the 64-byte signature verifies
+      locally per RFC 8032; cleanup per REQ-TEST-003.
+- [ ] Live: two `EHEM_SIGN_DETERMINISTIC` signatures of one message on the
+      P-256 key are byte-identical, two without the flag differ, and all
+      four verify locally.
+- [ ] Live: `ECDSA` over SHA-256(msg) (a 32-byte digest) on the P-256 key
+      verifies locally as a P-256 / SHA-256 signature of `msg`; a 19-byte
+      digest → `EHEM_ERR_ARG`, http_status 400.
+- [ ] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404;
+      `Ed25519` on the P-256 key → `EHEM_ERR_ARG`, http_status 400.
+- [ ] Live scope probe: sign with a broader-scope token (`keymgmt:get`) →
+      403 / `EHEM_ERR_SCOPE_DENIED`; get → sign on one
+      `keymgmt:use:<kid>` token → 200. (re-prove on fw 1.3.1, virtual HEM)
+- [ ] Physical validation (STEP-M14-310): the four ECDSA curves and
+      Ed25519 sign and verify locally on the physical 1.3.1 device.
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Pre-validation failures (`kid` malformed, empty msg, msg > 2048,
       sig_ctx > 255) → `EHEM_ERR_ARG` with zero transport calls; 403 →
       `EHEM_ERR_SCOPE_DENIED`; 400/406 → `EHEM_ERR_DEVICE` (unit tests). —
@@ -96,3 +169,10 @@ here as the live acceptance criterion.
       token → 200 (test_sign_live scope probe). Crypto ops cannot share a
       broader scope; one cached token per KID serves get+sign. §12 risk 3
       text updated at the M4 gate.
+- [x] Record (fw 1.2.2, history) of the 1.x design text replaced at rev 2:
+      the signature format was "ECDSA → DER-encoded ECDSA-Sig-Value
+      (variable length), conversion to fixed r‖s is the consumer's"; "the
+      device hashes internally in every variant"; and 406 was deliberately
+      not mapped to `EHEM_ERR_NOT_FOUND` because `CRYPTO_Sign` returned it
+      for kid-not-found, wrong key type and crypto failure alike
+      (api_crypto.c:456-467 and crypto.c:45-52 of fw v1.2.2).

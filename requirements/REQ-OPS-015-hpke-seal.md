@@ -1,0 +1,295 @@
+---
+id: REQ-OPS-015
+title: Binding for /api/crypto/hpke/seal — RFC 9180 Base-mode seal to a stored or an external recipient
+status: approved
+priority: must
+revision: 1
+source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D23 — one `ehem_hpke_params` struct with abi_size + `ehem_hpke_params_init` shared by seal and open, suite names as device strings with EHEM_HPKE_KEM_* / KDF_* / AEAD_* macros, outputs carrying the names and the IANA ids, seal to exactly one recipient (kid[+ext_kid] xor pubkey+kem), the 403 detail naming both causes, a two-value scope set with ext_kid, kid == ext_kid → EHEM_ERR_ARG; decision D11 — `hpke/seal` to a pubkey is an any-token endpoint; decision D4 — scope sets; decision D19 — the plaintext-bearing request wiped; decision D8 — deterministic device rejections pre-validated; decision D2 — device-request status mapping); ARCHITECTURE.md §11 M14 phase 4 ("HPKE seal / open"); OAS 1.3.1 252-257 (endpoints that need a valid token but no scope; `hpke/seal` to a `pubkey` refuses role M), 263-268 and 286 (scope arrays; `keymgmt:use:<kid>` as sent), 396 (new routes), 503 and 552 (role M refused for a pubkey recipient; DHKEM-X448 out of memory → 500), 4742-4760 (mode `HPKE` on create), 5016-5018 and 5036-5037 (an imported public key is sealed to without a flag; import refuses `HPKE`), 7333-7486 (`POST /api/crypto/hpke/seal`: Base mode single shot 7339-7345, suite table 7347-7368, `info` raw / `aad` / ct = msg + 16 7370-7372, recipient rules 7374-7386, check order 7390-7397, statuses 7450-7486), 12541-12557 (KEM / KDF / AEAD names and ids), 12559-12622 (`CryptoHpkeSealRequest`), 12624-12653 (`CryptoHpkeSuiteFields`, `CryptoHpkeSealReply`), 11275-11277 (the `HPKE` flag: no `ECDH` / `ExDSA`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:4273-4291 (`hpke_status`: −1/−3 → 400, −2 → 404, −4 → 500, −6 → 403 key pair without the HPKE flag, −100 → 409, default 406), :4294-4344 (`hpke_kid`, `hpke_b64`), :4401-4535 (`api_post_crypto_hpke_seal`: 409 → 401 → 418 → recipient checks, exactly one recipient, Npk with the NIST compressed alternative, the plaintext wiped after use), Firmware/src/hem_hpke.c:44-82 (suite tables and per-KEM defaults), :716-730 (`hpke_load`: a key pair needs the HPKE flag), :764-814 (`HEM_HPKE_Seal`), Firmware/src/hem_hpke.h:39-42 (`HPKE_TAG_SIZE` 16, `HPKE_ENC_MAX` / `HPKE_PK_MAX` 1568, `HPKE_INFO_MAX` 128), Firmware/src/crypto.h:26 (aad ≤ 256) and Firmware/src/api.h:284 (msg ≤ 2048) at tag 1.3.1; the M14 PQC study 2026-11-26 (items hpke-seal, hpke-key-mode-classifier, multi-scope-token, mldsa-verify-body-cap — the worst seal body is about 5.4 KB —, crypto-ref-pqc-hpke; design questions 5, 6, 7, 8, 11, 12)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-014", "REQ-OPS-010", "REQ-OPS-014", "REQ-KEY-005", "REQ-API-005", "REQ-API-012", "REQ-API-013", "REQ-API-014", "REQ-NET-007"]
+supersedes: null
+superseded_by: null
+traces:
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#11-milestones"]
+---
+
+# Binding for /api/crypto/hpke/seal — RFC 9180 Base-mode seal to a stored or an external recipient
+
+The SDK SHALL provide `ehem_hpke_seal(ctx, params, msg, msg_len, &out)`
+over `POST /api/crypto/hpke/seal`, sealing `msg` in HPKE Base mode to
+exactly one recipient — a key in the HEM (`kid`, plus `ext_kid` for
+X-Wing) or an external HPKE public key (`pubkey` + `kem`) — and returning
+the encapsulated key, the ciphertext and the suite used in a caller-owned
+result.
+
+- **Public surface** (include/ehem/crypto.h; each symbol with a
+  docs/API-GUIDE.md entry — the docs_coverage gate). The parameters
+  struct and the suite type are shared with `ehem_hpke_open`
+  (REQ-OPS-016):
+  ```c
+  /* Device names (case-sensitive) — IANA ids in the comments */
+  #define EHEM_HPKE_KEM_P256        "DHKEM-P256"        /* 0x0010 */
+  #define EHEM_HPKE_KEM_P384        "DHKEM-P384"        /* 0x0011 */
+  #define EHEM_HPKE_KEM_P521        "DHKEM-P521"        /* 0x0012 */
+  #define EHEM_HPKE_KEM_X25519      "DHKEM-X25519"      /* 0x0020 */
+  #define EHEM_HPKE_KEM_X448        "DHKEM-X448"        /* 0x0021 */
+  #define EHEM_HPKE_KEM_MLKEM512    "MLKEM512"          /* 0x0040 */
+  #define EHEM_HPKE_KEM_MLKEM768    "MLKEM768"          /* 0x0041 */
+  #define EHEM_HPKE_KEM_MLKEM1024   "MLKEM1024"         /* 0x0042 */
+  #define EHEM_HPKE_KEM_XWING       "X-Wing"            /* 0x647A */
+  #define EHEM_HPKE_KDF_SHA256      "HKDF-SHA256"       /* 0x0001 */
+  #define EHEM_HPKE_KDF_SHA384      "HKDF-SHA384"       /* 0x0002 */
+  #define EHEM_HPKE_KDF_SHA512      "HKDF-SHA512"       /* 0x0003 */
+  #define EHEM_HPKE_AEAD_AES128_GCM        "AES128-GCM"        /* 0x0001 */
+  #define EHEM_HPKE_AEAD_AES256_GCM        "AES256-GCM"        /* 0x0002 */
+  #define EHEM_HPKE_AEAD_CHACHA20_POLY1305 "CHACHA20-POLY1305" /* 0x0003 */
+  #define EHEM_HPKE_MSG_MAX    2048
+  #define EHEM_HPKE_INFO_MAX   128
+  #define EHEM_HPKE_AAD_MAX    256
+  #define EHEM_HPKE_TAG_LEN    16
+  #define EHEM_HPKE_CT_MAX     2064   /* EHEM_HPKE_MSG_MAX + EHEM_HPKE_TAG_LEN */
+  #define EHEM_HPKE_ENC_MAX    1568
+  #define EHEM_HPKE_PUBKEY_MAX 1568
+  #define EHEM_HPKE_NAME_SIZE  24
+
+  typedef struct ehem_hpke_params {
+      size_t         abi_size;      /* set by ehem_hpke_params_init(); do not touch */
+      const char    *kid;           /* recipient key in the HEM (32 hex) */
+      const char    *ext_kid;       /* X-Wing only: the CURVE25519 key; kid = MLKEM768 */
+      const uint8_t *pubkey;        /* seal only: external recipient (SerializePublicKey) */
+      size_t         pubkey_len;
+      const char    *kem;           /* seal only, with pubkey: EHEM_HPKE_KEM_* */
+      const char    *kdf;           /* NULL = the KEM's default */
+      const char    *aead;          /* NULL = the KEM's default */
+      const uint8_t *info;          /* NULL / 0 = empty info */
+      size_t         info_len;
+      const uint8_t *aad;           /* NULL / 0 = empty aad */
+      size_t         aad_len;
+  } ehem_hpke_params;
+  EHEM_API void ehem_hpke_params_init(ehem_hpke_params *p);  /* zero + stamp abi_size */
+
+  typedef struct ehem_hpke_suite {
+      char     kem[EHEM_HPKE_NAME_SIZE];
+      char     kdf[EHEM_HPKE_NAME_SIZE];
+      char     aead[EHEM_HPKE_NAME_SIZE];
+      uint16_t kem_id, kdf_id, aead_id;   /* IANA HPKE registry ids */
+  } ehem_hpke_suite;
+  typedef struct ehem_hpke_sealed {
+      ehem_hpke_suite suite;
+      uint8_t *enc;  size_t enc_len;      /* encapsulated key (Nenc of the KEM) */
+      uint8_t *ct;   size_t ct_len;       /* AEAD ciphertext || 16 B tag = msg_len + 16 */
+  } ehem_hpke_sealed;
+  EHEM_API ehem_rc ehem_hpke_seal(ehem_ctx *ctx, const ehem_hpke_params *params,
+                                  const uint8_t *msg, size_t msg_len,
+                                  ehem_hpke_sealed **out);
+  EHEM_API void ehem_hpke_sealed_free(ehem_hpke_sealed *s);  /* NULL-safe */
+  ```
+  `ehem_hpke_params` follows the `abi_size` discipline of
+  `ehem_init_params` (REQ-API-012): an `abi_size` smaller than the field
+  itself is `EHEM_ERR_ARG`, and fields beyond the caller's `abi_size` read
+  as zero / NULL.
+- **HPKE profile** (device-side, documented): RFC 9180 Base mode only
+  (`mode_base`; PSK, Auth and AuthPSK are not implemented), single shot —
+  one message per context, sequence number 0 (OAS 7339-7345). Nine KEMs,
+  three KDFs, three AEADs (OAS 7347-7368, 12541-12557); absent `kdf` /
+  `aead` select the KEM's default (the MLS suites, hem_hpke.c:44-82).
+  `info` is the raw key-schedule `info` with no Encedo label (the
+  reserved `encedo-` prefix of REQ-OPS-006 / REQ-OPS-013 does not apply,
+  OAS 7370-7372), `aad` the AEAD associated data, and `ct` = AEAD
+  ciphertext ‖ 16-byte tag. Larger data is sealed as a data key (OAS
+  12622). The result opens in any RFC 9180 implementation with the same
+  suite (OAS 7343-7345); the header names what the receiver needs: `enc`,
+  `ct`, the suite, `info` and `aad`.
+- **Recipient — exactly one of** (OAS 7374-7386, 12559-12575):
+  - `kid` (+ `ext_kid`): a key in the HEM, the KEM from its type —
+    SECP256R1 / SECP384R1 / SECP521R1, CURVE25519, CURVE448, MLKEM512 /
+    768 / 1024, or the X-Wing pair `kid` MLKEM768 + `ext_kid` CURVE25519
+    (X-Wing is chosen only by `ext_kid`; a lone MLKEM768 `kid` is the
+    MLKEM768 KEM). A public-only (imported) key needs no flag; a key pair
+    needs the `HPKE` mode flag (created or derived with mode `HPKE`,
+    REQ-KEY-005 / REQ-KEY-009), otherwise the device answers 403
+    (hem_hpke.c:716-730) — without the flag the message could also be
+    opened through raw ECDH or decapsulation.
+  - `pubkey` + `kem`: a recipient outside the HEM as its HPKE
+    `SerializePublicKey` — NIST uncompressed `04‖X‖Y` (65 / 97 / 133 B) or
+    compressed (33 / 49 / 67 B), X25519 32 B and X448 56 B little-endian,
+    ML-KEM 800 / 1184 / 1568 B, X-Wing `pk_M ‖ pk_X` 1216 B (OAS
+    12589-12598). No HEM key is used.
+- **Wire form:** the members in this order, each present only when set:
+  `kid`, `ext_kid`, `pubkey` (base64), `kem`, `kdf`, `aead`, `info`
+  (base64), `aad` (base64), then `msg` (base64, always). A zero
+  `info_len` / `aad_len` omits the field (the device refuses an empty
+  string, OAS 12612, 12617); `kdf` / `aead` / `kem` are sent verbatim.
+- **Authentication:**
+  - `kid` alone → the exact scope `keymgmt:use:<kid>`, sharing the per-KID
+    cached token with the key's other uses (REQ-AUTH-002);
+  - `kid` + `ext_kid` → the two-value set `keymgmt:use:<kid>
+    keymgmt:use:<ext_kid>` (REQ-AUTH-014, decision D23), as for X-Wing
+    (REQ-OPS-014);
+  - `pubkey` → the any-token rule of decision D11 exactly as REQ-OPS-010
+    specifies it (the newest unexpired cached bearer; else, with a
+    session, a `keymgmt:search` bearer acquired once; else no
+    `Authorization` header). The route needs a valid token even on that
+    path (OAS 252-257; api_crypto.c:4430-4434), so a never-logged-in
+    context gets `EHEM_ERR_AUTH_FAILED` with the "log in first" detail
+    from an initialised device, and an uninitialised device answers 409
+    (`EHEM_ERR_STATE`) before it looks at the token (api_crypto.c:4420-4423).
+- **Reply** (OAS 12624-12653): `{mode, suite, kem, kdf, aead, enc, ct}`.
+  `mode` is `"base"`; `suite` is `kkkk-dddd-aaaa`, three groups of four hex
+  digits parsed into `kem_id`, `kdf_id`, `aead_id`; `kem` / `kdf` /
+  `aead` are copied into the suite names (each shorter than
+  `EHEM_HPKE_NAME_SIZE`); `enc` decodes to 1..`EHEM_HPKE_ENC_MAX` bytes and
+  `ct` to exactly `msg_len + EHEM_HPKE_TAG_LEN`. A missing or malformed
+  member, another `mode`, a name that does not fit, or another length is
+  `EHEM_ERR_PROTOCOL`, with nothing left in `*out`.
+- **Secret hygiene:** the request body (base64 plaintext), its base64
+  scratch and the request JSON tree are wiped before release (REQ-API-014,
+  which lists `ehem_hpke_seal`). The sealed output is not secret;
+  `ehem_hpke_sealed_free` releases it.
+- **Pre-validation** (`EHEM_ERR_ARG`, `http_status` 0, no network I/O and
+  no token acquisition):
+  - NULL `ctx`, `params`, `msg` or `out`; `params->abi_size` smaller than
+    `sizeof(size_t)`;
+  - neither or both of `kid` / `pubkey`; `ext_kid` without `kid`; `kid`
+    equal to `ext_kid` ignoring case (decision D23); `kem` with `kid`;
+    `pubkey` without `kem`;
+  - `kid` / `ext_kid` not 32 hex characters;
+  - `pubkey_len` outside 1..`EHEM_HPKE_PUBKEY_MAX`, and, when `kem` is one
+    of the nine `EHEM_HPKE_KEM_*` names, a `pubkey_len` that is not that
+    KEM's Npk (for the three NIST KEMs: the uncompressed or the compressed
+    length) — an unknown `kem` string is sent verbatim, the device's 400
+    being the authority, as for the ML-DSA `mode` (REQ-OPS-008);
+  - an empty `kem`, `kdf` or `aead` string;
+  - `msg_len` outside 1..`EHEM_HPKE_MSG_MAX`; `info_len` above
+    `EHEM_HPKE_INFO_MAX`; `aad_len` above `EHEM_HPKE_AAD_MAX`; a NULL
+    `pubkey` / `info` / `aad` with a nonzero length.
+  An `http://` context is refused by REQ-NET-007; the largest valid body
+  (a 1568-byte `pubkey`, 128-byte `info`, 256-byte `aad`, 2048-byte `msg`)
+  is about 5.4 KB, inside its 7300-byte limit.
+- **Device statuses** (REQ-API-013; OAS 7450-7486, `hpke_status`
+  api_crypto.c:4273-4291):
+  - 400 (fields, recipient combination, a `pubkey` of the wrong length, a
+    stored key that is no HPKE KEM type — secp256k1, Ed25519 / Ed448,
+    ML-DSA, symmetric — or has no public part, X-Wing keys other than
+    MLKEM768 + CURVE25519) → `EHEM_ERR_ARG`, http_status 400;
+  - 403 → `EHEM_ERR_SCOPE_DENIED` with the detail "scope keymgmt:use of
+    the recipient key missing, or the recipient key pair lacks the HPKE
+    mode (create it with mode \"HPKE\")" — the status alone cannot tell
+    the two apart (decision D23; role `M`, the third cause, is never held
+    by the SDK);
+  - 404 (`kid` or `ext_kid` not found) → `EHEM_ERR_NOT_FOUND`;
+  - 406 (encapsulation or key-schedule failure: `pubkey` not a valid
+    point, a low-order X25519 / X448 key, an ML-KEM key that does not
+    decode, out of memory for the X25519 key objects) → `EHEM_ERR_DEVICE`;
+  - 409 → `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE`.
+
+**Rationale:** firmware 1.3.1 adds HPKE (RFC 9180) on its own key schedule
+(OAS 396, 7333-7486; hem_hpke.c), which gives a host a standard,
+interoperable way to encrypt to a key held in the HEM — or, through the
+HEM's DRBG and key schedule, to anyone's HPKE public key — including the
+post-quantum ML-KEM and X-Wing suites. It is in the 2.0.0 scope (decision
+D3, ARCHITECTURE.md §11 M14 phase 4). The user chose one parameters struct
+shared by seal and open (decision D23, study design question 6) because
+the inputs are many and mostly optional (positional arguments would number
+eleven or more), with `abi_size` so it can grow in 2.x minors like
+`ehem_init_params` (REQ-API-012); the payload stays positional. Suite
+members are the device's own strings with macros (study design question
+7), consistent with the other alg selectors, and the outputs carry the
+IANA ids as well so a caller can hand the suite to another RFC 9180
+library. Exactly one recipient mirrors the device rule (OAS 12564-12574)
+and the "exactly one peer" rule of `ehem_ecdh`. The `pubkey` recipient
+needs no scope but a valid token (OAS 252-257), the any-token class the
+user settled once for `crypto/random`, `hpke/seal` and attestation
+(decision D11, study design question 5). A 403 means either a missing
+scope or a key pair without the `HPKE` flag and the device sends no body
+(OAS 327, 7462-7467), so the detail names both (decision D23, study design
+question 8). The per-KEM public-key lengths and the recipient combination
+are deterministic 400s and are refused locally for the names the SDK knows
+(decision D8); an unknown name still reaches the device so a later
+firmware's KEM needs no SDK change. External verification of the device's
+output uses an RFC 9180 reference in tests/support that is itself proven
+against the RFC's test vectors first; ML-KEM, X-Wing and X448 suites need
+the OpenSSL-backend build (decision D13, study design question 11).
+
+**Acceptance criteria:**
+- [ ] Unit (fake transport, STEP-M14-230, new tests/unit/test_hpke.c):
+      body bytes for the three recipient kinds — `{kid, msg}`, `{kid,
+      ext_kid, msg}`, `{pubkey, kem, msg}` — and with every optional
+      member set (`kdf`, `aead`, `info`, `aad`) in the order above; unset
+      optionals and zero lengths are absent.
+- [ ] Unit: `ehem_hpke_params_init` zeroes the struct and stamps
+      `abi_size`; `abi_size` 0 → `EHEM_ERR_ARG`; an `abi_size` that ends
+      before `aad` leaves `aad` unsent although the caller's field is set.
+- [ ] Unit (authentication, captured token requests decoded): `kid` →
+      eJWT `scope` `"keymgmt:use:<kid>"`, and a preceding `ehem_key_get`
+      of the same kid saves the acquisition; `kid` + `ext_kid` → the
+      two-value array; `pubkey` → no acquisition when any unexpired bearer
+      is cached (the most recently stored one is sent), one
+      `keymgmt:search` acquisition with a session and an empty cache, and
+      no `Authorization` header from a context that never logged in, where
+      a 401 gives `EHEM_ERR_AUTH_FAILED` with the "log in first" detail.
+- [ ] Unit: every pre-validation case above → `EHEM_ERR_ARG` with
+      http_status 0 and zero transport calls — among them both and neither
+      recipient, `ext_kid` alone, `kid` = `ext_kid` in another case, `kem`
+      with `kid`, `pubkey` without `kem`, `DHKEM-X25519` with a 31-byte
+      key, `DHKEM-P256` with 64 bytes (65 and 33 pass), `msg_len` 0 and
+      2049, `info_len` 129, `aad_len` 257, `kdf` `""`; an unknown `kem`
+      `"DHKEM-FOO"` with a 40-byte key is sent.
+- [ ] Unit: the reply `{"mode":"base","suite":"0020-0001-0003","kem":
+      "DHKEM-X25519","kdf":"HKDF-SHA256","aead":"CHACHA20-POLY1305",
+      "enc":…,"ct":…}` fills the names, the ids 0x0020 / 0x0001 / 0x0003,
+      a 32-byte `enc` and a `ct` of `msg_len` + 16; `suite` "0020-0001",
+      a missing `enc` / `ct` / `kem`, `mode` "auth", a 25-character name
+      and a `ct` of `msg_len` + 15 → `EHEM_ERR_PROTOCOL`, `*out` NULL, no
+      leak (ASan); `ehem_hpke_sealed_free(NULL)` is a no-op.
+- [ ] Unit: device 400 / 403 / 404 / 406 / 409 / 500 → `EHEM_ERR_ARG` /
+      `EHEM_ERR_SCOPE_DENIED` (with the two-cause detail) /
+      `EHEM_ERR_NOT_FOUND` / `EHEM_ERR_DEVICE` / `EHEM_ERR_STATE` /
+      `EHEM_ERR_DEVICE`, each with the device status in http_status.
+- [ ] Unit (tests/unit/test_hpke_ref.c): the tests/support RFC 9180
+      reference (key schedule, DHKEM ExtractAndExpand, the X-Wing combiner,
+      on crypto_ref primitives) reproduces RFC 9180 Appendix A.1
+      (DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-128-GCM, Base) and A.2
+      (ChaCha20-Poly1305) offline on both backends, before any live test
+      uses it to judge the device.
+- [ ] Docs: include/ehem/crypto.h documents the profile, the recipient
+      rules, the `HPKE` flag requirement, the any-token rule for `pubkey`,
+      the statuses and what the receiver needs; every macro, type and
+      function of the public surface above has a docs/API-GUIDE.md entry.
+- [ ] Docs (STEP-M14-270): docs/COVERAGE.md lists the route as bound.
+- [ ] Live on the virtual HEM (STEP-M14-230): for each of SECP256R1,
+      SECP384R1, SECP521R1, CURVE25519, CURVE448, MLKEM512, MLKEM768 and
+      MLKEM1024, an `EHEMTEST` key created with mode `HPKE`: `ehem_hpke_seal`
+      to its `kid` with the default suite → the reply's `kem` is the
+      expected KEM name and id, `ct_len` = `msg_len` + 16, and
+      `ehem_hpke_open` (REQ-OPS-016) returns the plaintext; cleanup per
+      REQ-TEST-003.
+- [ ] Live: the X-Wing pair (`EHEMTEST` MLKEM768 + CURVE25519, both
+      created with mode `HPKE`) → `kem` "X-Wing", `suite`
+      "647a-0001-0002", a 1120-byte `enc`; opens with the same pair.
+- [ ] Live: the CURVE25519 `HPKE` key across the 3 × 3 `kdf` × `aead`
+      combinations, each opening; `msg` 2048, `info` 128 and `aad` 256
+      bytes seal and open.
+- [ ] Live: an `EHEMTEST` CURVE25519 key pair with the default mode
+      (`ECDH`, no `HPKE` flag) as `kid` → `EHEM_ERR_SCOPE_DENIED`,
+      http_status 403, the two-cause detail; an `EHEMTEST` ED25519 key →
+      `EHEM_ERR_ARG`, http_status 400; an unknown `kid` →
+      `EHEM_ERR_NOT_FOUND`, http_status 404.
+- [ ] Live (`pubkey` recipient, backend-free): `pubkey` =
+      `ehem_key_get(kid).pubkey` of the CURVE25519 and the SECP256R1
+      `HPKE` keys (the P-256 one in its compressed 33-byte form) with the
+      matching `kem` → each opens on the device with that `kid`; a
+      context that never logged in → `EHEM_ERR_AUTH_FAILED`, http_status
+      401, the "log in first" detail.
+- [ ] Live, external cross-check (DHKEM-X25519 and DHKEM-P256 on both
+      backends; ML-KEM, X-Wing and X448 suites on an OpenSSL-backend
+      build with OpenSSL ≥ 3.5, `CRYPTO_REF_UNSUPPORTED` recorded as skipped
+      elsewhere): a
+      crypto_ref key pair's public key sealed to as `pubkey` + `kem`, and
+      the same public key imported as an `EHEMTEST` key and sealed to by
+      `kid` (no flag needed), each open locally with the tests/support
+      RFC 9180 reference to the original message.
+- [ ] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
+      serves the route as the OAS describes (suites, defaults, statuses).
+- [ ] Physical validation (STEP-M14-310): the CURVE25519, SECP256R1 and
+      X-Wing seal → open round trips and the no-`HPKE`-flag 403 repeat on
+      the physical 1.3.1 device.

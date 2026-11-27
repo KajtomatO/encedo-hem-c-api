@@ -1,0 +1,156 @@
+---
+id: REQ-OPS-010
+title: ehem_random over GET /api/crypto/random (supersedes REQ-OPS-002)
+status: approved
+priority: must
+revision: 1
+source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D12 — `ehem_random(ctx, buf, len)` without `kid` over `GET /api/crypto/random/<n>`, chunks ≤ 8192 B (`EHEM_RANDOM_MAX_PER_REQUEST`), exact length else EHEM_ERR_PROTOCOL, `buf` zeroized on failure, REQ-OPS-002 superseded, "device DRBG output" not "hardware RNG"; decision D11 — any-token endpoints reuse the newest unexpired cached bearer, acquire `keymgmt:search` on a miss, send no Authorization header from a context that never logged in); ARCHITECTURE.md §11 M14 phase 4 ("`crypto/random` (replaces the IV-harvest emulation of `ehem_random`; the MFW `misc/rnd` item closes)"); OAS 1.3.1 252-257 (endpoints that need a valid token but no scope; `random` accepts role M), 392 (new route), 497-499 (mode-0 `alg` must match the stored AES key size — the end of the IV harvest), 6872-6934 (`GET /api/crypto/random`), 6936-7000 (`GET /api/crypto/random/{n}`), 9038-9047 (`n` = 1..8192, decimal), 12419-12428 (`CryptoRandomReply` `rnd`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:2989-3075 (`api_get_crypto_random`: 409 → 418 → 401 only when initialised and no token → suffix → `wc_RNG_GenerateBlock`) and Firmware/src/api.h:212-213 (`API_CRYPTO_RANDOM_DEFAULT` 32, `API_CRYPTO_RANDOM_MAX` 8192) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (item crypto-random, design questions 2-4; SDK src/proto_crypto.c:1695-1747 — the IV harvest — and include/ehem/crypto.h:546-565); baseline run 2026-11-26 on the virtual HEM, finding N3 (`ehem_random` with an AES256 key → EHEM_ERR_DEVICE, HTTP 400; with an AES128 key it works; no live test covers it)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-013", "REQ-NET-007", "REQ-API-014"]
+supersedes: "REQ-OPS-002"
+superseded_by: null
+traces:
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
+---
+
+# ehem_random over GET /api/crypto/random
+
+The SDK SHALL provide `ehem_random(ctx, buf, len)` that fills `buf` with
+exactly `len` bytes of device DRBG output read from
+`GET /api/crypto/random/<n>`, in requests of at most
+`EHEM_RANDOM_MAX_PER_REQUEST` (8192) bytes each, authenticating every
+request by the any-token rule below.
+
+- **Public surface (2.0 signature change):**
+  `EHEM_API ehem_rc ehem_random(ehem_ctx *ctx, uint8_t *buf, size_t len);`
+  and `#define EHEM_RANDOM_MAX_PER_REQUEST 8192`. The 1.x `kid` parameter
+  is gone together with the IV harvest: no AES key, no cipher request, no
+  per-KID token. The change is listed in docs/API-GUIDE.md "Migrating
+  from 1.x" (REQ-API-012); encedo-hem-tool's `random` command follows in
+  its own repository.
+- **Chunking:** ⌈len / 8192⌉ requests, in order, each
+  `GET /api/crypto/random/<n>` with `n` = min(remaining, 8192) written in
+  decimal without leading zeros. The SDK always uses the `/<n>` form (never
+  the bare 32-byte default route), so each request names the length it
+  expects. No body is sent.
+- **Reply:** `{"rnd": <base64>}` (OAS 12419-12428). The decoded length
+  equals `n` exactly; a shorter or longer value, a missing or non-string
+  `rnd`, or undecodable base64 is `EHEM_ERR_PROTOCOL`.
+- **No partial output:** on every failure — local, transport, device or
+  protocol, in any chunk — the whole of `buf[0 .. len)` is overwritten with
+  zeros before the call returns; the reply bodies and their decode buffers
+  are scrubbed as REQ-API-014 requires for random bytes.
+- **Any-token rule (decision D11).** The endpoint checks no scope and
+  accepts every role, `M` included; an uninitialised device needs no token
+  at all, an initialised one any valid token (OAS 252-257, 6886-6889;
+  api_crypto.c:3014-3018). Each request picks its `Authorization` header
+  in this order:
+  1. the context's token cache (REQ-AUTH-002) holds an unexpired bearer —
+     any scope set, seeded or logged in for — → the most recently stored
+     of them is sent; no login, no phone push;
+  2. no usable cached bearer, but a session is in effect (`ehem_login` or
+     `ehem_login_mobile` since context creation or the last
+     `ehem_logout`) → a bearer for the scope `keymgmt:search` is acquired
+     through the normal path (one passphrase exchange, or one push in
+     mobile mode) and sent; it then serves later any-token requests by
+     rule 1;
+  3. neither → the request goes without an `Authorization` header. An
+     uninitialised device answers it (OAS 6887); an initialised device
+     answers 401, which maps to `EHEM_ERR_AUTH_FAILED` with the detail
+     "device is initialised: log in first (ehem_login or
+     ehem_login_mobile)" — no token was sent, so there is nothing to retry.
+  A 401 on a request that carried a bearer (reused or acquired) runs the
+  single drop-and-retry of REQ-AUTH-003; for this binding the retry's
+  bearer comes from rule 2, so without a session the 401 stays
+  `EHEM_ERR_AUTH_FAILED`. The chunks of one call each apply the rule;
+  after the first chunk the cache normally holds the bearer the rest
+  reuse. `keymgmt:search` is the narrowest real read-only grant (study
+  design question 2); the device dispatcher validates every bearer that is
+  sent (OAS 6888-6889), so a reused bearer is still checked.
+- **Pre-validation** (`EHEM_ERR_ARG`, no network I/O): NULL `ctx` or
+  `buf`, `len` 0. An `http://` context is refused before any token
+  acquisition by REQ-NET-007 (the path is under `/api/crypto/`).
+- **Device statuses** (REQ-API-013): 401 → `EHEM_ERR_AUTH_FAILED` (above);
+  409 (self-test failure state or busy — not "not initialised", which is
+  no 409 on this route, OAS 6920-6922) → `EHEM_ERR_STATE`; 418 →
+  `EHEM_ERR_ARG`; 400 (bad `<n>`) and 404 (suffix without `/`) cannot be
+  produced by the SDK's path builder and map to `EHEM_ERR_ARG` /
+  `EHEM_ERR_NOT_FOUND` if they occur; 500 (allocation, DRBG or base64
+  failure) → `EHEM_ERR_DEVICE`.
+- **Wording:** the header and docs/API-GUIDE.md call the output "device
+  DRBG output" — the wolfCrypt Hash_DRBG seeded from the TRNG, never raw
+  TRNG bytes (OAS 6879-6880, 12426-12428; api_crypto.c:3051) — not
+  "hardware RNG". The device writes no audit entry for it (OAS 6896).
+
+**Rationale:** firmware 1.2.2 had no random endpoint, so REQ-OPS-002
+harvested the device-generated IVs of `cipher/encrypt` (AES128-CBC over a
+throwaway byte, one round trip per 16 bytes, on a caller-designated AES
+key). Firmware 1.3.1 breaks the harvest and replaces it: a stored AES key
+in mode 0 now has to match the `alg` size (OAS 497-499), so the fixed
+AES128-CBC request fails with 400 on every AES192 / AES256 key — observed
+live on the virtual HEM (baseline N3) — and 1.3.1 adds a native route
+returning 1..8192 DRBG bytes per request (OAS 392, 6872-7000). The user
+decided to rebind `ehem_random` to it without the `kid` parameter (D12)
+and, because the route needs no scope, to authenticate it like every
+"any valid token" endpoint (D11, shared with `hpke/seal` to a `pubkey`,
+REQ-OPS-015, and `POST system/config/attestation` without `kid`,
+REQ-SYS-019; REQ-AUTH-003 names them): reusing a cached bearer costs no
+extra login and no phone confirmation, `keymgmt:search` grants nothing
+beyond read-only key search, and sending no header from a context that
+never logged in is what makes the call work on a fresh device. Requiring
+the exact length and wiping the whole buffer on failure keeps a caller
+from ever using a short or partial random value. The ARCHITECTURE MFW
+item `misc/rnd` closes with this binding (phase 4).
+
+**Acceptance criteria:**
+- [ ] Unit (fake transport, STEP-M14-200): `ehem_random(ctx, buf, 32)`
+      sends one `GET /api/crypto/random/32` with no body, and a reply
+      carrying 32 bytes fills `buf` exactly.
+- [ ] Unit: `len` 8193 → `GET …/8192` then `GET …/1`; `len` 16384 → two
+      `…/8192`; `buf` is the concatenation in order.
+- [ ] Unit: a reply of 31 or 33 decoded bytes, a missing or non-string
+      `rnd`, or bad base64 → `EHEM_ERR_PROTOCOL` with all of `buf` zero —
+      also in the 8193 case when only the second reply is bad.
+- [ ] Unit: NULL `ctx` / `buf` and `len` 0 → `EHEM_ERR_ARG` with zero
+      transport calls; an `http://` context → `EHEM_ERR_ARG` with zero
+      transport calls (REQ-NET-007).
+- [ ] Unit (any-token rule): a context that never logged in sends no
+      `Authorization` header; a 401 on it → `EHEM_ERR_AUTH_FAILED`,
+      http_status 401, the "log in first" detail, no login exchange.
+- [ ] Unit: with a cached unexpired `keymgmt:use:<kid>` bearer (from a
+      preceding `ehem_key_get`) that bearer is sent and no token
+      acquisition happens; with two cached bearers the more recently
+      stored one is sent.
+- [ ] Unit: with a session and an empty cache → one login whose eJWT
+      `scope` claim is `keymgmt:search`, then the GET with that bearer; a
+      second `ehem_random` reuses it (request count asserted); a 401 on a
+      reused bearer → one `keymgmt:search` acquisition and one retry.
+- [ ] Unit: 409 → `EHEM_ERR_STATE`, 418 → `EHEM_ERR_ARG`, 500 →
+      `EHEM_ERR_DEVICE`, each with http_status and `buf` zero.
+- [ ] The IV harvest is gone: `ehem_random` calls no cipher binding, the
+      1.x harvest unit cases are replaced, and include/ehem/crypto.h,
+      docs/API-GUIDE.md (incl. the "harvested from AES-CBC IVs" line) and
+      the "Migrating from 1.x" notes describe the 2.0 signature, the
+      any-token rule, the chunk size and "device DRBG output"; the
+      docs_coverage gate lists `EHEM_RANDOM_MAX_PER_REQUEST`.
+- [ ] Live on the virtual HEM (logged-in context, no `EHEMTEST` key):
+      32, 8192 and 8193 bytes come back with exactly those lengths; two
+      32-byte calls differ.
+- [ ] Live: a context created with `no_credential_retention` that ran
+      `ehem_key_get` on an `EHEMTEST` key (its passphrase is scrubbed
+      after that first login) still gets 64 random bytes — proof that the
+      cached `keymgmt:use:<kid>` bearer was reused, since any new
+      acquisition would fail `EHEM_ERR_AUTH_EXPIRED`; cleanup per
+      REQ-TEST-003.
+- [ ] Live: a context that never logged in → `EHEM_ERR_AUTH_FAILED`,
+      http_status 401, with the "log in first" detail (the virtual HEM is
+      initialised).
+- [ ] Live on an uninitialised device (STEP-M14-310 between the attended
+      wipe and `ehem_device_init`, or the virtual HEM after a wipe under
+      the M14 session's grant, D28): a never-logged-in context gets 32
+      bytes with no `Authorization` header on the wire. A session
+      implementing STEP-M14-200 without the user's wipe grant defers this
+      criterion to STEP-M14-310 and records that in the step's evidence
+      (lead decision L14 of the M14 decomposition).
+- [ ] Physical validation (STEP-M14-310): 8193 bytes on the physical
+      1.3.1 device; any difference from the OAS is recorded in
+      docs/FW-1.3.1-DIFFERENCES.md.

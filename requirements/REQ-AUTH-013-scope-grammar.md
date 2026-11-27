@@ -1,0 +1,112 @@
+---
+id: REQ-AUTH-013
+title: Requested-scope grammar validated client-side
+status: approved
+priority: must
+revision: 1
+source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; D8 client-side pre-validation of the scope grammar, D4 scope sets); ARCHITECTURE.md §11 M14 phase 3 (exact-match scopes, `scope` arrays); OAS 1.3.1 263-287, 409-410, 734-739, 812-817, 1342, 1374-1379, 9199-9226, 9983-9985 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.c:78-130 (isvalid_scope), Firmware/src/api_auth.c:223-274 (scope_parse), Firmware/src/api.h:69-71 (SCOPE_MAX 8, SCOPE_MAX_LEN 44), Firmware/src/misc.c:1144-1151 (isvalid_kid) at tag 1.3.1; M14 study auth.json item auth-token-scope-grammar
+depends_on: ["REQ-AUTH-001", "REQ-AUTH-003", "REQ-API-004", "REQ-API-013"]
+supersedes: null
+superseded_by: null
+traces:
+  architecture: ["ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#11-milestones"]
+---
+
+# Requested-scope grammar validated client-side
+
+Before any network I/O, the SDK SHALL refuse with `EHEM_ERR_ARG`
+(`http_status` 0, an `ehem_last_error` detail naming the offending value)
+every requested scope that the firmware 1.3.x scope rules reject: a scope
+list is 1..8 values separated by single spaces, with no duplicate and at
+most one `storage:*` value, and each value is at most 44 characters and
+one of the fixed names, `keymgmt:use:<32 hex digits>` or
+`storage:disk<0|1>[:ro|:rw]`.
+
+- **Values** (exact and case-sensitive; OAS 9199-9207, `isvalid_scope`
+  api.c:78-130): the fourteen fixed names `auth:ext:pair`,
+  `system:config`, `system:upgrade`, `system:shutdown`, `logger:get`,
+  `logger:del`, `keymgmt:list`, `keymgmt:search`, `keymgmt:get`,
+  `keymgmt:del`, `keymgmt:gen`, `keymgmt:upd`, `keymgmt:imp`,
+  `keymgmt:derive`; `keymgmt:use:` followed by exactly 32 hex digits of
+  either case (OAS 9203; `isvalid_kid` misc.c:1144-1151 — the key need
+  not exist, OAS 286; 12 + 32 = 44 characters, the longest valid value);
+  `storage:disk0` and `storage:disk1`, each optionally followed by `:ro`
+  or `:rw`. Everything else is invalid: `storage:disk2` (valid only in a
+  DEBUG firmware build, api.c:114-120 and OAS 287), the x509 scopes (OAS
+  410, 9207), another case (`KEYMGMT:LIST`), a value with trailing data or
+  over 44 characters.
+- **Lists** (OAS 263-268, 9209-9226; `scope_parse` api_auth.c:223-274):
+  1..8 values joined by exactly one ASCII space — no leading, trailing or
+  double space, the form `ext/request` seals (OAS 1342, 9983-9985) — no
+  value twice, at most one value starting with `storage:`. NULL and `""`
+  are invalid. The longest valid list is 8 × 44 + 7 = 359 bytes.
+- **Where it applies:** every scope that leaves the SDK passes one of four
+  entry points, and all four run the same internal validator before any
+  transport call — the token chokepoint `ehem_auth_ensure_token` (every
+  authenticated binding, passphrase and mobile mode), `ehem_auth_prefetch`
+  (REQ-AUTH-014), `ehem_ext_request` (REQ-AUTH-007) and
+  `ehem_ext_confirm_begin` (REQ-AUTH-009; no broker leg fires either).
+  The wire form of a list — JSON string for one value, JSON array for
+  more — is REQ-AUTH-014's.
+- **Residual device 400:** a 400 on `POST /api/auth/token` (the scope is
+  its only 400 cause after the JWT checks, OAS 812-817) maps to
+  `EHEM_ERR_ARG` with `http_status` 400 (REQ-API-013) and a detail that
+  names the requested scope — the case of a target whose rules are
+  narrower than this list. On `POST /api/auth/ext/request` a 400 maps the
+  same way; its detail names the scope beside the `epk`, which the device
+  can still refuse after the client checks (not a valid X25519 key, or a
+  low-order point — OAS 1374-1376).
+- Out of scope here: whether a token's scope grants an endpoint (the
+  device's exact-match check; a 403 is REQ-AUTH-003's), and the range of
+  the storage bindings' `disk` argument (REQ-SYS-010).
+
+**Rationale:** firmware 1.3.1 made the requested `scope` required and
+validated (OAS 263-268, change list 409-410); 1.2.2 copied any string
+unchecked. The device detects a refused scope only after the `jti` is
+consumed (OAS 812-817), so the challenge is burned; every non-200 login
+counts toward the device-wide failure counter that raises the reply delay
+of every client to 1.5 s after more than three failures (OAS 734-739); and
+the 1.x SDK reported the refusal as `EHEM_ERR_DEVICE` "HTTP 400". The rule
+is small and deterministic, so the SDK checks it locally (user decision
+D8, 2026-11-26). The SDK's own bindings request valid values only — except
+`ehem_storage_unlock` / `ehem_storage_lock`, which accept disk 0..2 today
+(src/proto_storage.c:55, :73); with this check a disk-2 request is refused
+at the chokepoint even before REQ-SYS-010 narrows the argument. The
+≤ 1023-byte free-text rule of `ehem_ext_request` (REQ-AUTH-007 rev 2,
+src/proto_ext.c:392-395) is replaced by this grammar.
+
+**Acceptance criteria:**
+- [ ] Unit (validator, tests/unit/test_auth.c): accepted — each of the
+      fourteen fixed names; `keymgmt:use:` + 32 lowercase hex and + 32
+      uppercase hex; `storage:disk0`, `storage:disk1`, `storage:disk1:ro`,
+      `storage:disk0:rw`. Refused — `keymgmt:use:` + 31 hex, + 33 hex, + 32
+      characters with one non-hex; `keymgmt:use:`; `storage:disk2`;
+      `storage:disk1:xx`; `storage:disk`; `keymgmt:all`; `KEYMGMT:LIST`; a
+      45-character value; NULL; `""`.
+- [ ] Unit (lists): eight distinct valid values accepted; nine values, a
+      duplicate, two storage values (`storage:disk0 storage:disk1:ro`),
+      a leading, a trailing and a double space each refused.
+- [ ] Unit (fake transport): an invalid scope through each entry point —
+      `ehem_auth_ensure_token`, `ehem_auth_prefetch`, `ehem_ext_request`,
+      `ehem_ext_confirm_begin` — returns `EHEM_ERR_ARG` with
+      `http_status` 0, a detail naming the value, and zero transport
+      calls (no challenge GET, no broker leg).
+- [ ] Unit: a device 400 on `POST /api/auth/token` returns `EHEM_ERR_ARG`
+      with `http_status` 400 and a detail naming the requested scope.
+- [ ] Unit: the suite uses only valid scopes — the placeholder scopes of
+      test_auth.c and test_confirm.c (`"s"`, `"s2"`) and the 1024-byte
+      scope case of test_ext.c are replaced by valid values and by
+      invalid-value cases.
+- [ ] Live (virtual HEM, test_auth_live): two raw logins built with the
+      internal eJWT builder past the validator — scope `storage:disk2`
+      and a nine-value array — are each refused by the device with 400,
+      so the client rule matches the target (two failures stay under the
+      delay escalation, OAS 736-737); a difference from the OpenAPI goes
+      into docs/FW-1.3.1-DIFFERENCES.md — in particular a target that
+      accepts `storage:disk2` is a DEBUG build (OAS 287): recorded there,
+      that leg is not asserted, and the client keeps the release rule.
+- [ ] Docs: include/ehem/auth.h states the scope grammar above once
+      (values, lists, `EHEM_ERR_ARG` before any I/O) and the scope
+      parameters of `ehem_ext_request`, `ehem_ext_confirm_begin` and
+      `ehem_auth_prefetch` refer to it; docs/API-GUIDE.md carries the same
+      rule.

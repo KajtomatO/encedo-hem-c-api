@@ -1,18 +1,20 @@
 ---
 id: REQ-OPS-002
 title: ehem_random — device hardware RNG via encrypt-IV harvest
-status: verified
+status: superseded
 priority: must
-revision: 2
-source: user decision 2026-07-16 (encrypt-IV harvest, M5 decomposition discussion); HEM-SDK-7 / HEM-OP-3 (hardware random); encedo-hem-api-doc FIRMWARE_NOTES.md:49 (encrypt always returns a fresh random IV); firmware v1.2.2 api_crypto.c (no random endpoint; cipher/wrap rejects empty msg — generate path unreachable); approved 2026-07-17 (rev2 design)
+revision: 3   # 2026-11-26 (M14 decomposition, §6.2 approved by the user: 'I accept all of them'): superseded by REQ-OPS-010 — firmware 1.3.1 has a native GET /api/crypto/random[/<n>] and its mode-0 exact key-size rule breaks the AES128-CBC IV harvest; `ehem_random` loses `kid` (user decision D12). Text frozen at rev 2
+source: user decision 2026-07-16 (encrypt-IV harvest, M5 decomposition discussion); HEM-SDK-7 / HEM-OP-3 (hardware random); encedo-hem-api-doc FIRMWARE_NOTES.md:49 (encrypt always returns a fresh random IV); firmware v1.2.2 api_crypto.c (no random endpoint; cipher/wrap rejects empty msg — generate path unreachable); approved 2026-07-17 (rev2 design); rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): superseded by REQ-OPS-010 (user decision D12 of the M14 decomposition; OAS 1.3.1 392, 497-499, 6872-7004 — requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml; baseline run 2026-11-26 finding N3: `ehem_random`'s AES128-CBC harvest request on an AES256 key answers 400)
 depends_on: ["REQ-AUTH-003", "REQ-API-003", "REQ-OPS-006"]
 supersedes: null
-superseded_by: null
+superseded_by: "REQ-OPS-010"
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones"]
 ---
 
 # ehem_random — device hardware RNG via encrypt-IV harvest
+
+> **Superseded 2026-11-26 (M14 decomposition) by REQ-OPS-010** — `ehem_random(ctx, buf, len)` reads `GET /api/crypto/random/<n>` (device DRBG output) on firmware 1.3.x; the IV harvest below is the firmware 1.2.2 design; text frozen at rev 2.
 
 The SDK SHALL provide `ehem_random(ctx, kid, buf, len)` that fills `buf`
 with `len` bytes of device-hardware-RNG output, harvested from the

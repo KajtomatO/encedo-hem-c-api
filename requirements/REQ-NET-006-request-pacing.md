@@ -3,8 +3,8 @@ id: REQ-NET-006
 title: Optional client-side request pacing
 status: verified
 priority: should
-revision: 1
-source: user decision 2026-07-17 (mitigate dev-HEM stalls/hangs under back-to-back load — see KNOWN-ISSUES.md; approved 2026-07-17); ARCHITECTURE.md §7 (timeouts are options; retries are the caller's)
+revision: 2   # 2026-11-26 (M14): record only — the stall rationale is fw 1.2.2 history; 1.3.1's DoS protection (on by factory default, 2 s) bounds header arrival, not the request rate, and pacing sleeps before the connection opens; criteria and status unchanged
+source: user decision 2026-07-17 (mitigate dev-HEM stalls/hangs under back-to-back load — see KNOWN-ISSUES.md; approved 2026-07-17); ARCHITECTURE.md §7 (timeouts are options; retries are the caller's); rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — OAS 1.3.1 424 (DoS protection on by factory default, 2 s), 52 and 10395-10399 (dosprot limits the whole header block, counted from the end of the TLS handshake or of the previous request; 2 s idle close between requests), 734-739 (auth/token pads every reply) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/main.c:331-338 (the RSWDT watchdog armed at 16 s) at tag 1.3.1; the M14 cross-cutting study 2026-11-26 (item dosprot-pacing)
 depends_on: ["REQ-API-001", "REQ-NET-001"]
 supersedes: null
 superseded_by: null
@@ -37,6 +37,20 @@ that paced themselves survived hundreds of operations where the unpaced
 back-to-back suite hung the device. Pacing is the client-side half of the
 mitigation; the stall-retry half is `ctest --repeat until-pass` in `./dev`.
 Framed as a general option (rate-sensitive devices), not test-only.
+
+**Revision 2 (2026-11-26, M14 — record only):** the stall that motivated
+pacing is a firmware 1.2.2 fact (fw 1.2.2, history); 1.3.1 arms a
+watchdog (Firmware/src/main.c:331-338), and whether the suite still
+needs the 150 ms test pace is re-checked on the physical 1.3.1 device
+(STEP-M14-310, the KNOWN-ISSUES sweep). The option itself stays — it is a
+general throttle. 1.3.1 turns on a DoS protection by factory default
+(2 s, OAS 424): it limits how long the request line + headers may take,
+counted from the end of the TLS handshake or of the previous request on
+the same connection (OAS 52, 10395-10399) — it is not a request-rate
+limit. Pacing sleeps in `do_send` before the transport dials (one
+connection per request, REQ-NET-002), so the device's timer never runs
+during a pace; a future keep-alive opt-in would change that, and a pace
+of 2000 ms or more would then meet the device's 2 s idle close.
 
 **Acceptance criteria:**
 - [x] `ehem_options_init` defaults `request_pace_ms` to 0; a set value is

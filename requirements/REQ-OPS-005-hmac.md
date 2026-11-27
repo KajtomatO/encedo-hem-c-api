@@ -1,15 +1,15 @@
 ---
 id: REQ-OPS-005
 title: Bindings for /api/crypto/hmac/hash and /api/crypto/hmac/verify — MAC by KID
-status: verified
+status: needs-reverify
 priority: must
-revision: 2
-source: ARCHITECTURE.md §6, §11 (M6); encedo-hem-api-doc crypto/hmac-hash.md, crypto/hmac-verify.md; encedo_firmware api_crypto.c api_post_crypto_hmac_hash/_verify + crypto.c CRYPTO_Hash/CRYPTO_HashVerify (fw v1.2.2); HEM-SDK-7 (HMAC), HEM-OP-1; approved 2026-07-17
-depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-OPS-004"]
+revision: 3   # 2026-11-26 (M14): MEANING CHANGE (verify half) — `ehem_hmac_verify` reads the reply's `verified` field (true → EHEM_OK, false → EHEM_ERR_VERIFY_FAILED, any other reply → EHEM_ERR_PROTOCOL) instead of "empty-body 200 = match, 406 = mismatch"; mode-0 verify of a missing or non-HMAC symmetric key is 404 → EHEM_ERR_NOT_FOUND; device statuses per REQ-API-013, with hmac/hash keeping its all-failures-406 rule. Hash half record only: the raw-ECDH-secret HMAC key is re-confirmed on 1.3.1, `alg` is validated in mode 0, SHA1 / AES keys are refused, Ed25519 + ECDH works. The 1.2.2 live records move to History; verified → needs-reverify until STEP-M14-040 is done
+source: ARCHITECTURE.md §6, §11 (M6); encedo-hem-api-doc crypto/hmac-hash.md, crypto/hmac-verify.md; encedo_firmware api_crypto.c api_post_crypto_hmac_hash/_verify + crypto.c CRYPTO_Hash/CRYPTO_HashVerify (fw v1.2.2); HEM-SDK-7 (HMAC), HEM-OP-1; approved 2026-07-17; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D2 of the M14 decomposition (EHEM_ERR_VERIFY_FAILED; the device status mapping of REQ-API-013); ARCHITECTURE.md §11 M14 phase 2 (verify calls read `verified`); OAS 1.3.1 339 (verify endpoints answer 200 with `"verified": false`), 434-435 (status clean-up), 5295-5436 (`POST /api/crypto/hmac/hash`: key modes 5306-5317, access 5319-5326, all failures 406 5348-5351, statuses 5387-5431), 5437-5571 (`POST /api/crypto/hmac/verify`: always 200 for a valid request 5443-5447, status mapping 5491-5494, statuses 5515-5566), 11681-11692 (`CryptoHmacAlg`), 11724-11806 (`CryptoHmacHashRequest` — SHA1 and AES keys refused 11733-11736 — `CryptoHmacHashReply`, `CryptoHmacVerifyRequest` — `mac` ≤ 68 B 11781-11788 — and `CryptoHmacVerifyReply` 11796-11806) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:175 (`api_post_crypto_hmac_hash`), :421 (`api_post_crypto_hmac_verify`; 404 / 500 / `verify_reply` at :628-645) and :170 (`verify_reply`), Firmware/src/crypto.c:1205 (`CRYPTO_Hash`; modes 1/2 key the HMAC with the raw ECDH secret, :1272-1294) and :1388 (`CRYPTO_HashVerify`) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items hmac-verify-result, hmac-hash, crypto-status-reform; design questions 1 and 20; SDK src/proto_crypto.c:643-659 returns EHEM_OK for any 200 body — fail-open on 1.3.1); baseline run 2026-11-26 on the virtual HEM (test_hmac_live: a tampered MAC comes back 200 `{"verified":false}` and the SDK reports EHEM_OK — root cause 1; finding N10: the derived-mode HMAC still keys on the raw ECDH secret)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-OPS-004", "REQ-API-003", "REQ-API-013"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session"]
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 ---
 
 # Bindings for /api/crypto/hmac/hash and /api/crypto/hmac/verify — MAC by KID
@@ -18,33 +18,57 @@ The SDK SHALL provide `ehem_hmac(ctx, kid, alg, msg, msg_len, ext_kid,
 pubkey, pubkey_len, &out)` over `POST /api/crypto/hmac/hash` (returning the
 decoded `mac` bytes in a caller-owned struct) and its mirror
 `ehem_hmac_verify(..., mac, mac_len)` over `POST /api/crypto/hmac/verify`
-(empty-body 200 → `EHEM_OK`).
+(`"verified": true` → `EHEM_OK`, `"verified": false` →
+`EHEM_ERR_VERIFY_FAILED`, any other 200 reply → `EHEM_ERR_PROTOCOL`).
 
-- **Two key flows** (firmware CRYPTO_Hash, crypto.c:502-629):
-  - **Direct** (`ext_kid`/`pubkey` NULL): `kid` names an HMAC key; **the
-    hash is implied by the stored key's type and the request `alg` is
-    ignored by the firmware** (crypto.c:526 overwrites alg with the key
-    type). The SDK documents this and allows `alg == NULL` in direct mode.
-  - **ECDH-derived** (exactly one of `ext_kid`/`pubkey`, same peer rules
-    and formats as REQ-OPS-004): `kid` is an ECDH-capable key; the shared
-    secret becomes the HMAC key; `alg` is **required** (alg absent →
-    firmware falls through to 406).
+- **Public surface:** both signatures are kept; the return value of
+  `ehem_hmac_verify` changes meaning as for `ehem_verify` (REQ-OPS-003):
+  `EHEM_OK` only for a reply `"verified": true`; `false` →
+  `EHEM_ERR_VERIFY_FAILED` with http_status 200 and the detail "MAC does
+  not match"; a missing or non-boolean `verified`, an empty or non-JSON
+  200 body → `EHEM_ERR_PROTOCOL` (fail closed). The 1.x "any 200 is a
+  match" path (src/proto_crypto.c:643-659) is removed.
+- **Two key flows** (OAS 5306-5317, 5449-5460):
+  - **Direct, mode 0** (`ext_kid` / `pubkey` NULL): `kid` names a stored
+    HMAC key (`SHA2-256` … `SHA3-512`); the hash is the key type's. The
+    device validates a given `alg` (one of the six names, else 400) and
+    then ignores it, so the SDK allows `alg == NULL` here. A `SHA1` (OTP
+    seed, REQ-OPS-012) or AES key is refused (hash: 406; verify: 404).
+  - **ECDH-derived, modes 1 / 2** (exactly one of `ext_kid` / `pubkey`,
+    the peer rules and formats of REQ-OPS-004, Ed25519 + ECDH used as
+    X25519): the **raw ECDH shared secret** is the HMAC key — no HKDF,
+    unlike the cipher endpoints (OAS 5310-5312; crypto.c:1272-1294,
+    re-confirmed live in the baseline run, N10). `alg` selects the hash and
+    is required; the SDK pre-validates that, because on verify a missing
+    `alg` would surface as `"verified": false`.
 - **`alg` literals** (passed verbatim): `SHA2-256`, `SHA2-384`,
-  `SHA2-512`, `SHA3-256`, `SHA3-384`, `SHA3-512`.
-- **Derived-key construction (doc/firmware CONFLICT, device arbitrates):**
-  hmac-hash.md says the derived flow runs "ECDH + HKDF"; firmware
-  CRYPTO_Hash uses the **raw ECDH shared secret directly** as the HMAC key
-  (crypto.c:541-551 — no HKDF, unlike CRYPTO_Encrypt which HKDFs). Open
-  criterion below; interop-relevant for anyone reproducing the MAC
-  off-device.
-- **Scope:** exact `keymgmt:use:<kid>` on the primary kid, sub != M —
-  shared per-KID cached token.
-- **Limits** (pre-validation → `EHEM_ERR_ARG`, no I/O): kid not 32 hex,
-  NULL/empty msg, msg_len > 2048, mac absent/mac_len > 64 (verify),
-  pubkey_len > 67, both `ext_kid` and `pubkey` given.
-- **Errors:** 403 → `EHEM_ERR_SCOPE_DENIED`; 400 → `EHEM_ERR_DEVICE`;
-  406 (MAC mismatch / wrong key type / ECDH failure, indistinguishable) →
-  `EHEM_ERR_DEVICE` with http_status/detail retrievable.
+  `SHA2-512`, `SHA3-256`, `SHA3-384`, `SHA3-512` (OAS 11681-11692). The
+  MAC is 32 / 48 / 64 bytes.
+- **Scope:** exact `keymgmt:use:<kid>` on the primary kid, role `M`
+  refused (OAS 5319-5326) — the shared per-KID cached token.
+- **Pre-validation** (`EHEM_ERR_ARG`, no network I/O; unchanged from 1.x):
+  `kid` not 32 hex; NULL / empty `msg` or `msg_len` > 2048; `mac` absent or
+  `mac_len` > 64 (verify — the device takes up to 68 bytes and answers
+  `verified: false` for any length other than the digest size, so no valid
+  MAC exceeds 64; study design question 20); `pubkey_len` > 67; both
+  `ext_kid` and `pubkey`; a derived flow without `alg`; an empty `alg`. An
+  `http://` context is refused by REQ-NET-007.
+- **hmac/hash statuses** (REQ-API-013; OAS 5348-5351, 5387-5431): 400 →
+  `EHEM_ERR_ARG` (http_status 400); 403 → `EHEM_ERR_SCOPE_DENIED`; **every
+  failure of the operation is 406** on this endpoint — kid not found,
+  repository not ready, a key that is not an HMAC key, a bad peer, an ECDH
+  or HMAC failure — → `EHEM_ERR_DEVICE`; the SDK does not remap it (it
+  cannot tell the causes apart) and the header says that, unlike the other
+  crypto endpoints, "not found" is a 406 here; 409 (self-test failure, not
+  initialised, busy) → `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE`.
+- **hmac/verify statuses** (OAS 5491-5494, 5515-5566, 11803-11806): mode
+  0 kid not found, repository not ready or read error, or a symmetric key
+  that is not an HMAC key (AES, `SHA1`) → 404 → `EHEM_ERR_NOT_FOUND`; an
+  asymmetric key in mode 0 → `"verified": false`; in modes 1 / 2 every key
+  or ECDH failure (also kid / `ext_kid` not found) → `"verified": false`,
+  so `EHEM_ERR_VERIFY_FAILED` there also covers "no MAC could be computed"
+  (documented in the header); 400 → `EHEM_ERR_ARG`; 403 →
+  `EHEM_ERR_SCOPE_DENIED`; 409 → `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE`.
 
 **Rationale:** M6 milestone core (ARCHITECTURE §11). HMAC keys became
 creatable at M5 (REQ-TEST-004 matrix: `ATT,SHA2-256…` flag-sets); this
@@ -52,15 +76,74 @@ REQ makes them usable. The derived flow doubles as the only place the
 device's ECDH+MAC composition is observable with a locally-known secret
 (pubkey mode + shim X25519), which is what closes the HKDF conflict.
 
+**Revision 3 (2026-11-26, M14 — firmware 1.3.1):** hmac/verify now answers
+every valid request with 200 and a boolean `verified` (OAS 339, 5443-5447,
+11796-11806; api_crypto.c:628-645). The 1.x binding took any 200 as a
+match, so on 1.3.1 a wrong MAC comes back `EHEM_OK` — seen live in the
+baseline run (root cause 1). The verify half therefore follows the
+contract of REQ-OPS-003: the appended `EHEM_ERR_VERIFY_FAILED` for a
+completed negative check, fail closed otherwise (D2, study design question
+1). The 1.3.1 status clean-up (OAS 434-435) gives verify a 404 for a
+missing or non-HMAC key in mode 0, while hmac/hash deliberately keeps one
+406 for every failure (OAS 5348-5351) — the binding documents the
+difference instead of remapping. The hash half is unchanged in behaviour:
+1.3.1 keeps the raw ECDH secret as the derived-mode HMAC key
+(crypto.c:1272-1294; baseline N10), validates `alg` also in mode 0 (OAS
+11690-11692) and refuses `SHA1` OTP seeds and AES keys (OAS 11733-11736).
+The 1.2.2 records stay below (fw 1.2.2, history).
+
 **Acceptance criteria:**
-- [ ] Against the fake transport: hash body carries exactly
+- [ ] Unit (fake transport, STEP-M14-040): the hash body carries exactly
+      `{kid, msg(b64)}` + `alg` / `ext_kid` / `pubkey(b64)` only when given
+      and the verify body adds `mac(b64)` (byte-exact, unchanged from 1.x);
+      `mac` is decoded into a caller-owned buffer, `_free` NULL-safe;
+      verify `{"verified":true}` → `EHEM_OK`, `{"verified":false}` →
+      `EHEM_ERR_VERIFY_FAILED` with http_status 200.
+- [ ] Unit: verify `{}`, `{"verified":"true"}`, `{"verified":1}` and an
+      empty 200 body → `EHEM_ERR_PROTOCOL`; none returns `EHEM_OK`.
+- [ ] Unit: hash 406 → `EHEM_ERR_DEVICE` (no remap); verify 404 →
+      `EHEM_ERR_NOT_FOUND`; 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
+      `EHEM_ERR_SCOPE_DENIED`, 409 → `EHEM_ERR_STATE` on both; the
+      pre-validation list above (incl. a derived verify without `alg`) →
+      `EHEM_ERR_ARG` with zero transport calls.
+- [ ] After a get/sign on the same kid, hmac ops perform no second token
+      acquisition (unit test asserting request counts).
+- [ ] Rev 3: include/ehem/crypto.h documents the `verified` contract, the
+      mode-0 `alg` validation, the SHA1 / AES refusals, the hash-406 /
+      verify-404 difference and that a derived-mode
+      `EHEM_ERR_VERIFY_FAILED` also covers an ECDH failure — no
+      "empty-body 200" or "a mismatch is the device's 406" text is left.
+- [ ] Live direct mode on the virtual HEM: an `EHEMTEST` SHA2-256 HMAC key
+      — `ehem_hmac` returns a 32-byte MAC, `ehem_hmac_verify` of it →
+      `EHEM_OK`, one flipped mac bit → `EHEM_ERR_VERIFY_FAILED` with
+      http_status 200; a SHA3-384 key round-trips with a 48-byte MAC (key
+      type decides); cleanup per REQ-TEST-003.
+- [ ] Live mode-0 refusals: `ehem_hmac_verify` against an `EHEMTEST`
+      AES256 key → `EHEM_ERR_NOT_FOUND` (http_status 404) and against an
+      `EHEMTEST` ED25519 key → `EHEM_ERR_VERIFY_FAILED`; `ehem_hmac` with an
+      unknown kid → `EHEM_ERR_DEVICE` (http_status 406); `ehem_hmac` on an
+      `EHEMTEST` SHA1 key → `EHEM_ERR_DEVICE` (406) — this last case once
+      `ehem_key_create` accepts type `SHA1` (REQ-KEY-005, STEP-M14-100).
+- [ ] Live derived mode: the device MAC in the derived flow (pubkey mode,
+      `SHA2-256`, an `EHEMTEST` CURVE25519 key and a local X25519 peer)
+      byte-matches a local HMAC-SHA256 keyed with the raw ECDH secret, and
+      `ehem_hmac_verify` of it in the same flow → `EHEM_OK` (re-prove on fw
+      1.3.1, virtual HEM; the 2026-11-26 baseline run already saw the probe
+      pass, N10).
+- [ ] Physical validation (STEP-M14-310): the direct round trip with the
+      flipped-bit `EHEM_ERR_VERIFY_FAILED` and the derived-mode cross-check
+      repeat on the physical 1.3.1 device.
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):** *(the unit criterion is ticked when
+moved here: the rev-2 `verified` status rests on STEP-M6-030 —
+tests/unit/test_hmac.c, 5 cases; tests/integration/test_hmac_live.c, 3
+cases live green 2026-07-17)*
+- [x] Against the fake transport: hash body carries exactly
       `{kid, msg(b64)}` + `alg`/`ext_kid`/`pubkey(b64)` only when given;
       verify body adds `mac(b64)`; `mac` decoded into a caller-owned
       buffer, `_free` NULL-safe; empty-200 verify → `EHEM_OK`; error
       mapping and `EHEM_ERR_ARG` pre-validation with zero transport calls
       (unit tests asserting body bytes).
-- [ ] After a get/sign on the same kid, hmac ops perform no second token
-      acquisition (unit test asserting request counts).
 - [x] Live direct mode (test_hmac_live, my.ence.do fw v1.2.2-DIAG,
       2026-07-17): an `EHEMTEST` SHA2-256 HMAC key — `ehem_hmac` returned a
       32-byte MAC, `ehem_hmac_verify` of it → `EHEM_OK`, one flipped mac
@@ -74,3 +157,10 @@ device's ECDH+MAC composition is observable with a locally-known secret
       reproduction: key = raw shared secret. Recorded in the ehem_hmac()
       header doc; the probe asserts byte-equality so a firmware change
       surfaces as a failure.
+- [x] Record (fw 1.2.2, history) of the 1.x design text replaced at rev 3:
+      "ehem_hmac_verify … (empty-body 200 → `EHEM_OK`)"; "the request `alg`
+      is ignored by the firmware (crypto.c:526 overwrites alg with the key
+      type)"; "alg absent → firmware falls through to 406"; "Errors: 403 →
+      `EHEM_ERR_SCOPE_DENIED`; 400 → `EHEM_ERR_DEVICE`; 406 (MAC mismatch /
+      wrong key type / ECDH failure, indistinguishable) →
+      `EHEM_ERR_DEVICE`" (CRYPTO_Hash crypto.c:502-629 of fw v1.2.2).

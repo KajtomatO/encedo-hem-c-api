@@ -120,13 +120,48 @@ non-ASCII key label, user name or hostname from the device shows as
 mojibake there, and what the wizard reads from the console comes back in
 that code page. The QR fix bypassed the code page for the QR rows only.
 
+### 13. Firmware 1.3.1 features kept out of 2.0.0
+
+User decision 2026-11-26 (M14 decomposition): 2.0.0 binds firmware 1.3.1
+with every feature of the bound endpoints except these, which wait here.
+OAS lines are of `requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`.
+
+- **Anonymous key search** — `POST /api/keymgmt/search` without a token
+  (`^pattern` of at least 6 bytes, device option `allow_keysearch`); the SDK
+  always authenticates (REQ-KEY-002).
+- **`X-Request-ID`** — an optional request id the device echoes (OAS 111,
+  331); a per-context counter for log correlation would be the shape.
+- **Keep-alive opt-in** — 1.3.1 keeps a connection open only when the
+  request carries `Connection: keep-alive` (OAS 298-319); 2.0.0 keeps one
+  connection per request (REQ-NET-002). To be measured on the physical
+  device: TLS handshake cost against the 2 s idle close, three HTTPS
+  workers, `request_pace_ms`.
+- **A token-lifetime option** — the SDK requests one hour; the firmware
+  caps at 12 h (OAS 231). An append-only `ehem_options` field if a consumer
+  (disk unlock, VPN sessions) needs longer bearers.
+- **Attestation verification helpers** — checking the `POST
+  /api/system/config/attestation` JWT (ES256 against the device
+  certificate, the SKID, the proof-of-possession for signature / ECDH /
+  KEM / HPKE keys). 2.0.0 returns the token verbatim (REQ-SYS-019).
+- **An offline audit-log v2 verifier** — header certification, per-line
+  signatures, sequence continuity (OAS 8239-8268). 2.0.0 documents the
+  format and returns the file verbatim (REQ-SYS-009).
+- **Passphrase change** — `POST /api/system/config` `userkey` with a user
+  token needs a proof of the current password since 1.3.1 (OAS 490-496);
+  see also the `userkey*` candidate below.
+- **Host-side helpers** — computing an ML-DSA `mu` (SHAKE256) and
+  assembling the 1216-byte X-Wing public key from two `ehem_key_get` calls.
+
 ## Candidates (no decision taken)
 
 - General config/administration writes other than `wipeout` — `userkey*`
   rotation and `gen_csr` — deliberately unbound at 1.0 (REQ-SYS-004;
   `docs/COVERAGE.md`): no HEM-SDK-1..9 consumer needs them. Listed here
   only so the "candidate if ever wanted" notes have a target. (`wipeout`
-  itself became M10 scope by user decision 2026-10-07.)
+  itself became M10 scope by user decision 2026-10-07.) Since firmware
+  1.3.1 a `userkey` change with a user token needs a proof of the current
+  password: `userkey_hmac` keyed with X25519(new, `spk`) followed by
+  X25519(current, `spk`) over the config `nonce` (OAS 490-496) — item 13.
 - macOS builds (arm64 / x86_64) — kept out of M12 (user decision
   2026-10-12): no consumer needs them yet.
 - An MSVC-ABI Windows library package — kept out of M12 (user decision

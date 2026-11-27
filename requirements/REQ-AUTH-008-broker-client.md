@@ -3,8 +3,8 @@ id: REQ-AUTH-008
 title: Notification-broker client — cloud legs for ExtAuth pairing and login
 status: verified
 priority: must
-revision: 6   # 2026-10-27 (STEP-M12-137 done): re-verified — the rev 5 unit criterion green on every CI leg (runs 39401189070 / 39401247238 on d532433, 39439574020 / 39439585486 on a481d07) and the attended one met: the user's `ext pair` from the published 1.2.0 candidates (rc3 on Linux, 2026-10-20; rc4 on Windows, reported 2026-10-27) scanned by Encedo HEM Auth 2.0.0-dev.8 paired; `ext list` shows the authenticator. No meaning change. Rev 5 = 2026-10-20 (STEP-M12-137): MEANING CHANGE — the QR payload is the SDK's (`ehem_ext_qr_payload()`) and its `hash` is defined: standard base64 of SHA-256 over the `request` string from ext/init, as the Manager composes it (assets/build.js:4827-4836) and hem-sdk-js (commit a750037); the placeholder "not_implemented_yet" that the new Encedo Auth app refuses is gone. §6.2 report approved with the plan 2026-10-20. needs-reverify until the unit criterion passes and the user's rc3 scan. Revs 2–4 = the live/attended facts marked inline below (2026-07-23 … 2026-08-06)
-source: user decision 2026-07-22 (M8 decomposition); hem-api-tester test_5.php/test_6.php (notify flows); Encedo Manager encedo.js:335/1316, build.js:383/1438 (per doc-repo citations); NO doc page exists for the broker API — shapes are reconstructed, all pinned by live probes; the QR payload (rev 5): Encedo Manager assets/build.js:378-404 (`pair()`) and :4827-4836 (`pairdeviceNow`: `hash = base64(sha256(request))`, `JSON.stringify({link, hash, user, email, hostname})`), hem-sdk-js hem-sdk.js:1510-1518 (commit a750037, 2026-09-03), the user's bug report 2026-10-20 on v1.2.0-rc2 (the new Encedo Auth app: "the pairing link served a different request than the code promised"); user decision 2026-10-20: the SDK composes the payload
+revision: 7   # 2026-11-26 (M14): record only — on firmware 1.3.1 the device caps the authreply `exp` at now + 12 h (5 min when absent) instead of copying it verbatim; the broker client talks to api.encedo.com only and is unchanged; its legs keep the generic 1.x status table (user decision D2); a stray RFC 2119 "MUST" in the rev 2 register/init criterion record reworded (editorial, no meaning change); status kept. Rev 6 = 2026-10-27 (STEP-M12-137 done): re-verified — the rev 5 unit criterion green on every CI leg (runs 39401189070 / 39401247238 on d532433, 39439574020 / 39439585486 on a481d07) and the attended one met: the user's `ext pair` from the published 1.2.0 candidates (rc3 on Linux, 2026-10-20; rc4 on Windows, reported 2026-10-27) scanned by Encedo HEM Auth 2.0.0-dev.8 paired; `ext list` shows the authenticator. No meaning change. Rev 5 = 2026-10-20 (STEP-M12-137): MEANING CHANGE — the QR payload is the SDK's (`ehem_ext_qr_payload()`) and its `hash` is defined: standard base64 of SHA-256 over the `request` string from ext/init, as the Manager composes it (assets/build.js:4827-4836) and hem-sdk-js (commit a750037); the placeholder "not_implemented_yet" that the new Encedo Auth app refuses is gone. §6.2 report approved with the plan 2026-10-20. needs-reverify until the unit criterion passes and the user's rc3 scan. Revs 2–4 = the live/attended facts marked inline below (2026-07-23 … 2026-08-06)
+source: user decision 2026-07-22 (M8 decomposition); hem-api-tester test_5.php/test_6.php (notify flows); Encedo Manager encedo.js:335/1316, build.js:383/1438 (per doc-repo citations); NO doc page exists for the broker API — shapes are reconstructed, all pinned by live probes; the QR payload (rev 5): Encedo Manager assets/build.js:378-404 (`pair()`) and :4827-4836 (`pairdeviceNow`: `hash = base64(sha256(request))`, `JSON.stringify({link, hash, user, email, hostname})`), hem-sdk-js hem-sdk.js:1510-1518 (commit a750037, 2026-09-03), the user's bug report 2026-10-20 on v1.2.0-rc2 (the new Encedo Auth app: "the pairing link served a different request than the code promised"); user decision 2026-10-20: the SDK composes the payload; rev 7 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — user decision D2 (cloud legs keep the generic 1.x table), OAS 1.3.1 1328-1335, 1455-1458, 9892-9940 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml), firmware Firmware/src/api_auth.c:2609-2613 at tag 1.3.1; M14 study auth.json items confirm-engine-broker and ext-request-rewrite-lifetime-docs; M14 baseline 2026-11-26 (test_notify_session_live green against the virtual HEM's authreq `iss`)
 depends_on: ["REQ-NET-001", "REQ-NET-003", "REQ-AUTH-006", "REQ-AUTH-007"]
 supersedes: null
 superseded_by: null
@@ -98,6 +98,21 @@ update, hence the everything-is-an-open-criterion posture and the
 `disruptive` gating of live probes (REQ-TEST-006, user decision
 2026-07-22: never push to the user's real phone unattended).
 
+**Revision 7 (2026-11-26, M14 — firmware 1.3.1):** record only. The broker
+is cloud, not firmware: `src/proto_notify.c` never talks to the device,
+and the `authreq` / pairing `request` JWTs it forwards verbatim keep their
+1.2.2 shape on 1.3.1 (OAS 9892-9940). Two device facts touch this REQ's
+records: (1) the device no longer copies the authreply `exp` verbatim — it
+caps it at now + 12 h and gives 5 min when it is absent (OAS 1455-1458;
+api_auth.c:2609-2613); the phone's `iat + 900` is below the cap, so a
+real-phone bearer still lives 15 min; (2) the authreq `exp` of 900 / 3600 s
+is the authreq lifetime, which the device does not enforce at `ext/token`
+(OAS 1328-1335). The broker legs keep the generic 1.x status mapping (user
+decision D2; REQ-API-013 covers device paths only). Whether api.encedo.com
+accepts `register` / `event` legs for a virtual module's EID is unknown and
+is a cloud question (the auth study); the read-only `session` probe passed
+against the virtual HEM's EID in the M14 baseline of 2026-11-26.
+
 **Acceptance criteria:**
 - [x] Unit (fake transport, tests/unit/test_notify.c, 2026-07-23): each
       leg's request shape, 202-pending surfacing, approved/deny/pending
@@ -113,7 +128,7 @@ update, hence the everything-is-an-open-criterion posture and the
       `<base>/register/challenge/<rid>`), two `register/check` polls →
       202 pending. **Broker finding (rev 2): register/init REQUIRES an
       eid-BOUND session epk — one from the bodyless GET form is rejected
-      HTTP 401 (payload not captured), so the pairing flow MUST use
+      HTTP 401 (payload not captured), so the pairing flow has to use
       session-POST-with-eid.** Registration left dangling
       (expires broker-side). Phone leg → `{pid, reply}`, `finalise`
       status, and expired-`rid` behavior remain for STEP-M8-080.
@@ -129,7 +144,8 @@ update, hence the everything-is-an-open-criterion posture and the
       Phone-app finding: the authreply stamps `exp = iat + 900`, so
       real-phone bearers live 15 min regardless of the authreq
       lifetime (the device copies authreply exp verbatim,
-      REQ-AUTH-007).
+      REQ-AUTH-007 — fw 1.2.2, history; 1.3.1 caps it at now + 12 h,
+      REQ-AUTH-007 rev 3, which leaves the phone's 15 min unchanged).
 - [x] Unit (tests/unit/test_notify.c `test_qr_payload`, rev 5 — local
       2026-10-20: `./dev ci` 56/56 gcc + clang, `./dev ci --openssl` 56/56
       gcc + clang, ASan both backends 56/56; the CI legs follow with the

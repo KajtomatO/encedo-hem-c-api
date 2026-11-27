@@ -1,0 +1,84 @@
+---
+id: REQ-SYS-021
+title: Logger key proof verification (ehem_logger_key_verify)
+status: approved
+priority: should
+revision: 1
+source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D17 — `nonce_signed` over "encedo-logger-key:v1:" ‖ nonce (EHEM_LOGGER_KEY_PROOF_LABEL); new `ehem_logger_key_verify` with the shim's Ed25519, EHEM_ERR_VERIFY_FAILED on mismatch; decision D2 — EHEM_ERR_VERIFY_FAILED for a verification that ran and said "not valid", including a logger proof mismatch; decision D3 — the logger-key proof verifier is in the 2.0.0 scope, an offline audit-log v2 verifier is not); ARCHITECTURE.md §11 M14 phase 3 ("`logger/key` `nonce_signed` over a labelled nonce") and the decomposition decisions ("the logger-key proof check"); OAS 1.3.1 512-513 (DEV-519: `nonce_signed` signs the label followed by the nonce, was the raw nonce), 7994-8003 (`GET /api/logger/key`: the device log key; the signed message — the 21-byte ASCII label without a terminator, then the raw nonce; the label separates the proof from the log header certificate), 8071 (the challenge form signs the same label ‖ challenge), 12799-12807 (`LoggerKeyReply.nonce_signed`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_logger.c:333 (`LOGGER_KEY_PROOF_LABEL` "encedo-logger-key:v1:"), :441-443 (`wc_ed25519_sign_msg` over label ‖ nonce with `Session.EIDkeySign`) at tag 1.3.1; the M14 system study 2026-11-26 (item logger-key-label; design question 9); baseline run 2026-11-26 on the virtual HEM, finding N1 (the captured triple fails over the raw nonce and verifies over the label followed by the nonce — checked offline with python cryptography; tests/integration/test_logger_live.c:51 fails; include/ehem/logger.h:37-41 documents the raw-nonce proof)
+depends_on: ["REQ-SYS-009", "REQ-API-003", "REQ-API-004"]
+supersedes: null
+superseded_by: null
+traces:
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#11-milestones"]
+---
+
+# Logger key proof verification (ehem_logger_key_verify)
+
+The SDK SHALL provide `ehem_logger_key_verify(ctx, info)` that checks
+`info->nonce_signed` as an Ed25519 signature by `info->key` over the
+21-byte label `encedo-logger-key:v1:` followed by the first
+`info->nonce_len` bytes of `info->nonce`, returning `EHEM_OK` when it
+verifies and `EHEM_ERR_VERIFY_FAILED` when it does not.
+
+- **Public surface:** `#define EHEM_LOGGER_KEY_PROOF_LABEL
+  "encedo-logger-key:v1:"` (21 characters, no terminator in the signed
+  message) and `EHEM_API ehem_rc ehem_logger_key_verify(ehem_ctx *ctx,
+  const ehem_logger_key_info *info);` in `include/ehem/logger.h`. The
+  input is what `ehem_logger_key` (REQ-SYS-009) or
+  `ehem_logger_key_challenge` (REQ-SYS-020) returns, or a struct the
+  caller filled from its own copy of the reply.
+- **Local:** no network I/O and no token; the signature is checked by the
+  crypto shim's `ehem_ed25519_verify` (src/crypto_shim.h), under both
+  crypto backends (wolfSSL and OpenSSL, REQ-BUILD-007). The message
+  buffer (label ‖ nonce, at most 85 bytes) holds no secret.
+- **Results:** valid → `EHEM_OK`; not valid — including a signature made
+  over the raw nonce (the 1.x proof) — → `EHEM_ERR_VERIFY_FAILED` with
+  http_status 0 and the detail "logger key proof does not verify"; a
+  failure of the crypto backend itself returns the shim's rc (never
+  `EHEM_OK`, never `EHEM_ERR_VERIFY_FAILED`).
+- **Pre-validation** (`EHEM_ERR_ARG`): NULL `ctx` or `info`;
+  `info->nonce_len` 0 or above `EHEM_LOGGER_NONCE_MAX`.
+- **What it proves:** that the holder of the private half of `key` signed
+  this nonce under the logger-key label. With the plain route the nonce
+  is the device's own and replayable; with the challenge form
+  (REQ-SYS-020) the proof is fresh. `key` is the device log key that
+  certifies the per-file keys of the v2 audit log and equals
+  `ehem_config_info.eid_sign` (REQ-SYS-009, REQ-SYS-004); verifying the
+  log files themselves is not part of this requirement (BACKLOG.md,
+  decision D3).
+
+**Rationale:** firmware 1.3.1 signs the logger-key proof over a labelled
+message (DEV-519 H6; api_logger.c:333, 441-443; OAS 512-513, 7999-8003)
+so that it cannot be confused with the log header certificate, where the
+same key signs a raw 32-byte per-file key. Every caller who followed the
+1.x header and verified over the raw nonce now gets "invalid" — the
+baseline run's own live test did (finding N1). The user decided that the
+SDK ships the label and the check (D17, the study's design question 9),
+so callers do not each rebuild the message, and that a failed check uses
+the code appended for verifications that ran and said "not valid" (D2),
+the same contract as `ehem_verify` (REQ-OPS-003).
+
+**Acceptance criteria:**
+- [ ] Unit (tests/unit/test_logger_storage.c, STEP-M14-180, both
+      backends): fixed fixtures made offline with the RFC 8032 test-1
+      key (Ed25519 signatures are deterministic) — a signature over
+      label ‖ a 32-byte nonce and one over label ‖ a 64-byte challenge →
+      `EHEM_OK` for each; zero transport calls.
+- [ ] Unit: the same key's signature over the raw nonce (the 1.x proof)
+      → `EHEM_ERR_VERIFY_FAILED` with the detail; one flipped bit in
+      `key`, in `nonce` or in `nonce_signed` → `EHEM_ERR_VERIFY_FAILED`;
+      `nonce_len` 31 with a proof over 32 bytes → `EHEM_ERR_VERIFY_FAILED`.
+- [ ] Unit: NULL `ctx`, NULL `info`, `nonce_len` 0 and 65 →
+      `EHEM_ERR_ARG`; `EHEM_LOGGER_KEY_PROOF_LABEL` is exactly the 21
+      bytes "encedo-logger-key:v1:".
+- [ ] include/ehem/logger.h and docs/API-GUIDE.md document the macro,
+      the function, the message layout and what the proof shows
+      (docs_coverage gate); the 1.x "signature over the raw nonce bytes"
+      text is gone.
+- [ ] Live on the virtual HEM (`./dev test it --virtual`):
+      tests/integration/test_logger_live.c `test_logger_key_signature`
+      verifies the `ehem_logger_key` triple with `ehem_logger_key_verify`
+      → `EHEM_OK` (replacing its own raw-nonce check), and the same
+      triple with one nonce bit flipped → `EHEM_ERR_VERIFY_FAILED`.
+- [ ] Physical validation (STEP-M14-310): the same live test on the
+      physical device after its 1.3.1 upgrade.

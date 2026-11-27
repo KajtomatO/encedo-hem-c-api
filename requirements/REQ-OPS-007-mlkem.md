@@ -1,47 +1,81 @@
 ---
 id: REQ-OPS-007
 title: Bindings for /api/crypto/pqc/mlkem/encaps and /decaps — ML-KEM by KID
-status: verified
+status: needs-reverify
 priority: must
-revision: 2
-source: ARCHITECTURE.md §6, §11 (M6); encedo-hem-api-doc crypto/pqc/mlkem-encaps.md, mlkem-decaps.md; encedo_firmware api_crypto.c api_post_crypto_pqc_mlkem_encaps/_decaps + crypto.c CRYPTO_MLKEM_Encaps/Decaps (fw v1.2.2); HEM-SDK-7; approved 2026-07-17
-depends_on: ["REQ-AUTH-002", "REQ-AUTH-003"]
+revision: 3   # 2026-11-26 (M14): MEANING CHANGE — device statuses per REQ-API-013 (400 → EHEM_ERR_ARG for bad input, a wrong key type, an HPKE-mode or public-only key on decaps and a ct that does not fit the key; 404 → EHEM_ERR_NOT_FOUND; 406 = the KEM call failed; 409 → EHEM_ERR_STATE) replace "400 / 406 → EHEM_ERR_DEVICE"; encaps accepts imported public keys and HPKE-mode keys, decaps refuses HPKE-mode keys; the decaps `alg` is reliable on 1.3.1 (the "unreliable" bullet becomes history, the parse stays tolerant); decaps `ct_len` pre-validated to 768 / 1088 / 1568 (decision D8); implicit rejection documented; external-interop and status criteria added; the 1.2.2 live records move to History; verified → needs-reverify until STEP-M14-220 is done
+source: ARCHITECTURE.md §6, §11 (M6); encedo-hem-api-doc crypto/pqc/mlkem-encaps.md, mlkem-decaps.md; encedo_firmware api_crypto.c api_post_crypto_pqc_mlkem_encaps/_decaps + crypto.c CRYPTO_MLKEM_Encaps/Decaps (fw v1.2.2); HEM-SDK-7; approved 2026-07-17; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D2 (the device status mapping of REQ-API-013), D8 (deterministic device rejections pre-validated — the decaps ct length), D19 (secret-bearing wire buffers wiped, REQ-API-014) and D23 (the result structs shared with X-Wing, REQ-OPS-014) of the M14 decomposition; ARCHITECTURE.md §11 M14 phases 2 (status mapping) and 3 (changed behaviour of bound endpoints); OAS 1.3.1 434-435 (status clean-up), 439 (ML-KEM on imported public keys), 7006-7091 (`POST /api/crypto/pqc/mlkem/encaps`: keys 7021-7025, access 7027-7030, check order 7032-7037, reply buffers wiped 7045-7047, statuses 7069-7091), 7093-7169 (`POST /api/crypto/pqc/mlkem/decaps`: keys 7103-7106, implicit rejection 7108-7111, check order 7116-7119, statuses 7145-7169), 12439-12491 (`CryptoPqcSharedSecret`, `CryptoPqcMlkemAlg`, encaps / decaps request and reply — `alg` required in both replies, decaps `ct` decoded exactly the key's size 12480-12484), 5016-5018 and 5030 (imported ML-KEM public keys 800 / 1184 / 1568 B) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:3581-3767 (`api_post_crypto_pqc_mlkem_encaps`; status at :3751) and :3769-3958 (`api_post_crypto_pqc_mlkem_decaps`; status at :3942), :40-59 (`crypto_err_status`), Firmware/src/crypto.c:3272-3373 (`CRYPTO_MLKEM_Encaps`: any key with a public part) and :3375-3467 (`CRYPTO_MLKEM_Decaps`: HPKE flag refused, ct length → −1, `alg` written) at tag 1.3.1; the M14 PQC study 2026-11-26 (items mlkem-decaps-status-and-alg, mlkem-encaps-imported-and-hpke-keys, mlkem-shapes-unchanged, crypto-ref-pqc-hpke; design questions 11-13); baseline run 2026-11-26 on the virtual HEM (test_pqc_live: a truncated-ct decaps answers 400, not 406; decaps now echoes `alg` "MLKEM768"; the ML-KEM-768 and -512 round trips work)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-014", "REQ-API-013", "REQ-API-014", "REQ-NET-007"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session"]
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 ---
 
 # Bindings for /api/crypto/pqc/mlkem/encaps and /decaps — ML-KEM by KID
 
 The SDK SHALL provide `ehem_mlkem_encaps(ctx, kid, &out)` over
 `POST /api/crypto/pqc/mlkem/encaps` — returning caller-owned `{alg string;
-ss (32 bytes, zeroized on free); ct}` — and `ehem_mlkem_decaps(ctx, kid,
-ct, ct_len, &out)` over `POST /api/crypto/pqc/mlkem/decaps` returning
-`{ss}` (zeroized on free).
+ss (32 bytes, zeroized on free); ct}` for any ML-KEM key with a public
+part — and `ehem_mlkem_decaps(ctx, kid, ct, ct_len, &out)` over
+`POST /api/crypto/pqc/mlkem/decaps` returning `{alg string; ss}` (zeroized
+on free) for an ML-KEM private key generated in the HEM.
 
-- **Request shapes** (firmware api_crypto.c:1939-2228): encaps body is
-  `{kid}` only; decaps is `{kid, ct(base64)}`. The parameter set is fixed
-  by the key (`MLKEM512`/`768`/`1024`); `alg` in the response reports it
-  (encaps: `"MLKEM512"|"MLKEM768"|"MLKEM1024"`, crypto.c:1765-1774).
-- **Sizes** (device-enforced): ss = 32 (`WC_ML_KEM_SS_SZ`); ct = 768/1088/
-  1568 by set; decaps requires ct_len to match the key's set **exactly**
-  (crypto.c:1855, mismatch → 406). SDK pre-validation: kid not 32 hex,
-  ct NULL/empty or ct_len > 1568 → `EHEM_ERR_ARG`, no I/O; exact-length
-  policing stays device-side (the SDK does not know the key's set).
-- **Decaps `alg` field is unreliable:** the decaps handler echoes a buffer
-  `CRYPTO_MLKEM_Decaps` never writes (its prototype has no alg_used param,
-  crypto.h:27, while the handler passes one, api_crypto.c:2177) — the SDK
-  treats `alg` as optional in both responses (tolerant parse, may be
-  absent/garbage on decaps; open criterion records the live value).
-- **Note:** the shared secret crosses the wire base64-encoded inside TLS
-  in both directions (encaps returns it, that is the endpoint's design);
-  the SDK zeroizes its copies (struct `_free` + JSON/transport buffers per
-  ARCHITECTURE §4).
-- **Scope:** exact `keymgmt:use:<kid>`, sub != M, shared per-KID token.
-  **Errors:** 403 → `EHEM_ERR_SCOPE_DENIED`; 400 → `EHEM_ERR_DEVICE`; 406
-  (not ML-KEM / not found / ct size mismatch / crypto failure) →
-  `EHEM_ERR_DEVICE` with detail.
+- **Request shapes** (unchanged from 1.x; OAS 12451-12484): encaps body
+  is `{kid}` only; decaps is `{kid, ct(base64)}`; the device ignores other
+  fields (OAS 7036-7037). The parameter set is fixed by the key
+  (`MLKEM512` / `768` / `1024`).
+- **`alg`:** on 1.3.1 both replies report the key's set
+  (`"MLKEM512"|"MLKEM768"|"MLKEM1024"`, required in both reply schemas,
+  OAS 12446-12491; crypto.c:3407-3424 writes it on decaps too). The SDK
+  copies it into the struct without interpreting it and still tolerates
+  its absence (no new failure mode); `ehem_xwing_*` reuse the same structs
+  with `"X-Wing"` (REQ-OPS-014), which also fits `EHEM_PQC_ALG_SIZE`.
+- **Keys** (device-side, documented in the header): encaps takes any
+  ML-KEM key with a public part — a key pair, a public key imported with
+  `ehem_key_import` (800 / 1184 / 1568 B, REQ-KEY-008), or a key created
+  with mode `HPKE` — so a host can encapsulate to someone else's key (OAS
+  7021-7025, 5016-5018). Decaps takes only an ATTESTED ML-KEM private key
+  without the `HPKE` flag: imported public keys, other families and
+  `HPKE`-mode keys (whose shared secret is reserved to `hpke/open`,
+  REQ-OPS-016) are the device's 400 (OAS 7103-7106).
+- **Sizes:** `ss` = 32 bytes (`EHEM_MLKEM_SS_LEN`); `ct` = 768 / 1088 /
+  1568 bytes by set (`EHEM_MLKEM_CT_MAX` 1568). Decaps needs `ct_len` equal
+  to the key's ciphertext size (OAS 12480-12484). The SDK refuses a
+  `ct_len` that is none of the three sizes (no key accepts it, decision
+  D8); whether it is the size of THIS key's set stays device-side (400),
+  since the SDK does not know the key's set.
+- **Implicit rejection** (FIPS 203, documented): a correctly sized but
+  wrong or tampered `ct` still gives 200 with an unrelated pseudorandom
+  `ss` (OAS 7108-7111) — the header tells callers to authenticate the
+  derived key downstream.
+- **Secret hygiene:** the shared secret crosses the wire base64-encoded
+  inside TLS (encaps returns it by the endpoint's design); the response
+  body, its JSON tree and the decode buffers are wiped before release
+  (REQ-API-014, which lists both calls), and the struct frees zeroize
+  `ss`.
+- **Scope:** exact `keymgmt:use:<kid>`, compared with the `kid` as sent;
+  role `M` refused (OAS 7027-7030, 7113). The per-KID cached token serves
+  encaps, decaps and the key's other uses; an unexpired scope-set entry
+  that contains the value (for example the X-Wing pair of REQ-OPS-014)
+  serves it as well (REQ-AUTH-014).
+- **Pre-validation** (`EHEM_ERR_ARG`, `http_status` 0, no network I/O):
+  NULL `ctx` / `kid` / `out`, `kid` not 32 hex characters; decaps: NULL
+  `ct` or `ct_len` not one of 768, 1088, 1568. An `http://` context is
+  refused by REQ-NET-007.
+- **Device statuses** (REQ-API-013, no binding remap):
+  - encaps (OAS 7069-7091; api_crypto.c:3751): 400 (`kid` invalid; not an
+    ML-KEM key with a public part — ML-DSA, ECC, symmetric) →
+    `EHEM_ERR_ARG`, http_status 400; 403 → `EHEM_ERR_SCOPE_DENIED`; 404
+    (not found, record unreadable) → `EHEM_ERR_NOT_FOUND`; 406 (the
+    wolfCrypt encapsulation failed) → `EHEM_ERR_DEVICE`; 409 (self-test
+    failure state, not initialised, busy, repository not ready) →
+    `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE`;
+  - decaps (OAS 7145-7169; api_crypto.c:3942): 400 (`ct` missing, not
+    strict base64, longer than 1568 B or not the key's size; not an
+    ATTESTED ML-KEM private key; the `HPKE` flag) → `EHEM_ERR_ARG`,
+    http_status 400; 403, 404, 409 and 500 as for encaps; 406 (the
+    wolfCrypt decapsulation call failed) → `EHEM_ERR_DEVICE`.
 
 **Rationale:** M6 milestone core (ARCHITECTURE §11). ML-KEM keys became
 creatable at M5 (flag-sets `ATT,PKEY,PQC,MLKEM…`, REQ-KEY-006). The full
@@ -49,12 +83,89 @@ KEM contract (both sides derive the same ss) is verifiable on one device
 because encaps uses the public half and decaps the private half of the
 same kid.
 
+**Revision 3 (2026-11-26, M14 — firmware 1.3.1):** the status clean-up of
+1.3.1 (OAS 434-435) splits the 1.2.2 "406 for everything" into 400 (bad
+input, wrong key type, a `ct` that does not fit the key — crypto.c:3443
+now returns −1, a request error), 404 (not found), 409 (state,
+repository not ready) and 406 (only a failed wolfCrypt call); the baseline
+run on the virtual HEM saw the truncated-`ct` decaps answer 400, so the
+1.x live criterion "→ 406" fails. REQ-API-013 maps those statuses without
+a binding remap (decision D2). 1.3.1 also widens encaps to imported
+public keys and `HPKE`-mode keys while decaps refuses the `HPKE` flag
+(OAS 439, 7021-7025, 7103-7106; DEV-481 A2, DEV-503), which makes the
+binding interoperable with any FIPS 203 implementation — now covered by
+external-interop criteria. The decaps `alg` leak of 1.2.2 is fixed (OAS
+12486-12491; KNOWN-ISSUES.md "PQC endpoint response bugs" entry 1), so the
+"unreliable" caveat goes; the tolerant parse stays because it costs
+nothing and adds no failure mode (study design question 13). A `ct_len`
+that matches no parameter set is refused locally (decision D8, study item
+mlkem-decaps-status-and-alg). The 1.2.2 records stay below (fw 1.2.2,
+history).
+
 **Acceptance criteria:**
-- [ ] Against the fake transport: encaps body is exactly `{kid}`, decaps
+- [x] Unit (behaviour unchanged since rev 2; split from the rev-2 unit
+      criterion, which moved to History): encaps body exactly `{kid}`,
+      decaps exactly `{kid, ct(b64)}`; `ss` / `ct` decoded into
+      caller-owned buffers; `alg` tolerated absent; both `_free` calls
+      NULL-safe; encaps and decaps share one per-KID token. —
+      tests/unit/test_pqc.c `test_mlkem_encaps_decaps_roundtrip`,
+      `test_mlkem_bad_ss_is_protocol` (the round trip's 4-byte `ct`
+      becomes a 1088-byte one in STEP-M14-220, since rev 3 refuses other
+      lengths locally).
+- [ ] Rev 3 (unit, STEP-M14-220): device 400 / 403 / 404 / 406 / 409 / 500
+      → `EHEM_ERR_ARG` / `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` /
+      `EHEM_ERR_DEVICE` / `EHEM_ERR_STATE` / `EHEM_ERR_DEVICE` for encaps
+      and for decaps, each with the device status in http_status (the
+      1.x `test_pqc_device_errors` 400 → DEVICE case is replaced).
+- [ ] Rev 3 (unit): decaps `ct_len` 0, 767, 1087, 1569 and a NULL `ct` →
+      `EHEM_ERR_ARG` with http_status 0 and zero transport calls; 768,
+      1088 and 1568 are sent; NULL `ctx` / `kid` / `out` and a malformed
+      `kid` stay `EHEM_ERR_ARG` with zero transport calls.
+- [ ] Rev 3: include/ehem/crypto.h documents the 1.3.1 key rules (imported
+      and `HPKE`-mode keys for encaps; decaps refuses both), implicit
+      rejection and the statuses — no "406 … mismatch", "not found …
+      EHEM_ERR_DEVICE" or "fw v1.2.2 echoes an uninitialized buffer" text
+      is left for ML-KEM; the `EHEM_PQC_ALG_SIZE` comment says the field
+      is reliable on 1.3.x and also holds "X-Wing".
+- [ ] Rev 3 (docs sweep, STEP-M14-270): KNOWN-ISSUES.md entry 1 of "PQC
+      endpoint response bugs" is closed as fixed in 1.3.1.
+- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM): an
+      `EHEMTEST` MLKEM768 key: encaps → `alg` "MLKEM768", 32-byte `ss`,
+      1088-byte `ct`; decaps(`ct`) → the identical `ss` and `alg`
+      "MLKEM768" (asserted — the 1.x probe becomes an assertion); MLKEM512
+      round-trips with a 768-byte `ct` and MLKEM1024 with a 1568-byte
+      `ct`; cleanup per REQ-TEST-003.
+- [ ] Live (rev 3): a 768-byte `ct` on the MLKEM768 key →
+      `EHEM_ERR_ARG`, http_status 400 (device); a 1087-byte `ct` →
+      `EHEM_ERR_ARG`, http_status 0 (local); the MLKEM768 `ct` with one
+      byte changed → `EHEM_OK` with a different `ss` (implicit rejection).
+- [ ] Live (rev 3): an `EHEMTEST` MLKEM768 key created with mode `HPKE`:
+      encaps → `EHEM_OK`, decaps of that `ct` → `EHEM_ERR_ARG`,
+      http_status 400; encaps on an `EHEMTEST` MLDSA44 key →
+      `EHEM_ERR_ARG`, http_status 400; an unknown kid →
+      `EHEM_ERR_NOT_FOUND`, http_status 404.
+- [ ] Live, external cross-check (rev 3; a build on the OpenSSL backend,
+      OpenSSL ≥ 3.5 — a wolfSSL or OpenSSL 3.0 build reports
+      `CRYPTO_REF_UNSUPPORTED` and the case is recorded as skipped): a
+      tests/support crypto_ref ML-KEM-768 key pair; its public
+      key imported as an `EHEMTEST` key; device encaps to the imported kid
+      → a local decapsulation yields the same `ss`; decaps on the imported
+      kid → `EHEM_ERR_ARG`, http_status 400; a local encapsulation to
+      `ehem_key_get(kid).pubkey` of the device MLKEM768 key → device
+      decaps yields the same `ss`.
+- [ ] Physical validation (STEP-M14-310): the MLKEM768 round trip and the
+      768-byte-`ct` 400 repeat on the physical 1.3.1 device.
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):** *(ticked when moved here: the rev-2
+`verified` status rests on STEP-M6-050 — tests/unit/test_pqc.c and
+tests/integration/test_pqc_live.c, live green 2026-07-17)*
+- [x] Against the fake transport: encaps body is exactly `{kid}`, decaps
       exactly `{kid, ct(b64)}`; `ss`/`ct` decoded to caller-owned buffers,
       `alg` tolerated absent; ss zeroized on free, `_free` NULL-safe;
       error mapping and `EHEM_ERR_ARG` pre-validation with zero transport
-      calls (unit tests asserting body bytes).
+      calls (unit tests asserting body bytes). *(1.x mapping: 403 →
+      `EHEM_ERR_SCOPE_DENIED`; 400 and 406 → `EHEM_ERR_DEVICE`;
+      pre-validation `ct_len` 1..1568.)*
 - [x] Live round-trip (test_pqc_live, my.ence.do fw v1.2.2-DIAG,
       2026-07-17) on an `EHEMTEST` MLKEM768 key: encaps → alg `"MLKEM768"`,
       32-byte ss, 1088-byte ct; decaps(ct) → identical ss; truncated ct →
@@ -67,3 +178,14 @@ same kid.
       so this is also a minor response-content bug worth filing upstream).
       The SDK's tolerant handling (informational, truncated, never
       interpreted) is confirmed correct.
+- [x] Record (fw 1.2.2, history) of the 1.x design text replaced at rev 3:
+      "Sizes (device-enforced): … decaps requires ct_len to match the key's
+      set exactly (crypto.c:1855, mismatch → 406). SDK pre-validation: kid
+      not 32 hex, ct NULL/empty or ct_len > 1568 → `EHEM_ERR_ARG`"; "Decaps
+      `alg` field is unreliable: the decaps handler echoes a buffer
+      `CRYPTO_MLKEM_Decaps` never writes (crypto.h:27 vs api_crypto.c:2177)";
+      "Errors: 403 → `EHEM_ERR_SCOPE_DENIED`; 400 → `EHEM_ERR_DEVICE`; 406
+      (not ML-KEM / not found / ct size mismatch / crypto failure) →
+      `EHEM_ERR_DEVICE` with detail"; request shapes cited from
+      api_crypto.c:1939-2228 of fw v1.2.2; decaps needed an ATTESTED
+      private key and so did encaps.

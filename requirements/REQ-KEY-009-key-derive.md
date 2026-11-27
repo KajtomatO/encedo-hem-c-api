@@ -1,55 +1,102 @@
 ---
 id: REQ-KEY-009
 title: Binding for /api/keymgmt/derive — ECDH+HKDF derived key stored on device
-status: verified
+status: needs-reverify
 priority: must
-revision: 3   # 2026-10-28 (M13 decomposition): annotation only — hem-tool and the REQ-TOOL ids it cites live in encedo-hem-tool since the split (user decision 2026-10-27); no meaning change, status kept.
-source: ARCHITECTURE.md §11 (M7: keymgmt derive); encedo-hem-api-doc keymgmt/derive.md + discrepancies/DISCREPANCIES-OFFICIAL-DOCS.md §"derive vs ecdh"; encedo_firmware api_keymgmt.c:1285 api_post_keymgmt_derive (fw v1.2.2 — NOT prototyped in api.h; hem-api-tester test_10.php runs it green on real hardware); encedo-hem-python-api keymgmt.py derive (OQ-23: keymgmt:gen scope reuse); approved 2026-07-17
-depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-KEY-005", "REQ-OPS-004"]
+revision: 4   # 2026-11-26 (M14): meaning change — 1.3.x redesigned derive: IKM = the full ECDH Z of the parent and an optional peer, or (no peer) an HMAC SHA2-256/384/512 parent's secret; KDF = HKDF-SHA512 with the optional `hkdf_salt` and info "encedo-derive:v1:<target type lowercase>", the output stored as is (SECP*: reduced to a scalar) — externally reproducible; the binding takes `const ehem_key_derive_params *` (kid, label, type, ext_kid | pubkey | none, mode, descr, hkdf_salt; record output per REQ-KEY-012); 18 targets (SHA1 added); deriving the same key twice is 409 → EHEM_ERR_STATE; limits per REQ-KEY-005; the 1.2.2 "not reproducible" conflict, the dedup 406 and the "secret < target rejected" records move to History; verified → needs-reverify until STEP-M14-120. Rev 3 = 2026-10-28 (M13 decomposition): annotation only — hem-tool and the REQ-TOOL ids it cites live in encedo-hem-tool since the split (user decision 2026-10-27); no meaning change, status kept.
+source: ARCHITECTURE.md §11 (M7: keymgmt derive); encedo-hem-api-doc keymgmt/derive.md + discrepancies/DISCREPANCIES-OFFICIAL-DOCS.md §"derive vs ecdh"; encedo_firmware api_keymgmt.c:1285 api_post_keymgmt_derive (fw v1.2.2 — NOT prototyped in api.h; hem-api-tester test_10.php runs it green on real hardware); encedo-hem-python-api keymgmt.py derive (OQ-23: keymgmt:gen scope reuse); approved 2026-07-17; rev 4 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D2 (status mapping), D8 (pre-validation; hkdf_salt 1..128), D13 (tests/support/crypto_ref gains HKDF-SHA512) and D16 (`ehem_key_derive_params` with an optional peer — none = HMAC-SHA2 parent — and `hkdf_salt`; HKDF-SHA512 info "encedo-derive:v1:<type lowercase>", reproducible; "EXTAID" reserved) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 3 ("`derive` redesigned"); OAS 1.3.1 439-441 (derive from an HMAC key), 472-474 (ECDH_RAW in derive), 481-483 (EXTAID), 5132-5288 (derive: IKM, KDF, target flags, access, check order, audit, 400 / 406 / 409), 11576-11640 (KeymgmtDeriveRequest: 18 targets, peer forms, hkdf_salt 1..128 B, return_pubkey) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:47-75 (the KDF and its info strings), :2025-2056 (peer forms: both → 400, none → HMAC parent), :2148-2152 (return_pubkey), :2390-2420 (reply record; same KID or no space → 409) at tag 1.3.1; the M14 keymgmt study 2026-11-26 (item derive-redesign; SDK src/proto_keymgmt.c:699-796, include/ehem/keymgmt.h:355-404, tests/integration/test_derive_live.c:117-171, :181-261); baseline run 2026-11-26 on the virtual HEM (test_derive_live passes only by construction — its not-equal pin cannot fail against HKDF-SHA512; a repeated derive answered 409)
+depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-KEY-005", "REQ-OPS-004", "REQ-API-013", "REQ-OPS-006"]
 supersedes: null
 superseded_by: null
 traces:
-  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session"]
+  architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 ---
 
 # Binding for /api/keymgmt/derive — ECDH+HKDF derived key stored on device
 
-The SDK SHALL provide `ehem_key_derive(ctx, kid, label, type, ext_kid,
-pubkey, pubkey_len, mode, descr, descr_len, out_kid)` over
-`POST /api/keymgmt/derive`, returning the derived key's KID from the
-`{"kid"}` response.
+The SDK SHALL provide `ehem_key_derive(ctx, params, kid_out, record_out)`
+over `POST /api/keymgmt/derive`, taking a `const ehem_key_derive_params *`
+whose peer is at most one of `ext_kid` and `pubkey` — none selects an HMAC
+SHA2 parent — and sending `{kid, label, type[, ext_kid | pubkey][, mode][,
+descr][, hkdf_salt]}`, so that the device stores the key
+HKDF-SHA512(salt = `hkdf_salt`, IKM, info =
+`"encedo-derive:v1:" ‖ <target type, lowercase>`) and returns its KID in
+`kid_out` (the optional `record_out` and `return_pubkey` are REQ-KEY-012).
 
-- **Pipeline (firmware):** shared = ECDH(`kid` private, peer) via
-  CRYPTO_DeriveKey → HKDF-SHA256(shared, salt=∅, info =
-  `"encedo-<type>"`, api_keymgmt.c:20-36 — the exact context strings the
-  doc tabulates) → REPO_GenKey_* with the output as seed. The derived
-  private key never leaves the device.
-- Peer = **exactly one** of `ext_kid` (repo key, e.g. from REQ-KEY-008)
-  / `pubkey` (raw base64) — same rule and validation helper family as
-  REQ-OPS-004.
-- `type` is the **derived** key's family: the 17 non-PQC create types
-  (NIST×4, CURVE25519/448, ED25519/448, SHA2-256/384/512,
-  SHA3-256/384/512, AES128/192/256). PQC types are not derivable
-  (handler has no MLKEM/MLDSA branches; doc agrees).
-- `mode` optional, NIST-only literals as create (`ECDH` / `ECDH,ExDSA` /
-  `ExDSA`); hem-tool's tool-side NIST default (encedo-hem-tool's
-  REQ-TOOL-009) lives in the tool only, never in the binding (verbatim
-  pass-through).
-- **Scope:** the handler accepts `keymgmt:derive` OR `keymgmt:gen`
-  (api_keymgmt.c:1329). The SDK requests **`keymgmt:gen`** — proven live
-  by the hem-api-tester across create/derive/import and shared with
-  REQ-KEY-005's cached token (python OQ-23 rationale adopted).
-- Pre-validation → `EHEM_ERR_ARG`, no I/O: kid not 32 hex; label rules;
-  unknown-length type (> 16 chars); both-or-neither peer; descr_len >
-  64. Errors: 406 (ECDH/HKDF/repo failure — includes non-ECDH source
-  key, wrong-curve peer) → `EHEM_ERR_DEVICE` with detail; 400 →
-  `EHEM_ERR_DEVICE`; 403 → `EHEM_ERR_SCOPE_DENIED`.
+- **Params struct:** `typedef struct ehem_key_derive_params { const char
+  *kid; const char *label; const char *type; const char *ext_kid; const
+  uint8_t *pubkey; size_t pubkey_len; const char *mode; const uint8_t
+  *descr; size_t descr_len; const uint8_t *hkdf_salt; size_t
+  hkdf_salt_len; int return_pubkey; } ehem_key_derive_params;` —
+  `return_pubkey` is REQ-KEY-012's.
+- **IKM** (OAS 5142-5153): with `ext_kid` (a stored key) or `pubkey` (raw
+  peer bytes) the IKM is the ECDH shared secret Z of `kid` and the peer,
+  exactly as long as Z (SP 800-56A x-coordinate, or the RFC 7748 X25519 /
+  X448 output); `kid` is then a stored private key with the `ECDH` flag
+  (SECP*, CURVE25519, CURVE448, or ED25519 with `ECDH`), the peer of the
+  same curve (X25519 and Ed25519+ECDH mixable). With neither peer `kid` is
+  an HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key and its secret is the
+  IKM (a key hierarchy diversified by `hkdf_salt`; SHA3, SHA1 and other
+  parents → 406).
+- **KDF and output** (OAS 5155-5162): HKDF-SHA512 (RFC 5869) with the salt
+  (absent = none) and the info above (e.g. `encedo-derive:v1:sha2-256`,
+  `…:secp256r1`, `…:sha1`, `…:aes256`). SECP* targets reduce L + 8 bytes
+  to a scalar in [1, n − 1] (FIPS 186-5 A.2.1); every other target stores
+  the HKDF output as is (X25519 32, X448 56, Ed25519 32, Ed448 57, HMAC =
+  digest size, SHA1 seed 20, AES 16 / 24 / 32 B) — so an external party
+  with the same inputs reproduces the key. Keys derived by 1.2.x are not
+  reproduced by 1.3.x.
+- **Targets:** the 18 names of OAS 11592 — `SECP256R1/384R1/521R1/256K1`,
+  `CURVE25519/448`, `ED25519/448`, `SHA2-256/384/512`, `SHA3-256/384/512`,
+  `SHA1`, `AES128/192/256`; ML-KEM, ML-DSA and unknown names are a device
+  400 (reported after the IKM, so an IKM failure answers 406 first).
+- **`mode`** — optional, verbatim (the six literals of REQ-KEY-005):
+  SECP* targets take the mode's flags (or `HPKE` alone for P-256 / P-384 /
+  P-521), CURVE25519 / CURVE448 take `ECDH_RAW` or `HPKE`, ED25519 takes
+  `ECDH` / `ECDH_RAW`, the others ignore it (OAS 5164-5169, 11616-11621),
+  except that `HPKE` with any other target (SECP256K1, Edwards, symmetric)
+  is a device 400 after the IKM (OAS 5250-5252); a derived key never
+  carries `ATT`, and a derived symmetric key carries no flag.
+- **Pre-validation** (`EHEM_ERR_ARG`, no network I/O): NULL `ctx`,
+  `params` or `kid_out`; `kid` or a given `ext_kid` not 32 hex; both
+  `ext_kid` and `pubkey`; `pubkey` NULL with a nonzero length, or given
+  with a length of 0 or above 67 (the largest peer, a P-521 compressed
+  point); `type` NULL, empty, above 16 chars or not printable; the label
+  and descr policy of REQ-KEY-005 (1..64 printable; ≤ 128 B; no `EXTAID`
+  prefix); `hkdf_salt` NULL with a nonzero length, or given with a length
+  of 0 or above `EHEM_HKDF_SALT_MAX` (128, the shared HKDF cap of
+  REQ-OPS-006).
+- **Scope:** the SDK requests the exact `keymgmt:gen`, shared with create
+  (REQ-KEY-005; import uses `keymgmt:imp`); the device also accepts
+  `keymgmt:derive`, and no
+  `keymgmt:use:<kid>` is needed for the parent (OAS 5174-5176).
+- **Status codes** (REQ-API-013): 400 → `EHEM_ERR_ARG`; 406 (IKM failed —
+  `kid` not found or not a private key with `ECDH` (an HPKE-only or an
+  imported key), `ext_kid` not found / another curve / no `ECDH`, a peer
+  of the wrong length or not a valid point, an unsuitable HMAC parent; or
+  an HKDF / storage / memory failure) → `EHEM_ERR_DEVICE`; 409 (the derived
+  key already stored — same KID — the user part of the storage full, FLS,
+  busy, not initialised) → `EHEM_ERR_STATE`; 500 (out of memory for the
+  reply; the key is stored) → `EHEM_ERR_DEVICE`; 401 / 403 per
+  REQ-AUTH-003.
+
+**Pipeline, peer rule and scope (fw 1.2.2, history):** shared =
+ECDH(`kid` private, peer) via CRYPTO_DeriveKey → HKDF-SHA256(shared,
+salt=∅, info = `"encedo-<type>"`, api_keymgmt.c:20-36) → REPO_GenKey_* with
+the output as seed; the peer was **exactly one** of `ext_kid` / `pubkey`;
+17 non-PQC targets; `mode` NIST-only; errors 406 (ECDH / HKDF / repo
+failure, including dedup) → `EHEM_ERR_DEVICE`. The handler accepted
+`keymgmt:derive` OR `keymgmt:gen` (api_keymgmt.c:1329); the SDK requested
+`keymgmt:gen`, proven live by the hem-api-tester and shared with
+REQ-KEY-005's cached token (python OQ-23). The 1.x call was
+`ehem_key_derive(ctx, kid, label, type, ext_kid, pubkey, pubkey_len,
+mode, descr, descr_len, out_kid)`.
 
 **Rationale:** M7 milestone item; the Manager relies exclusively on
 derive (not raw ecdh) for key agreement — two parties that share pubkeys
 and a `type` deterministically converge on the same key, giving
 pair-wise symmetric channels without transporting key material.
-**Firmware quirk to arbitrate live:** the handler feeds wc_HKDF an input
+*(fw 1.2.2, history:)* **Firmware quirk to arbitrate live:** the handler fed wc_HKDF an input
 length equal to the TARGET key length, not the actual ECDH secret length
 (`wc_HKDF(WC_SHA256, tmpbuf, outlen, …)` with `outlen` already
 overwritten by the target size, api_keymgmt.c:1465-1600) — when the
@@ -57,7 +104,72 @@ ECDH secret is shorter than the target (e.g. X25519 32 B → SECP521R1
 66 B) the HKDF input includes stale stack bytes, potentially making the
 doc's determinism claim false for those combos.
 
+**Revision 4 (2026-11-26, M14 — firmware 1.3.1):** 1.3.0 fixed the IKM
+length (IKM = Z, exactly as long as the secret) and moved the KDF to
+HKDF-SHA512 with a versioned info string and an optional salt (DEV-428,
+DEV-429; api_keymgmt.c:47-75, OAS 5155-5162); the stored key is the HKDF
+output itself (SECP*: the FIPS 186-5 scalar reduction), so the 1.2.2
+finding "the repo applies an undisclosed transformation; derive is
+device-side key agreement only" no longer holds and the rationale's
+"two parties converge" holds for external implementations too — the
+live test becomes a byte-exact reproduction (the baseline's
+not-equal pin passed only because the local side still used
+HKDF-SHA256). 1.3.0 also added the HMAC parent (DEV-481, OAS 5150-5152):
+no peer is now a valid request, so the 1.x "exactly one peer" rule is
+replaced by "at most one" — both are still a device 400
+(api_keymgmt.c:2031-2034). The salt is new input with deterministic
+bounds (1..128 B, OAS 11629-11636), the `SHA1` target is new (DEV-481),
+and the `ECDH_RAW` / `HPKE` modes apply to derived keys (OAS 5164-5169).
+A repeated derive answers 409 — the derived key's KID is already stored
+(api_keymgmt.c:2416 "derived key stored already -> 409 (as import, was
+406)"; baseline 2026-11-26) — and maps to `EHEM_ERR_STATE` (decision D2).
+Ten positional arguments became a params struct with the new optional
+fields (decision D16); the scope stays `keymgmt:gen` (exact match on
+1.3.x, OAS 282). The stale-stack quirk is gone with the IKM fix, so
+"secret shorter than the target" derives (e.g. X25519 → SECP521R1).
+
 **Acceptance criteria:**
+- [ ] Rev 4, unit (fake transport): byte-exact bodies for an `ext_kid`
+      peer, a `pubkey` peer, no peer (no `ext_kid` / `pubkey` member), a
+      given `hkdf_salt` (base64), and `mode` / `descr` only when given;
+      `{"kid"}` parsed into `kid_out`; scope `keymgmt:gen` declared.
+- [ ] Rev 4, unit: every pre-validation case above → `EHEM_ERR_ARG` with
+      zero transport calls (both peers; a 68-byte pubkey; a NULL pubkey
+      with a length; a 17-char type; a 65-byte label; a 129-byte or
+      `EXTAID…` descr; a salt of length 0 given, a NULL salt with a length,
+      a 129-byte salt; a malformed `ext_kid`); neither peer, a 67-byte
+      pubkey and a 128-byte salt reach the device.
+- [ ] Rev 4, unit: 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE`, 409 →
+      `EHEM_ERR_STATE`, 500 → `EHEM_ERR_DEVICE`, 403 →
+      `EHEM_ERR_SCOPE_DENIED`, each with `http_status` set.
+- [ ] Rev 4, live on the virtual HEM (byte-exact, `EHEMTEST` keys,
+      cleanup per REQ-TEST-003): derive a `SHA2-256` key from a device
+      CURVE25519 key and a local X25519 public key, with and without a
+      `hkdf_salt`; the device's HMAC over a message with the derived key
+      (`ehem_hmac`) equals HMAC-SHA256 keyed with
+      HKDF-SHA512(Z, salt, "encedo-derive:v1:sha2-256", 32) computed
+      locally (`tests/support/crypto_ref` HKDF-SHA512, decision D13).
+- [ ] Rev 4, live: an HMAC-parent derive — a `SHA2-256` parent derived as
+      above (secret known locally), then a `SHA2-256` child from it with no
+      peer and a salt — is byte-exact against
+      HKDF-SHA512(parent secret, salt, "encedo-derive:v1:sha2-256", 32); an
+      HMAC parent of `SHA3-256` → `EHEM_ERR_DEVICE` with http_status 406.
+- [ ] Rev 4, live: a CURVE25519 target derived from an X25519 agreement has
+      the public key X25519(HKDF output, 9) computed locally (via the crypto
+      shim's keypair-from-seed), compared through `ehem_key_get`; SECP*
+      targets are checked for determinism only (a second identical derive →
+      `EHEM_ERR_STATE` with http_status 409) — the shim has no local
+      scalar × G.
+- [ ] Rev 4, live: SECP521R1 derived from an X25519 agreement succeeds
+      (1.2.2 refused it with 406); an HPKE-only parent → `EHEM_ERR_DEVICE`
+      with http_status 406; a target `MLKEM768` → `EHEM_ERR_ARG` with
+      http_status 400.
+- [ ] Live: the exact scope `keymgmt:derive` is accepted (200) by the
+      derive endpoint through the internal request path; the SDK keeps
+      `keymgmt:gen` for token sharing with create (re-prove on fw
+      1.3.1, virtual HEM; the baseline run of 2026-11-26 saw 200).
+
+**History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): body carries `{kid, label, type}` + exactly
       one peer field + `mode`/`descr` only when given; `{"kid"}` parsed;
       error mapping; `EHEM_ERR_ARG` pre-validation (incl. both-peers)

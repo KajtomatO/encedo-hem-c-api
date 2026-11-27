@@ -3,8 +3,8 @@ id: REQ-AUTH-001
 title: Passphrase login — credential derivation and eJWT token acquisition
 status: verified
 priority: must
-revision: 3
-source: ARCHITECTURE.md §5; encedo-hem-api-doc auth/token.md; encedo-hem-python-api auth.py (build_ejwt — WORKING against the dev device, live-proven 2026-07-16); encedo-manager assets/build.js postAuthToken + pbkdf2KeyDerive (same derivation; minimal eJWT header, see Known discrepancy); rev 2 = M9 sweep record (2026-08-06, header-enforcement fact); rev 3 = KDF correction (2026-10-06: the Manager derives with PBKDF2, not Argon2; `sub` reading corrected; Argon2 unsupported — user decision 2026-10-05)
+revision: 4   # 2026-11-26 (M14): record only — firmware 1.3.1 facts (12 h cap / 5 min default of the issued exp, `alg` mandatory in the signed-request header, `jti` single-use, `lbl` always present), Known-discrepancy paragraph corrected, the stale `exp = min(…)` criterion text fixed; no meaning change, status kept
+source: ARCHITECTURE.md §5; encedo-hem-api-doc auth/token.md; encedo-hem-python-api auth.py (build_ejwt — WORKING against the dev device, live-proven 2026-07-16); encedo-manager assets/build.js postAuthToken + pbkdf2KeyDerive (same derivation; minimal eJWT header, see Known discrepancy); rev 2 = M9 sweep record (2026-08-06, header-enforcement fact); rev 3 = KDF correction (2026-10-06: the Manager derives with PBKDF2, not Argon2; `sub` reading corrected; Argon2 unsupported — user decision 2026-10-05); rev 4 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — OAS 1.3.1 204-243, 643-653, 716-777, 9382-9406, 9474-9485 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml), firmware Firmware/src/api_auth.c:400-414 and Firmware/src/main.h:147-149 (lifetime), Firmware/src/3rd/libjwt/libjwt/jwt.c:507-521 (`alg` required), Firmware/src/api.c:225-230 (bearer `ecdh` rule) at tag 1.3.1; the scope claim's grammar and sets move to REQ-AUTH-013 / REQ-AUTH-014
 depends_on: ["REQ-API-001", "REQ-API-003", "REQ-API-004", "REQ-SYS-003"]
 supersedes: null
 superseded_by: null
@@ -36,8 +36,9 @@ server-side by the time-based `jti` nonce (`nonce_validate_time_based`) — and
 on the dev device is a hardcoded `now+60 s` (`gen_auth_token`, `crypto.c`).
 The firmware copies the eJWT `exp` straight into the issued bearer
 (`api_post_auth_token`, `api_auth.c:252-299`; no `exp ≤ challenge.exp`
-check), so capping at the ~60 s deadline yielded ~60 s bearers and a re-login
-on almost every authenticated call. Live-proven 2026-07-16: requesting
+check) (fw 1.2.2, history; 1.3.1 still copies it, capped at 12 h — see
+Revision 4), so capping at the ~60 s deadline yielded ~60 s bearers and a re-login
+on almost every authenticated call. Live-proven 2026-07-16 (fw 1.2.2, history): requesting
 `now+3600` returns a 3600 s bearer; `now+8h` returns a ~28800 s bearer;
 `exp=0` is rejected (the eJWT would itself be expired at the device). NOTE:
 this diverges from the reference python client's `build_ejwt`, which still
@@ -80,6 +81,48 @@ SDK sends `{"ecdh":"x25519","alg":"HS256","typ":"JWT"}`. Both header
 forms pass because the firmware reads ONLY the `ecdh` header field —
 `alg` and `typ` are documentation convenience, not validation gates
 (DISCREPANCIES-HEM-TEST, recorded at the M9 sweep 2026-08-06).
+*(Corrected in rev 4 — the paragraph above was wrong on 1.2.2 already:
+the Manager's callers pass `{"ecdh":"x25519"}`, but its
+`jwt_generate_hs256` adds `alg` / `typ` before signing (build.js:1981-1987,
+REQ-AUTH-011 rev 3), and the firmware refuses a signed request JWT
+without `alg` = HS256 with 401 (libjwt `jwt.c:512` at 1.2.2,
+`jwt.c:516-521` at 1.3.1). There is no header discrepancy: the Manager
+and this SDK send the same three members.)*
+
+**Revision 4 (2026-11-26, M14 — firmware 1.3.1):** record only; the
+login flow and the KDF are unchanged on 1.3.1 (the M14 baseline of
+2026-11-26: test_auth_live green on the virtual HEM, `v1.3.1-sim`).
+- **Lifetime:** the issued `exp` is the eJWT `exp` capped at 12 h
+  (`AUTH_TOKEN_MAX_LIFETIME`, main.h:149; api_auth.c:404-414), counted
+  from the device clock once the RTC is set, else from `iat`; an absent
+  `exp` gives 5 min (was 60 s), `exp < iat` gives `iat` + 30 s (OAS 231,
+  9474-9485). The SDK's `now + 3600` stays far below the cap, so nothing
+  changes for passphrase logins (user decision D10: the SDK keeps 3600 s;
+  a lifetime option is a BACKLOG item).
+- **Header rules:** a signed request JWT keeps `{"ecdh":"x25519",…}` —
+  the HMAC key is X25519(session key, `iss`) (OAS 216-220); the "string
+  `ecdh` member → 401" rule applies only to an `Authorization` bearer
+  (OAS 210-213; api.c:225-230), which the SDK only ever fills with
+  device-issued tokens. A JWT header `iss` / `sub` / `aud` that differs
+  from the claim of the same name → 401 (OAS 827); the SDK's header has
+  none.
+- **Challenge:** `{exp, spk, jti, lbl, eid}` — `lbl` is now always
+  present (OAS 9384). Check order 403 (`trusted_ts` on and RTC not set) →
+  409 (not initialised) → 409 (busy: software install or the post-init
+  disk format, new in 1.3.1) (OAS 643-646); the 403 recovery of this REQ
+  is unchanged, and the mapping of a remaining 403 / 409 is REQ-AUTH-003's.
+- **`jti`:** single-use within 120 s; consumed only after the signature,
+  `exp` and `iss` checks pass, and a later scope 400 still burns it (OAS
+  723-732). Every acquisition already fetches a fresh challenge.
+- **Scope claim:** required and validated on 1.3.1 (OAS 263-268); the
+  client-side grammar is REQ-AUTH-013 and the array form for a set of
+  values is REQ-AUTH-014. A one-value scope is still the JSON string this
+  REQ's fixture pins.
+- **Remote lock:** after a check-in action `L` the user key is refused
+  (401) until the next power-up and every token dies (OAS 709-711,
+  219-221); the SDK
+  sees 401 → one re-login → 401 → `EHEM_ERR_AUTH_FAILED`, which reads like
+  a wrong passphrase — documented in include/ehem/auth.h, no code change.
 
 **Acceptance criteria:**
 - [ ] Crypto shim provides PBKDF2-HMAC-SHA256, HMAC-SHA256 and X25519
@@ -89,7 +132,10 @@ forms pass because the firmware reads ONLY the `ecdh` header field —
       python client's `build_ejwt` from identical inputs (unit test).
 - [ ] `ehem_login` performs GET→derive→POST against the fake transport;
       asserts request sequence, Authorization absent on the challenge GET,
-      claim set and `exp = min(now+lifetime, challenge.exp)` (unit test).
+      claim set and `exp = now + requested lifetime`, NOT capped at
+      `challenge.exp` (unit test). *(Text fixed in rev 4: it read
+      "`exp = min(now+lifetime, challenge.exp)`", which contradicted the
+      STEP-M2-045 amendment of the statement above.)*
 - [ ] Auth failures map per REQ-API-003: POST 401 → `EHEM_ERR_AUTH_FAILED`
       with `ehem_last_error` detail (unit test).
 - [ ] Challenge GET 403 (device RTC unset) triggers the check-in flow

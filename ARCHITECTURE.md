@@ -1175,9 +1175,8 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
   - *Decomposition (2026-10-28):* STEP-M13-010 … 060 in order; 020, 030
     and 040 depend on 010 only and may interleave within the WIP limit.
 - **M14 — firmware 1.3.1: `encedo-hem-c-api` 2.0.0** *(planned by user
-  decision 2026-11-26; high-level plan only — no REQ drafted or revised,
-  no step created yet; decomposition per REQUIREMENTS-MANAGEMENT §5.3
-  follows)*. The SDK moves to the HEM REST API of firmware 1.3.1.
+  decision 2026-11-26; **decomposed the same day** — the record is at the
+  end of this entry)*. The SDK moves to the HEM REST API of firmware 1.3.1.
   - **Decisions (user, 2026-11-26):**
     - Firmware 1.2.2 is no longer supported: the SDK targets 1.3.x only;
       the tags and releases up to 1.2.1 remain for 1.2.2 devices. All
@@ -1193,10 +1192,20 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
     `docs/openapi_1.3.1_vs_HEM_API_reference_1.3.x.md` (about 60 places
     where it is wrong or incomplete). The virtual HEM is
     [hem-playground](https://github.com/encedo/hem-playground); the
-    development module reports `v1.3.2-sim`, so it is the test vehicle,
-    not the contract — every difference from the OpenAPI is logged, and
-    the physical validation settles it. Starting point: the study of
-    2026-11-15 (24 live tests on the virtual HEM: 11 pass, 13 fail).
+    development module reported `v1.3.2-sim` on 2026-11-15 and
+    `v1.3.1-sim` from 2026-11-26 (hem-playground f475f49) — the test
+    vehicle, not the contract: every difference from the OpenAPI is
+    logged (`docs/FW-1.3.1-DIFFERENCES.md`), and the physical validation
+    settles it. The OpenAPI file is an untracked file of the firmware
+    checkout (not part of the tag), so it is vendored at
+    `requirements/start_point/hem-api-1.3.1/` with its SHA-256 (user
+    decision 2026-11-26); REQs cite `OAS <line>` of that copy. Starting
+    point: the study of 2026-11-15 (24 live tests on the virtual HEM: 11
+    pass, 13 fail), repeated on 2026-11-26 against `v1.3.1-sim` (21
+    integration tests: 8 pass, 13 fail — the same nine root causes plus
+    four findings: the labelled logger-key proof, `keymgmt/update` field by
+    field, the stored AES key size bound to `alg`, the full-length raw
+    ECDH output).
   - **Phase 1 — baseline and harness:** the live suite re-run on the
     virtual HEM for a fresh failure list; the `my.ence.do` host name pins
     leave the tests; the OpenAPI-vs-simulator difference log starts.
@@ -1260,6 +1269,48 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
     disruptive tests and the attended init / wipe runs; fixes and further
     candidates as needed; then 2.0.0. The encedo-hem-tool pin bump
     follows in its own repository.
+  - *Decomposition (2026-11-26; user: "Decompose the requirements.
+    Follow the process, I accept all of them"):*
+    - **Decisions taken with it (user, 2026-11-26):** two codes appended
+      to `ehem_rc` — `EHEM_ERR_STATE` (409 / 503: not initialised, busy,
+      self-test failure, already exists, storage full, ML-DSA lock, soft
+      brick) and `EHEM_ERR_VERIFY_FAILED` (a verification ran and said
+      "not valid") — and a device 400 / 413 / 418 maps to `EHEM_ERR_ARG`
+      (REQ-API-013); 2.0.0 also binds every 1.3.1 feature of the bound
+      endpoints (deterministic and prehashed ECDSA, ML-DSA modes,
+      ChaCha20-Poly1305, ECDH HKDF derivations, search filters and public
+      keys, create / derive returning the record, factory wipe, the
+      logger-key proof check) — what stays out is BACKLOG.md item 13;
+      scope sets are internal and public (`ehem_auth_prefetch`,
+      REQ-AUTH-014); a firmware check function, no automatic probe
+      (`ehem_system_check_firmware`, REQ-SYS-015); public fields the
+      device no longer returns are removed (`devid`, the DER signature
+      metadata, …) and listed in the 2.0 migration notes; ECDSA
+      signatures are raw `r || s`; one connection per request stays, with
+      HTTP/1.1 pinned (REQ-NET-002). Phase 6: the hem-playground
+      experiment is planned now (STEP-M14-280); CI usage of a virtual HEM
+      — and with it the REQ-TEST-002 / REQ-BUILD-002 revisions — is
+      planned after it (placeholder STEP-M14-290). The trace generator is
+      committed (`scripts/trace/`, REQUIREMENTS-MANAGEMENT.md §4.3).
+    - **Requirements:** 26 new (REQ-API-012 … 014, REQ-NET-007,
+      REQ-TEST-008 / 009, REQ-AUTH-013 / 014, REQ-KEY-010 … 012,
+      REQ-OPS-010 … 016, REQ-SYS-015 … 022), all approved; REQ-API-008
+      superseded by REQ-API-012 and REQ-OPS-002 by REQ-OPS-010; the §6.2
+      meaning changes (approved with the same statement) set the revised
+      API / NET / BUILD / TEST / AUTH / KEY / OPS / SYS requirements to
+      `needs-reverify` until the step that reworks each is done; record-only
+      revisions keep their status. The per-REQ list is in each file's
+      `source` line and in requirements/TRACE.md.
+    - **Steps:** STEP-M14-010 … 320 — 010 harness (phase 1); 020 version
+      line 2.0.0; 030 … 190 fixes and changed behaviour (phases 2–3); 200
+      … 260 new endpoints (phase 4); 270 docs (phase 5); 280 the
+      playground experiment and 290 the CI placeholder (phase 6); 300 the
+      RC gate (phase 7); 310 physical validation and 320 the release gate
+      (phase 8). Per-step proof is local (`./dev ci` on both compilers and
+      both backends, ASan, the gates, the live suite on the virtual HEM);
+      GitHub CI evidence is collected when the user pushes, at the RC gate
+      at the latest (Claude commits, the user pushes — user decision
+      2026-11-26).
 - **MFW — firmware-pending** *(created by user decision 2026-08-07: one
   generic future milestone for every feature that is documented — or
   shipped dormant — but MISSING from the running firmware; nothing here

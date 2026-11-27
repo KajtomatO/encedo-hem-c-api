@@ -1,11 +1,11 @@
 ---
 id: REQ-BUILD-004
 title: Developer assist tool `./dev` — build, test, and environment runner
-status: implemented
+status: needs-reverify
 priority: should
-revision: 5   # 2026-11-03 (STEP-M13-010 done): the M13 criterion ticked (`./dev ci` green on gcc + clang under wolfSSL and OpenSSL after the removal, shellcheck clean — 2026-10-28); needs-reverify → implemented, the status held before M13 (no `verifies:` test by nature; the six original criteria are still unticked — a records gap noted in TRACE for the M13 gate). Record only, no meaning change. Rev 4 = 2026-10-28 (M13 decomposition, §6.2 approved with the hem-tool split plan 2026-10-27): meaning change — `./dev tool` and `--tool-link` leave with hem-tool (encedo-hem-tool has its own `c/dev tool`); needs-reverify until STEP-M13-010 ticks the new criterion. Rev 3 = 2026-10-13 (STEP-M12-080): note — `--openssl` on build / test / ci (REQ-BUILD-007); rev 2 (STEP-M12-060): `./dev build` takes the REQ-BUILD-006 switches. Additions the other REQs require; every obligation here unchanged, status kept
-source: user decision 2026-07-16 (commissioned with usage spec; name/runtime/extras/compiler-default chosen via Q&A same day; approved 2026-07-16)
-depends_on: ["REQ-BUILD-001", "REQ-TEST-002"]
+revision: 6   # 2026-11-26 (M14): meaning change — `./dev test it|all --virtual` maps VIRTUAL_EHEM_URL / VIRTUAL_EHEM_PASSPHRASE (environment, else ./hem.env) onto EHEM_TEST_URL / EHEM_TEST_PASSPHRASE for the run (user decision D20); without the flag the target is as before and the live firmware gate (REQ-TEST-008) refuses a target not on 1.3.x; a **Rationale:** heading added (process format); needs-reverify until STEP-M14-010. Rev 5 = 2026-11-03 (STEP-M13-010 done): the M13 criterion ticked (`./dev ci` green on gcc + clang under wolfSSL and OpenSSL after the removal, shellcheck clean — 2026-10-28); needs-reverify → implemented, the status held before M13 (no `verifies:` test by nature; the six original criteria are still unticked — a records gap noted in TRACE for the M13 gate). Record only, no meaning change. Rev 4 = 2026-10-28 (M13 decomposition, §6.2 approved with the hem-tool split plan 2026-10-27): meaning change — `./dev tool` and `--tool-link` leave with hem-tool (encedo-hem-tool has its own `c/dev tool`); needs-reverify until STEP-M13-010 ticks the new criterion. Rev 3 = 2026-10-13 (STEP-M12-080): note — `--openssl` on build / test / ci (REQ-BUILD-007); rev 2 (STEP-M12-060): `./dev build` takes the REQ-BUILD-006 switches. Additions the other REQs require; every obligation here unchanged, status kept
+source: user decision 2026-07-16 (commissioned with usage spec; name/runtime/extras/compiler-default chosen via Q&A same day; approved 2026-07-16); rev 6 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D20 of the M14 decomposition (`./dev test it|all --virtual`; the physical 1.2.2 unit named by hem.env's EHEM_TEST_URL is refused by the firmware gate until phase 8) and D28 (the physical unit is not touched before phase 8); ARCHITECTURE.md §11 M14 phase 1; the M14 docs / harness study 2026-11-26 (harness item 1; dev:121-133, :247-265; hem.env carries VIRTUAL_EHEM_URL / VIRTUAL_EHEM_PASSPHRASE, which neither ./dev nor the harness read today)
+depends_on: ["REQ-BUILD-001", "REQ-TEST-002", "REQ-TEST-008"]
 supersedes: null
 superseded_by: null
 traces:
@@ -26,8 +26,8 @@ or CMake (both keep working without it).
 | `./dev build [--gcc\|--clang\|--both]` | configure (if needed) + build; default compiler from `EHEM_DEV_CC` (gcc when unset); per-compiler build dirs (`build/`, `build-clang/`) |
 | `./dev clean [--all]` | remove the active compiler's build dir; `--all` removes every `build*/` dir |
 | `./dev test` / `./dev test ut` | unit suite only (`ctest -L unit`) |
-| `./dev test it [-d\|--disruptive]` | integration suite; `-d` additionally selects the `disruptive` label and sets `EHEM_ALLOW_DISRUPTIVE=1` |
-| `./dev test all [-d\|--disruptive]` | unit + integration (+ disruptive with `-d`) |
+| `./dev test it [-d\|--disruptive] [--virtual]` | integration suite; `-d` additionally selects the `disruptive` label and sets `EHEM_ALLOW_DISRUPTIVE=1`; `--virtual` targets the virtual HEM (rev 6, below) |
+| `./dev test all [-d\|--disruptive] [--virtual]` | unit + integration (+ disruptive with `-d`; the virtual HEM with `--virtual`) |
 | `./dev test asan` | ASan/LSan unit run (GCC — Clang's ASan runtime is absent on the dev machine, M1 finding) |
 | `./dev check` | static gates only: export-symbols + public-header checks |
 | `./dev ci` | mirror the CI matrix locally: gcc + clang unit builds + checks |
@@ -52,6 +52,26 @@ test <suite>` and `./dev ci` (both compilers), each in its own `-openssl`
 directory (`build-openssl`, `build-clang-openssl`, `build-asan-openssl`).
 Usage text and completion cover it; shellcheck clean.*
 
+*Extension (rev 6, 2026-11-26, M14 — user decision D20): `--virtual` on
+`./dev test it` and `./dev test all` selects the virtual HEM: it takes
+`VIRTUAL_EHEM_URL` and `VIRTUAL_EHEM_PASSPHRASE` from the environment, else
+from `./hem.env` (sourced with the stderr notice below), and exports them
+as `EHEM_TEST_URL` / `EHEM_TEST_PASSPHRASE` for the run — overriding values
+already in the environment, because the flag is the explicit choice. It
+names the selected target on stderr ("target: virtual HEM <url>"), never
+the passphrase. `VIRTUAL_EHEM_URL` missing from both → a clear error
+naming the variables and a nonzero exit before any build or ctest run.
+Every other `EHEM_TEST_*` variable passes through unchanged; `-d`,
+`--reboot-each` and `--openssl` combine with it; `--virtual` on `ut` or
+`asan` is a usage error, like `-d`. Without `--virtual` the target is
+chosen as before (environment, else `hem.env`'s `EHEM_TEST_URL` — today
+the physical 1.2.2 unit), and the firmware gate (REQ-TEST-008) refuses it
+until it runs 1.3.x. Usage text and completion cover the flag; shellcheck
+clean. Why: M14 develops and verifies everything on the virtual HEM and
+leaves the physical unit untouched until phase 8 (D28), while `hem.env`'s
+default target is that unit; the flag makes the virtual target one word
+and the gate keeps a forgotten flag harmless.*
+
 **Environment fallback:** commands that need device credentials
 (`test it`, `test all`; until M13 also `tool`) use the `EHEM_*` variables when already
 set; otherwise they auto-source `./hem.env` (git-ignored, user decision
@@ -60,6 +80,23 @@ variables (integration tests then skip per REQ-TEST-002 if run anyway).
 
 **Completion:** `<tab>` completes subcommands, `test` suites
 (`ut`/`it`/`all`/`asan`), and flags.
+
+**Rationale:** the user commissioned the script with its usage spec
+(2026-07-16) so that the routine loop — configure, either or both
+compilers, a test label, the device credentials — is one command each,
+while CI and plain CMake/CTest stay independent of it (no build logic
+lives only in the script).
+
+**Revision 6 (2026-11-26, M14 — firmware 1.3.1):** the `--virtual`
+extension above (user decision D20) exists because M14 develops and
+verifies on the virtual HEM and leaves the physical unit untouched until
+phase 8 (D28), while `hem.env`'s `EHEM_TEST_URL` still names that unit
+(hem.env:5; the virtual HEM's `VIRTUAL_EHEM_URL` / `VIRTUAL_EHEM_PASSPHRASE`
+at hem.env:13-14 were read by neither `./dev` nor the harness —
+dev:121-133, :247-265). The firmware gate (REQ-TEST-008) makes a forgotten
+flag harmless. *(The **Rationale:** heading is new in rev 6, to match the
+process format of REQUIREMENTS-MANAGEMENT.md §3.1; the obligations above
+are those of rev 5 plus the `--virtual` extension.)*
 
 **Acceptance criteria:**
 - [ ] Every command above works from a fresh checkout on the dev machine;
@@ -85,3 +122,18 @@ variables (integration tests then skip per REQ-TEST-002 if run anyway).
       words removed (7b549db); `./dev ci` gcc 37/37 + clang 37/37 (wolfSSL),
       `./dev ci --openssl` gcc 37/37 + clang 37/37, the gates green on every
       leg; `shellcheck dev` clean. Logs recorded in the step's evidence.)*
+- [ ] Rev 6 (STEP-M14-010): `./dev test it --virtual` and `./dev test all
+      --virtual` export `EHEM_TEST_URL` / `EHEM_TEST_PASSPHRASE` from
+      `VIRTUAL_EHEM_URL` / `VIRTUAL_EHEM_PASSPHRASE` (environment first,
+      else `./hem.env`), override pre-set `EHEM_TEST_*` values, name the
+      target on stderr without the passphrase; `./dev test ut --virtual` is
+      refused with a usage error.
+- [ ] Rev 6: with `VIRTUAL_EHEM_URL` in neither the environment nor
+      `./hem.env`, `--virtual` exits nonzero with the variable names and
+      runs nothing.
+- [ ] Rev 6: usage text and completion list `--virtual`; `shellcheck dev`
+      clean.
+- [ ] Rev 6, live: `./dev test it --virtual` runs the integration label
+      against the virtual HEM — every test passes the firmware gate (fwv
+      "… v1.3.1-sim") — with the results recorded in STEP-M14-010's
+      evidence (re-prove on fw 1.3.1, virtual HEM).
