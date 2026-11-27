@@ -1286,6 +1286,123 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
       labels, an `exclusive` test label, a manifest of modules and their
       init profiles, a slot per run) is left for later (user decision
       2026-11-26) and decided after the experiment.
+    - *Experiment record (STEP-M14-280, 2026-11-27) — **DRAFT, AWAITING
+      THE USER'S DECISION.** Nothing below is decided; STEP-M14-290 and
+      the REQ revisions are written only after the user chooses.*
+      - **Measured on the dev host** (details and the per-binary results:
+        docs/FW-1.3.1-DIFFERENCES.md, "Run 2026-11-27 (STEP-M14-280 …)").
+        hem-playground f475f49 in Docker Compose — `app` (node:24-alpine
+        + OpenSSL 3.5), `redis:7.4-alpine`, `caddy:2.10-alpine`, published
+        on 127.0.0.1:80/443 only. Cold build 5.8 s + pull 2.6 s + start
+        0.9 s, first answer 0.2 s later; a warm start on fresh volumes
+        1.0-1.1 s; images 398 MB on disk, 106 MB to download. The `.env`
+        needs two random values and no Encedo secret; without an
+        attestation key pair (`PG_ATT_KEY` / `PG_ATT_CERT`, only the hosted
+        server has the Encedo-issued one) `test_config_live` fails, so a
+        job generates a self-signed pair. TLS: Caddy's local CA, the module
+        chosen by SNI (`https://test.localhost`), `EHEM_TEST_CACERT` = the
+        root (12 h leaves). The firmware gate passes (`v1.3.1-sim`).
+      - **Seeding and clock:** a fresh module is unseeded ("in its box",
+        RTC unset) and its `auth/init` answers 403 until a check-in sets
+        the RTC (OAS 903-905) — which only `api.encedo.com` can answer, so
+        every fresh module costs one outbound check-in before the init;
+        after a reboot the clock returns by check-in (`trusted_ts` on: the
+        SDK's automatic recovery) or from the first login's `iat`
+        (`trusted_ts` off, OAS 741-747 — observed; the playground's
+        challenge `exp` is its server clock, not the uptime clock of the
+        OAS). A container restart is not a power cycle (the boot record is
+        in Redis).
+      - **Init / wipe automatable:** through the attended driver on the
+        local module: check-in + init + verify 10 s; classic or factory
+        wipe → check-in → init → verify 14 s; no human step — only
+        REQ-TEST-007 keeps them attended.
+      - **Suite, same commit:** local (policy `[]`) 24 pass / 2 fail in
+        503 s (23 / 3 before the attestation pair); hosted (policy 0x7)
+        24 / 2 in 756 s — the same two SDK failures (STEP-M14-070 / -180)
+        at the same lines, nothing else differs; the local module ran the
+        policy-off branches the hosted one cannot (the raw-ECDH 403 with
+        the hint and its place in the check order; `/pubkey` and
+        `return_pubkey` ignored). Disruptive on the local module 4 / 4 in
+        75 s.
+      - **CI prototype:** `workflow_dispatch` only, on the throwaway branch
+        `playground-experiment` (never merged; `ci.yml` unchanged): two
+        jobs (policy 0x0 / 0x7), each builds and starts its own module,
+        initialises it in-job with a generated passphrase, runs the
+        integration label once, uploads only the ctest log; no repository
+        secret. **Not yet dispatched** (the user, D27): job time, image
+        caching and the failure modes on a GitHub runner are still open.
+      - **Recommendation (draft):** *self-hosted module per job* for CI
+        (Linux only): no pool, no lock, no secret, both policy branches,
+        and init / wipe become automatable on a module nobody else uses;
+        the **hosted module stays** the developers' target
+        (`./dev test it --virtual`) and the reference for the difference
+        log; a **pool** of hosted modules is not needed for CI and stays
+        deferred (only if the GitHub job proves unworkable — Docker Hub
+        or `api.encedo.com` limits). Optionally a `./dev playground
+        up|down` per developer / agent worktree, which also ends the
+        `hem.lock` contention between parallel steps (phases of this step
+        waited up to 13 min behind another step's suites).
+        - *Concurrency:* a module per job needs no locking; a shared module
+          keeps the cross-process `hem.lock` and is never used by CI; a
+          pool, if ever, needs `RESOURCE_LOCK` per module and
+          run-namespaced labels.
+        - *Secrets:* none — the passphrase, mnemonic and playground keys
+          are generated in the job and die with the runner; the hosted
+          module's passphrase never goes to CI (fork pull requests).
+        - *Labels:* `integration` on both policy legs; `disruptive` — its
+          four binaries `test_storage_live`, `test_notify_register_live`
+          (the one that leaves state at `api.encedo.com`, a broker
+          registration), `test_defrag_start_live` (its accepted 202
+          restarts the module; with `trusted_ts` on the next login needs
+          the SDK's recovery check-in) and `test_keygen_matrix_live` —
+          allowed against the job's own disposable module; never against a
+          hosted or physical module. A reboot before every binary
+          (`EHEM_TEST_REBOOT_EACH=1`, `./dev test it --reboot-each`; not a
+          label member) would be a separate CI item, if wanted.
+        - *`api.encedo.com`:* each job makes the init's check-in plus
+          `test_checkin_live` and `test_notify_session_live` (and with
+          `disruptive` `test_notify_register_live` and the recovery
+          check-in after `test_defrag_start_live`'s restart) — Encedo
+          should agree to CI traffic from GitHub's addresses; a switch
+          that skips the cloud-contacting tests is an option; the init's
+          check-in cannot be avoided (or a pre-seeded
+          module snapshot, or an upstream "clock at boot" option of the
+          playground for local use — both depend on hem-playground).
+        - *Timeouts:* the slowest binary took 101 s hosted / 72 s local
+          (`test_derive_live`); a per-test CTest `TIMEOUT` of 300 s for the
+          live labels (CTest's default is 1500 s) and a 30-45 min job.
+        - *Windows legs:* no live tests — the playground is Linux
+          containers, which GitHub's Windows runners do not run; Windows
+          stays `unit` only.
+      - **Proposed STEP-M14-290 scope (draft):** a `live` job in `ci.yml`
+        (Linux, gcc / wolfSSL, matrix policy 0x0 / 0x7) shaped by the
+        prototype's dispatch results; the in-job init helper committed
+        with its guards — the loopback URL is the one that keeps it off
+        the hosted module (which also reports a `-sim` firmware; the
+        `-sim` check only excludes a physical device), so the committed
+        guard parses the URL with a real URL parser (libcurl's `curl_url`,
+        `CURLUPART_HOST`) instead of the prototype's exact allow-list, and
+        is unit-tested with the userinfo / query / fragment / `[::1]`
+        cases; CTest `TIMEOUT` for the live labels; the REQ revisions
+        below, ARCHITECTURE §9 and tests/README;
+        optionally `./dev playground` and the cloud-test switch. Not in
+        scope: the hosted pool.
+      - **Proposed revisions (draft, §6.2 each):** REQ-TEST-002 — the
+        statement stays (skip when `EHEM_TEST_URL` is unset); the rationale
+        and a criterion change: CI sets `EHEM_TEST_URL` only in the
+        playground job, to a module that job created. REQ-BUILD-002 — CI
+        also runs the `integration` label on Linux against a hem-playground
+        module started in the job (both policies, no repository secret);
+        its last criterion becomes "`integration` / `disruptive` run in CI
+        only against the job's own module, never a hosted or physical
+        one". REQ-TEST-007 — either (a) unchanged: the in-job init is
+        fixture setup, not a test of `ehem_device_init`, and no wipe runs
+        in CI; or (b) a new class: live init / wipe tests allowed only
+        against a disposable module the run itself created (a parsed
+        loopback host — `-sim` firmware alone does not tell a local from a
+        hosted module —, an explicit opt-in variable), attended-only
+        kept for hosted and physical modules. REQ-BUILD-004 — `./dev
+        playground up|down`, if chosen.
   - **Phase 7 — release candidate:** gate step — unit and live suites
     green on the virtual HEM, in CI; `v2.0.0-rc1` through the release
     workflow.
