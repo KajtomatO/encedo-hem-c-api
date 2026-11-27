@@ -117,7 +117,9 @@ API-change list for them (it is the "Migrating from 1.x" section).
 
 *Size:* M.
 
-*Watch item (lead, 2026-11-27, from STEP-M14-180's run):* `test_ext_login_live`'s
+*Watch item — RESOLVED 2026-11-27 by STEP-M14-285 (a test defect: the tamper
+changed only the padding bits of the HS256 tag's last base64url character, one
+run in 16; it now tampers a full-data character):* `test_ext_login_live`'s
 tampered-authreply leg (`tests/integration/test_ext_login_live.c:331`) failed
 once inside a full serialised wolfSSL `./dev test it --virtual` run and passed
 alone twice; the cause was not established. If it fails again in the RC-gate

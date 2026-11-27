@@ -323,16 +323,23 @@ static void test_full_login_roundtrip(void **state)
                                       "system:config", "ehemtest", 1, exp);
     char *token = NULL;
 
-    /* Tampered reply first: flip one signature character → 401 AUTH_FAILED. */
+    /* Tampered reply first: change one signature character → 401
+     * AUTH_FAILED. Not the LAST character: the signature segment is the
+     * 43-character base64url form of a 32-byte HS256 tag, and its last
+     * character carries 4 data bits and 2 padding bits — swapping an
+     * original 'A'..'D' for 'A' / 'B' left the decoded tag unchanged and the
+     * device rightly issued a token (one run in 16; STEP-M14-285). The
+     * second-to-last character carries 6 data bits: 'A' <-> 'B' flips a bit
+     * of the tag's last byte, whatever the original character. */
     {
         size_t n = strlen(authreply);
-        char saved = authreply[n - 1];
-        authreply[n - 1] = (saved == 'A') ? 'B' : 'A';
+        char saved = authreply[n - 2];
+        authreply[n - 2] = (saved == 'A') ? 'B' : 'A';
         assert_int_equal(timed_token(anon, "tampered signature", authreply,
                                      &token), EHEM_ERR_AUTH_FAILED);
         assert_int_equal(ehem_last_error(anon)->http_status, 401);
         assert_null(token);
-        authreply[n - 1] = saved;
+        authreply[n - 2] = saved;
     }
 
     /* ctx binding (1.3.0, DEV-514; OAS 1432-1438): the device recomputes the
