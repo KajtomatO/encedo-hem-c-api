@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-030"]
 evidence:
-  commits: []
+  commits: ["ab11b6b", "cc282b7"]   # start; the implementation (the 1.3.1 cipher binding, ehem_derive_args, crypto_ref HKDF / ChaCha; cherry-picked from m14/060); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, unit (fake transport, `verifies: REQ-OPS-006`): tests/unit/test_cipher.c 9/9 (8/8 before the review fix; test_decrypt_cbc_from_ciphertext added, see the review-fix entry) — test_encrypt_gcm_body_and_shape (mode-0 bodies byte-exact for AES256-GCM + aad, AES128-CBC, CHACHA20-POLY1305 + aad; GCM / ChaCha replies → iv_len 12 / tag_len 16, CBC → iv_len 16 / tag_len 0, bytes compared; 11 reply shapes → PROTOCOL / http 200 with no output: GCM iv 16 and 13, CBC iv 12, CBC and GCM without iv, GCM without tag and with a 15-byte tag, ChaCha without tag and with a 16-byte nonce, a non-base64 iv, no ciphertext), test_encrypt_ecb_shape_and_derived_body (AES128-ECB → ARG, http 0, 0 requests; mode-2 GCM / CBC / ChaCha bodies with pubkey + hkdf_ctx + hkdf_salt, mode 1 ext_kid + hkdf_ctx, mode 2 with neither — a non-NULL pointer with length 0 omits —, the 6-byte `encedo` sent; no `\"ctx\"` / `\"iv\"` member), test_decrypt_body_and_token_share (encrypt + decrypt of one kid = 4 requests, one token; decrypt bodies for GCM iv 12 + tag + aad, GCM iv 16, CBC iv only, ChaCha iv + tag, mode-2 GCM with derive; `plaintext: \"\"` → len 0; 15 iv / tag / CBC-length cases → ARG, http 0, no request), test_cipher_arg_guards (NULL args, bad kid, 12 refused alg strings incl. AES256-ECB / aes256-gcm / AES-GCM / NULL on both calls, msg 0 / 2049 / 2065, aad 257 / NULL-with-length / with CBC, 13 derive cases on both calls — each ARG with http_status 0 asserted (helper assert_arg_http0; the NULL-ctx call ARG only), 0 requests; then aad 256, hkdf_ctx + hkdf_salt 128, msg 2048 and a 2064-byte CBC decrypt sent), test_cipher_device_errors (encrypt and decrypt: 400 / 403 / 404 / 406 / 409 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / DEVICE / STATE / DEVICE, http_status kept); the three wrap cases unchanged plus a 129-byte wrap hkdf_ctx → ARG."
     - "2026-11-27, mutation check (scratchpad step-m14-060/mut, a copy of the tree, gcc): seven edits of src/proto_crypto.c each fail test_cipher — hkdf_ctx sent as `ctx`, hkdf_salt not sent (body asserts in the derived and decrypt cases), the GCM reply iv read as 16 B, the AEAD reply tag not required (three cases), the CBC aad check and the reserved-prefix check removed (test_cipher_arg_guards: `encrypt derive encedo-x: rc=EHEM_ERR_NETWORK`), the 16-byte GCM decrypt iv refused; the restored source 8/8 (mut/summary.txt)."
@@ -246,7 +246,7 @@ acceptance as the virtual HEM shows them.
       rows state the CBC tag rule as the code applies it (tag_len 0, the
       pointer ignored), matching the migration row's "pass ct->iv,
       ct->iv_len, ct->tag, ct->tag_len".
-- [ ] REQ-OPS-006 criteria this step meets ticked with evidence;
+- [x] REQ-OPS-006 criteria this step meets ticked with evidence;
       difference-log rows added; TRACE regenerated.
       — Not ticked: everything but the last clause is done — REQ-OPS-006
       12 of 13 criteria ticked (open: the physical validation,
