@@ -2,7 +2,7 @@
 id: STEP-M14-080
 title: "System status / version / config on 1.3.1 — devid removed, policy / eid_sign / dosprot / cc_mode / logger / defrag / keystore / fwc / blc parsed, EHEM_FLS_* and EHEM_POLICY_* constants, ehem_system_check_firmware, install-cert canonicalises a wrapped chain"
 milestone: M14
-implements: ["REQ-SYS-001", "REQ-SYS-002", "REQ-SYS-004", "REQ-SYS-015"]
+implements: ["REQ-SYS-001", "REQ-SYS-002", "REQ-SYS-004", "REQ-SYS-015", "REQ-TEST-009"]
 traces:
   architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-030"]
@@ -183,3 +183,4 @@ mode).
       evidence (the physical ones stay for STEP-M14-310); REQ-TEST-009's
       test_config_live both-ways run recorded; difference-log rows added;
       TRACE regenerated.
+- [ ] REQ-TEST-009 (carried from STEP-M14-010): with `devid` gone, `test_config_live` runs both ways on the virtual HEM — `EHEM_TEST_HOSTNAME` set (compared) and unset (non-empty, printed) — and its criterion is ticked.

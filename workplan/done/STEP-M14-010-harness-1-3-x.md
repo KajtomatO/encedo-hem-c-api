@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#9-testing-policy", "ARCHITECTURE.md#11-milestones"]
 depends_on: []
 evidence:
-  commits: []
+  commits: ["c350a38", "181b17c"]   # start; the implementation (gate, hostname helper, ./dev --virtual, difference log); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, unit: `tests/unit/test_live_gate` (new; `ehem_add_unit_test`, includes `integration_env.h`; `verifies: REQ-TEST-008`, `supports: REQ-TEST-009`) green. `ehem_test_fw_is_13x` accepts `Encedo nGINE FW v1.3.0`, `… v1.3.1`, `… v1.3.1-DIAG`, `… v1.3.1-DIAG-DEBUG`, `… v1.3.1-sim`, `… v1.3.2-sim` (+ a bare `v1.3.1`, `… v1.3.17`, a trailing blank, `… v1.2.2 then v1.3.1`) and refuses `… v1.2.2-DIAG`, `… v1.2.2`, `… v1.4.0`, `… v1.30.0`, `… v11.3.1`, `… v2.3.1`, `\"\"`, NULL, `garbage` (+ `… v1.3.1 then v1.2.2`, `v1.3`, `v1.3.`, `v1.3.1.4`, `v1.3.1x`, `V1.3.1`, `FWv1.3.1`, `v01.3.1`, `v1.03.1`); `ehem_test_cert_name_matches` (exact, ASCII case-insensitive, a wildcard only as the whole left-most label): 4 accepted, 12 refused vectors. Unit suite 39/39 (was 38). Since the review the wildcard vector uses example names (`*.playground.example` / `m1.playground.example`) — no device's host name is in the file; `grep -rn` for the module's host name over the tree (hem.env and build dirs aside) finds nothing."
     - "2026-11-27, refusal proof against a local stub (scratchpad step010/stub/: fw_stub.py run with `python3 -I`, driver refusal_proof.sh, log refusal_proof.log, per-binary outputs in out/): a python http.server on `http://127.0.0.1:<port>` serves `GET /api/system/version` = `{hwv: 'PPA rev 2.2', fwv: 'Encedo nGINE FW v1.2.2-DIAG'}`, 404 to anything else, and logs method, path and whether an Authorization header came. (1) All 24 binaries (21 integration + 3 disruptive; EHEM_ALLOW_DISRUPTIVE=1, a dummy passphrase): exit 1 with `[firmware-gate] target firmware \"Encedo nGINE FW v1.2.2-DIAG\" is not 1.3.x — the encedo-hem 2.x live suite refuses it (EHEM_TEST_ANY_FIRMWARE=1 overrides)`; the stub saw exactly 24 x `GET /api/system/version auth=no`. (2) The same with EHEM_TEST_REBOOT_EACH=1: exit 1 x 24, again 24 x the version GET only — no login, no reboot. (3) EHEM_TEST_ANY_FIRMWARE=1, no passphrase (test_notify_session_live left out: past the gate it goes to the Encedo broker): 23 binaries print `[firmware-gate] disabled by EHEM_TEST_ANY_FIRMWARE`; the 20 passphrase-gated ones then exit 77 without a request; the stub saw only test_checkin_live's own `GET /api/system/checkin` and test_system_live's own `GET /api/system/status` (both then exit 1 on the stub's 404; test_keygen_matrix_live's setup fails without a passphrase before any request) — no version GET, the gate sent nothing. (4) A closed local port (test_system_live, test_config_live, test_storage_live): exit 1, `[firmware-gate] GET /api/system/version on \"http://127.0.0.1:<port>\" failed: EHEM_ERR_UNREACHABLE (/api/system/version: Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server) — the configured target is unusable` — not 77. (5) EHEM_TEST_URL unset: exit 77 with the skip message, nothing to contact. hem.env was not sourced by the driver; the physical unit was not contacted."
@@ -222,7 +222,7 @@ the device config body); the log carries findings only.
       tests_backend_free, consumer_interface, subdir_consumer); MinGW cross
       `x86_64-w64-mingw32-gcc -fsyntax-only` clean for one integration test
       source (the header is compiled on the Windows legs).
-- [ ] `implements:` tags kept or added for REQ-BUILD-004 (`dev`) and
+- [x] `implements:` tags kept or added for REQ-BUILD-004 (`dev`) and
       REQ-TEST-005 (`dev:230`, the reboot helper); REQ-TEST-008 / 009 /
       BUILD-004 / TEST-005 criteria ticked with evidence; TRACE regenerated
       (`scripts/trace/trace_gen.py requirements/TRACE.md`, prose in
@@ -237,4 +237,9 @@ the device config body); the log carries findings only.
       summary on the final tree is clean (evidence). Unticked until the
       TRACE regeneration itself, which §5.4 step 8 places after the move
       to `done/` — the lead's `[STEP-M14-010] done; TRACE` commit, with
-      trace_cfg.py's prose and the status transitions.)*
+      trace_cfg.py's prose and the status transitions.)* *(2026-11-27, done
+      commit: REQ-TEST-008 / 009 approved → implemented, REQ-BUILD-004
+      needs-reverify → implemented; the open criteria are carried by
+      STEP-M14-080 (REQ-TEST-009), STEP-M14-300 (REQ-BUILD-004) and
+      STEP-M14-310 (REQ-TEST-008 / 009), each listing the REQ; TRACE
+      regenerated.)*
