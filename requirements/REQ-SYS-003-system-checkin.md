@@ -78,36 +78,103 @@ generic table. The challenge's `csn` claim now appears only with a loaded
 certificate and a host name `<name>.ence.do` (OAS 1833-1835, REQ-SYS-006).
 
 **Acceptance criteria:**
-- [ ] `ehem_system_checkin(ctx, &out)` performs the three legs with verbatim
+- [x] `ehem_system_checkin(ctx, &out)` performs the three legs with verbatim
       body relay and correct Content-Type (unit test via fake transport
-      asserting the full request sequence).
-- [ ] Leg 2 goes to the configured cloud URL with TLS verification forced on;
+      asserting the full request sequence). — 2026-11-27 (re-verified on the
+      rev-2 tree, STEP-M14-090): `tests/unit/test_checkin.c`
+      `test_checkin_happy_flow` (GET challenge → POST to
+      `EHEM_DEFAULT_CHECKIN_URL` with the challenge body verbatim and
+      `Content-Type: application/json` → POST the cloud body verbatim to
+      `/api/system/checkin`, also with `Content-Type: application/json`;
+      3 requests), `test_checkin_custom_cloud_url`.
+- [x] Leg 2 goes to the configured cloud URL with TLS verification forced on;
       legs 1/3 may run with relaxed verification only inside this flow (unit
-      test asserts the per-request TLS override values).
-- [ ] `ehem_checkin_info` fields are optional (tolerant parsing);
-      `ehem_checkin_result_free(NULL)` is a no-op; ASan/LSan clean.
-- [ ] Rev 2 (unit, tests/unit/test_checkin.c): leg 3 `{"status":"OK",
+      test asserts the per-request TLS override values). — 2026-11-27
+      (re-verified, STEP-M14-090): `test_checkin_happy_flow` (legs 1 / 3
+      `EHEM_TLS_REQ_RELAX`, leg 2 `EHEM_TLS_REQ_VERIFY`),
+      `test_checkin_custom_cloud_url` (the `checkin_url` option); the
+      recovery's retry runs under `EHEM_TLS_REQ_DEFAULT` (`test_auto_recovery`).
+- [x] `ehem_checkin_info` fields are optional (tolerant parsing);
+      `ehem_checkin_result_free(NULL)` is a no-op; ASan/LSan clean. —
+      2026-11-27 (re-verified, STEP-M14-090): an unknown member ignored and
+      `newuis` absent (`test_checkin_happy_flow`), `newcrt` absent → NULL
+      (`test_checkin_cert_updated_from_newcrt`), `test_result_free_null_safe`;
+      `./dev test asan` 48/48 (ASan / LSan clean, the new leg-error and
+      recovery paths included).
+- [x] Rev 2 (unit, tests/unit/test_checkin.c): leg 3 `{"status":"OK",
       "newcrt":"OK"}` → `cert_updated` true; `{"status":"OK",
       "newcrt":"ERROR"}` → `cert_updated` false with `newcrt` "ERROR";
       `{"status":"OK"}` → false with `newcrt` NULL; `{"status":"???"}` is
       passed through (the 1.x fixture `CHECKIN_OK` with placeholder values
-      is replaced by these).
-- [ ] Rev 2 (unit): a 409 on leg 1 or on leg 3 → `EHEM_ERR_STATE` with
+      is replaced by these). — 2026-11-27 (STEP-M14-090):
+      `test_checkin_cert_updated_from_newcrt` — the four rows as stated,
+      plus `{"status":"R","newcrt":"OK"}` → true and `{"status":"L",
+      "newcrt":""}` → false (an empty answer is not "OK"); `CHECKIN_OK` is
+      now `{"status":"OK","newcrt":"OK",…}` (`test_checkin_happy_flow`:
+      `cert_updated` true); `src/proto_system.c` `parse_checkin`
+      (`implements: REQ-SYS-003`): `cert_updated = (newcrt != NULL &&
+      strcmp(newcrt, "OK") == 0)`.
+- [x] Rev 2 (unit): a 409 on leg 1 or on leg 3 → `EHEM_ERR_STATE` with
       http_status 409 and no further leg; a device 400 / 401 on leg 3 →
       `EHEM_ERR_ARG` / `EHEM_ERR_AUTH_FAILED` (REQ-API-013); a cloud 409
       or 503 on leg 2 → `EHEM_ERR_DEVICE` (generic table); `ehem_last_error`
-      detail names the leg.
-- [ ] Rev 2: include/ehem/system.h documents `cert_updated` = `newcrt`
+      detail names the leg. — 2026-11-27 (STEP-M14-090):
+      `test_checkin_leg_errors` — eight rows, each asserting the rc, the
+      `http_status`, the request count (= the failing leg's number: no
+      further leg: the reply queued for it is never consumed), `*out` NULL,
+      `tls_expired` 0 and the whole detail: leg 1 409 / leg 3 409 → STATE
+      "system/checkin leg 1 (device challenge): /api/system/checkin: HTTP
+      409 (device state: …)" / "… leg 3 (device apply): …"; leg 3 400 → ARG
+      "… HTTP 400 (rejected input)", 401 → AUTH_FAILED "… HTTP 401
+      (authentication)"; leg 2 409 / 503 → DEVICE "system/checkin leg 2
+      (cloud relay): https://api.encedo.com/checkin: HTTP 409" / "503" with
+      the cloud's body kept in `device_payload`; leg 3 without a reply (the
+      remote-wipe case) → NETWORK "… leg 3 (device apply):
+      /api/system/checkin: <transport detail>"; an expired CLOUD
+      certificate on leg 2 → NETWORK "system/checkin leg 2 (cloud relay):
+      https://api.encedo.com/checkin: certificate has expired" with
+      `tls_expired` 0 (the flag means the device certificate,
+      `include/ehem/ehem.h`; the row fails when the leg-2 verdict is kept).
+      The leg is named by `ehem_system_checkin` only (`name_failed_leg`,
+      `src/proto_system.c`); the internal recoveries keep embedding the
+      check-in's own record.
+- [x] Rev 2: include/ehem/system.h documents `cert_updated` = `newcrt`
       "OK" (applied after a reboot), the `status` values, the `W` no-reply
       case and the RTC window; the 1.2.2 "never installs it" note on
-      `newcrt_chain` is replaced (REQ-SYS-006).
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      `newcrt_chain` is replaced (REQ-SYS-006). — 2026-11-27
+      (STEP-M14-090): `ehem_checkin_info` — `status` (OK / L / W / R / B /
+      U / ???, the `W` reply-less wipe → `EHEM_ERR_NETWORK`, reported also
+      with `trusted_backend` off), `newcrt` (OK = replaced or already
+      current, served after a reboot; the ERROR causes of OAS 10304-10314),
+      `cert_updated` (exactly "OK"; the 1.x meaning noted), `newcrt_chain`
+      (1.3.1 installs it itself; kept for inspection and a manual install),
+      `current_serial` (the 1.3.1 `csn` rule); `ehem_system_checkin` — the
+      leg-3 order (action → certificate → reply → RTC), the RTC window
+      1631050000 < iat < 4102444800, no reboot, the leg-named detail, the
+      device / cloud status mapping and the cloud leg's expired certificate
+      (`tls_expired` 0); docs/API-GUIDE.md module row and a "Migrating from
+      1.x" row.
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
       tests/integration/test_checkin_live.c completes the three legs
       against the virtual HEM and the configured cloud URL → `EHEM_OK`,
       `status` "OK"; `cert_updated` is consistent with `newcrt`; the leaf
       CN pin `my.ence.do` is replaced by the REQ-TEST-009 host-name rule;
       whether the virtual HEM's challenge carries `csn` is logged in
-      docs/FW-1.3.1-DIFFERENCES.md.
+      docs/FW-1.3.1-DIFFERENCES.md. — 2026-11-27 (STEP-M14-090, `v1.3.1-sim`,
+      the default cloud URL `https://api.encedo.com/checkin`, under the
+      hem.lock): `test_checkin_roundtrip` now asserts `status` "OK" and
+      `cert_updated` == (`newcrt` == "OK") and prints status / newcrt /
+      cert_updated / the `csn` presence — green alone (gcc / wolfSSL
+      21:57Z, about 2 s; OpenSSL 22:12Z) and in `EHEM_TEST_REPEAT=1 ./dev
+      test it --virtual` (26 / 26, 21:57-22:10Z): `status` OK, no `newcrt`
+      (the cloud delivered none) → `cert_updated` false, `newuis` echoed, no
+      `csn`; the leaf identity check follows REQ-TEST-009 since
+      STEP-M14-010 (EHEM_TEST_HOSTNAME, else the device's configured name —
+      not reached here: no chain delivered). Difference log: the rows
+      "`GET /api/system/checkin` — the `csn` claim" (absent: the module's
+      TLS is the playground front end's, the firmware reads the serial from
+      its own HTTPS server, httpsd.c:491-493) and "`POST /api/system/checkin`
+      — the reply".
 - [ ] Physical validation (STEP-M14-310): a check-in on the physical
       1.3.1 device; when the cloud delivers a certificate, `newcrt` "OK" →
       `cert_updated` true, and after `ehem_system_reboot` the device serves

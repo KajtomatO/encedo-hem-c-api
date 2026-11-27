@@ -189,7 +189,14 @@ typedef struct ehem_options {
      * A performed refresh is reported by ehem_cert_refreshed(). A failed
      * check-in returns the original TLS error; one the device refuses with
      * 409 (busy with a software install or the post-init disk format)
-     * returns EHEM_ERR_STATE, http_status 409 (tls_expired stays 1).
+     * returns EHEM_ERR_STATE, http_status 409 (tls_expired stays 1). When
+     * the check-in completes but the retry still meets the expired
+     * certificate — firmware 1.3.x serves a renewed certificate only after
+     * a reboot — the original TLS error returns (tls_expired 1) with a
+     * detail naming what the check-in delivered: "the device accepted the
+     * renewed certificate; reboot required to apply (ehem_system_reboot)",
+     * "the device refused the delivered certificate" or "the cloud
+     * delivered no certificate". The SDK never reboots the device itself.
      */
     int            no_auto_checkin;     /* 0 = automatic recovery on (default) */
     const char    *checkin_url;         /* cloud check-in endpoint override;

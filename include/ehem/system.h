@@ -247,25 +247,55 @@ EHEM_API ehem_rc ehem_system_check_firmware(ehem_ctx *ctx,
                                             ehem_version_info **out);
 
 /*
- * Result of the check-in handshake (filled by ehem_system_checkin()). The
- * device reports what the cloud response delivered; all fields are optional
- * strings (NULL when absent — tolerant parsing, firmware variants differ).
+ * Result of the check-in handshake (filled by ehem_system_checkin()): the
+ * device's leg-3 reply (firmware 1.3.x SystemCheckinReply) plus what the SDK
+ * read from the other two legs. Every string is optional (NULL when absent —
+ * tolerant parsing; the contract requires only `status`, the SDK nothing).
  */
 typedef struct ehem_checkin_info {
-    char *status;   /* general check-in status */
-    char *newcrt;   /* TLS certificate update status ("OK"/"ERROR") */
-    char *newfws;   /* available firmware update info */
-    char *newuis;   /* available Manager UI update info */
-    bool  cert_updated;  /* derived: newcrt present and non-empty */
+    char *status;   /* the remote action the cloud reply decoded to: "OK" (no
+                     * action), "L" (remote lock: FLS EHEM_FLS_REMOTE_LOCK and
+                     * a new session key until power-up — every token dies),
+                     * "W" (wipe — never seen here when the device option
+                     * trusted_backend is on: the device wipes BEFORE it
+                     * replies, so leg 3 gets no HTTP response and the call
+                     * returns the transport error, EHEM_ERR_NETWORK, while
+                     * it wipes and reboots), "R" (report: no action), "B"
+                     * (remote soft brick: EHEM_FLS_SOFT_BRICK), "U" (force
+                     * upgrade: no action in firmware 1.3.1) or "???" (the
+                     * reply matched no action); reported also when
+                     * trusted_backend is off, which then runs none. Another
+                     * string is passed through. */
+    char *newcrt;   /* the device's answer to a certificate the cloud
+                     * delivered — absent when the cloud sent none: "OK" = the
+                     * stored certificate was replaced, or already has the
+                     * delivered leaf's serial (nothing to do); the HTTPS server
+                     * uses a replaced certificate only after a reboot
+                     * (ehem_system_reboot); "ERROR" = refused: the device was
+                     * busy or out of memory, the certificate did not decode,
+                     * names another host or does not match the stored TLS key,
+                     * there is no stored certificate DNS:<hostname> to
+                     * replace, or the save / delete failed */
+    char *newfws;   /* echo of the cloud's `newfws` claim (available firmware
+                     * update info) */
+    char *newuis;   /* PPA only: echo of the cloud's `newuis` claim (available
+                     * Manager UI update info) */
+    bool  cert_updated;  /* derived: true exactly when `newcrt` is "OK" — the
+                          * delivered certificate is accepted and applies at the
+                          * next reboot; false for "ERROR", another value or no
+                          * `newcrt` (encedo-hem 1.x: true for any non-empty
+                          * newcrt, "ERROR" included) */
 
     /*
      * REQ-SYS-006 — the certificate the cloud DELIVERED, harvested from the
-     * leg-2 `checked` JWT's `newcrt` claim (base64 DER certificate chain),
-     * NULL when the cloud sent none. Distinct from `newcrt` above, which is the
-     * device's leg-3 status string. Firmware v1.2.2 acknowledges the claim but
-     * never installs it (REQ-SYS-003 root cause), so this is what a caller
-     * feeds to ehem_system_config_install_cert() to rotate the cert manually
-     * (hem-tool cert-install — encedo-hem-tool, its REQ-TOOL-003).
+     * leg-2 `checked` JWT's `newcrt` claim (base64 DER certificate chain, leaf
+     * first; may be line-wrapped), NULL when the cloud sent none. Distinct
+     * from `newcrt` above, which is the device's leg-3 answer to it. Firmware
+     * 1.3.1 installs the chain itself (`newcrt` "OK"); the harvested copy is
+     * kept for inspection (ehem_cert_inspect) and for a manual install with
+     * ehem_system_config_install_cert() when the device refused it — e.g. it
+     * had no stored certificate to replace (hem-tool cert-install —
+     * encedo-hem-tool, its REQ-TOOL-003).
      */
     char *newcrt_chain;
 
@@ -273,9 +303,11 @@ typedef struct ehem_checkin_info {
      * The serial number (uppercase hex, no separators) of the certificate the
      * device currently serves, taken from the leg-1 `check` JWT's `csn` claim
      * — the same value the cloud uses to detect a stale cert. NULL when the
-     * device reported none (no cert loaded, or hostname outside the default
-     * TLD). Compare against the harvested leaf's serial (ehem_cert_inspect on
-     * newcrt_chain) to decide whether a delivered cert is already installed.
+     * device reported none: firmware 1.3.1 sends `csn` only while a TLS
+     * certificate is loaded in its HTTPS server AND its host name is
+     * `<name>.ence.do`. Compare against the harvested leaf's serial
+     * (ehem_cert_inspect on newcrt_chain) to decide whether a delivered cert
+     * is already installed.
      */
     char *current_serial;
 } ehem_checkin_info;
@@ -292,9 +324,32 @@ typedef struct ehem_checkin_info {
  * it automatically on an expired-certificate failure unless
  * ehem_options.no_auto_checkin is set.
  *
+ * What leg 3 does on the device (firmware 1.3.1): it runs the remote action
+ * (`status`, only with the device option trusted_backend on), then the
+ * certificate renewal (`newcrt`, also with trusted_backend off), replies,
+ * and only then sets the RTC from the cloud's `iat` — when 1631050000 <
+ * iat < 4102444800; a check-in outside that window leaves the clock alone.
+ * A renewed certificate is served after the next reboot: this call never
+ * reboots (see ehem_checkin_info.newcrt).
+ *
  * On success writes *out (caller frees with ehem_checkin_result_free) and
  * returns EHEM_OK; otherwise returns an ehem_rc, leaves *out NULL, and
- * records detail on the context.
+ * records detail on the context — prefixed with the leg that failed
+ * ("system/checkin leg 1 (device challenge): ...", "leg 2 (cloud relay)",
+ * "leg 3 (device apply)"), no further leg sent. The device legs map through
+ * the device table: a 409 on leg 1 or leg 3 (busy — software install or
+ * PPA disk format) → EHEM_ERR_STATE, http_status 409; on leg 3 a 400 (body
+ * not JSON, `checked` missing, the `status` claim malformed) → EHEM_ERR_ARG
+ * and a 401 (the cloud reply's signature, header, `iss` or single-use `jti`
+ * nonce refused) → EHEM_ERR_AUTH_FAILED. The cloud leg keeps the generic
+ * table: its 401 → EHEM_ERR_AUTH_FAILED, 403 → EHEM_ERR_SCOPE_DENIED, 404 →
+ * EHEM_ERR_NOT_FOUND, any other 4xx / 5xx (a 409 or 503 included) →
+ * EHEM_ERR_DEVICE; a cloud certificate that has expired fails leg 2 with the
+ * transport's rc (EHEM_ERR_NETWORK) and ehem_error.tls_expired 0 — that flag
+ * means the DEVICE certificate (this call runs the device legs without
+ * certificate verification). A remote wipe ("W" with trusted_backend on)
+ * ends leg 3 without a reply: EHEM_ERR_NETWORK.
+ * implements: REQ-SYS-003
  */
 EHEM_API ehem_rc ehem_system_checkin(ehem_ctx *ctx, ehem_checkin_info **out);
 
@@ -678,52 +733,112 @@ EHEM_API ehem_rc ehem_system_defrag_start(ehem_ctx *ctx, bool *started,
 EHEM_API void ehem_defrag_report_free(ehem_defrag_report *report);
 
 /* ==========================================================================
- * Self-test (authenticated; the firmware checks no scope — the SDK requests
- * "system:config" and shares that token).
+ * Self-test (authenticated; scope exactly "system:config" on an initialised
+ * device — the token shared with the configuration calls).
  * implements: REQ-SYS-007
  * ========================================================================== */
 
 /*
- * Result of ehem_system_selftest(). `fls_state` is the device's own health
- * verdict (0 = nominal) and the one field the SDK requires in the response;
- * everything else parses tolerantly:
- *   - kat_busy is only emitted while a KAT run is in progress → false when
- *     absent;
+ * Result of ehem_system_selftest() (firmware 1.3.x SystemSelftestReply).
+ * `fls_state` is the device's own health verdict (0 = nominal) and the one
+ * field the SDK requires in the response; everything else parses tolerantly
+ * (the contract also requires cc_mode, fls_raw and repo_stats — the SDK
+ * parses them optional):
+ *   - kat_busy is only emitted when a KAT run was already in progress →
+ *     false when absent;
  *   - se_state (ATECC608 secure-enclave status) is PPA-build-only → -1 when
  *     absent;
+ *   - cc_mode / fls_raw → -1 each when absent;
+ *   - has_selftests is true when the reply carries the `selftests` object;
+ *     a member it lacks reads false, and all four st_* are false without it;
  *   - the repo_* fields mirror the response's repo_stats block — the ONLY
- *     place key-slot usage is visible (status does not carry it) → -1 each
- *     when the block is absent.
- * Timestamps are unix seconds, retro-adjusted by the firmware when the RTC
- * was set after a pre-clock run.
+ *     place key-storage usage is visible (status does not carry it) → -1
+ *     each when the block is absent. The ranges of a broken key chain
+ *     (ehem_system_status() keystore "broken") are skipped and not counted.
+ * Timestamps are unix seconds (0 = none since power-up), moved to wall time
+ * by the firmware once the RTC is set after a pre-clock run.
+ * Library-allocated (it may grow in a 2.x minor — never size it): free with
+ * ehem_selftest_free().
  */
 typedef struct ehem_selftest_info {
-    int64_t fls_state;            /* current fail-state after THIS run, EHEM_FLS_*
-                                   * bits; 0 = OK */
+    int64_t fls_state;            /* FLS state after THIS call's synchronous
+                                   * tests, EHEM_FLS_* bits; 0 = OK. Sticky:
+                                   * every bit set since power-up, and the
+                                   * result of the last FINISHED KAT */
     int64_t selftest_ts;          /* timestamp of this run */
-    int64_t last_selftest_ts;     /* previous run */
-    int64_t last_fls_state;       /* fail-state at the previous run (EHEM_FLS_*) */
-    int64_t last_entropytest_ts;  /* most recent entropy self-test */
-    int64_t last_kat_ts;          /* most recent known-answer-test pass */
-    bool    kat_busy;             /* a KAT run is in progress (absent→false) */
+    int64_t last_selftest_ts;     /* the previous on-demand run (0 = none) */
+    int64_t last_fls_state;       /* FLS state before this run (EHEM_FLS_*) */
+    int64_t last_entropytest_ts;  /* the last entropy (TRNG) test */
+    int64_t last_kat_ts;          /* the last known-answer-test (KAT) run */
+    bool    kat_busy;             /* a KAT run was already in progress when
+                                   * the call arrived, so this call did not
+                                   * start another (absent → false) */
     int64_t se_state;             /* ATECC608 status; -1 when absent (EPA) */
-    int64_t repo_total;           /* keys in the repository; -1 when absent */
-    int64_t repo_deleted;         /* logically deleted slots */
-    int64_t repo_invalid;         /* slots flagged invalid */
-    int64_t repo_fragmented;      /* slots awaiting compaction */
-    int64_t repo_freeslots;       /* free slots remaining */
+    int64_t repo_total;           /* live key records that pass their check;
+                                   * -1 when absent */
+    int64_t repo_deleted;         /* deleted records (space a reclaim frees,
+                                   * ehem_system_defrag_check) */
+    int64_t repo_invalid;         /* records that do not verify */
+    int64_t repo_fragmented;      /* the deleted records' space as an integer
+                                   * percentage of all walked records' space
+                                   * (0 when nothing was walked) */
+    int64_t repo_freeslots;       /* free 32-byte chunks after the end of the
+                                   * key log */
+
+    /* Firmware 1.3.x (added in encedo-hem 2.0.0). */
+    int64_t cc_mode;              /* the CC-mode mask (as
+                                   * ehem_status_info.cc_mode): a set bit =
+                                   * that runtime test is disabled — 0x01 KAT,
+                                   * 0x02 TRNG, 0x04 temperature, 0x08
+                                   * integrity (the EHEM_FLS_* positions);
+                                   * 0 = CC mode, every test on; -1 when
+                                   * absent */
+    int64_t fls_raw;              /* every failure since power-up, also of
+                                   * the tests cc_mode disables (they do not
+                                   * set fls_state) — EHEM_FLS_* bits; not the
+                                   * configuration CRC failure, which sets
+                                   * EHEM_FLS_INTEGRITY in fls_state only; -1
+                                   * when absent */
+    bool    has_selftests;        /* the reply carries `selftests`; each st_*
+                                   * is then true = that test runs at runtime
+                                   * and sets FLS, false = disabled by cc_mode
+                                   * (all false when has_selftests is false) */
+    bool    st_kat;               /* the known-answer tests (KAT) */
+    bool    st_trng;              /* the TRNG test */
+    bool    st_temp;              /* the temperature test */
+    bool    st_integrity;         /* the integrity test */
 } ehem_selftest_info;
 
 /*
- * Run the device self-test battery and read the result:
- * GET /api/system/selftest. SIDE EFFECT BY DESIGN: every call synchronously
- * re-runs the full battery (KAT, entropy, FLS) on the device — do not poll
- * this in a tight loop. The firmware accepts any valid bearer (no scope
- * check); the SDK requests "system:config".
+ * Run the device self-tests and read the result: GET /api/system/selftest.
+ * SIDE EFFECT BY DESIGN (firmware 1.3.x): every call re-runs all self-tests,
+ * also those cc_mode disables (their failures go to fls_raw only). The TRNG,
+ * temperature, policy, key-repository and configuration-CRC tests run
+ * synchronously in the call — the repository test holds the key-storage lock
+ * while it reads every record, so key operations wait; the KAT runs in a
+ * background task: a call made while no KAT runs starts one (its result
+ * reaches fls_state at a later call), a call made while one runs reports
+ * kat_busy and starts none. Do not poll this in a tight loop.
+ *
+ * Access: on an initialised device the firmware demands the exact scope
+ * "system:config" (any role; another scope → 403, audit-logged), which the
+ * SDK requests. The firmware needs no token on a device that is not
+ * initialised, but this binding always acquires a "system:config" bearer
+ * first, so it needs an initialised device: with no credential retained
+ * (no ehem_login) it returns EHEM_ERR_AUTH_EXPIRED and sends nothing; after
+ * ehem_login() on a device that is not initialised the token acquisition
+ * meets the device's 409 → EHEM_ERR_STATE, and the self-test is not sent.
+ * Plain HTTP allowed.
  *
  * On success writes *out (caller frees with ehem_selftest_free) and returns
- * EHEM_OK. A response without `fls_state` is EHEM_ERR_PROTOCOL; 401 maps per
- * REQ-AUTH-003; 500 → EHEM_ERR_DEVICE.
+ * EHEM_OK; otherwise returns an ehem_rc, leaves *out NULL and records detail
+ * on the context. A response without `fls_state` is EHEM_ERR_PROTOCOL.
+ * Device statuses: 409 → EHEM_ERR_STATE, http_status 409 — the device is busy
+ * (software install or PPA disk format, checked before the token) or another
+ * on-demand run is in progress (checked after the scope; one run at a time, a
+ * second call is refused, not queued — the SDK does not retry it: repeat the
+ * call later); 403 → EHEM_ERR_SCOPE_DENIED; 401 → the shared re-login rule
+ * (REQ-AUTH-003); 500 → EHEM_ERR_DEVICE.
  */
 EHEM_API ehem_rc ehem_system_selftest(ehem_ctx *ctx, ehem_selftest_info **out);
 

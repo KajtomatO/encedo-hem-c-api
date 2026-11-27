@@ -150,16 +150,38 @@ so the live proof is physical (STEP-M14-310).
       the classifier check runs inside the two Linux package steps of
       package.sh (wolfSSL build on ports 8443/8444, OpenSSL build on
       8445/8446), both green.)*
-- [ ] Rev 6 (STEP-M14-090): the automatic recovery runs its internal
+- [x] Rev 6 (STEP-M14-090): the automatic recovery runs its internal
       check-in with a result and, when the retry still fails on the expired
       certificate, returns the original error with the detail for leg-3
       `newcrt` "OK", "ERROR" and absent as stated above — three unit cases
       (`tests/unit/test_checkin.c`, next to `test_device_still_serves_old_cert`)
       asserting the rc, `tls_expired` 1, `ehem_cert_refreshed()` false and
-      the detail text.
-- [ ] Rev 6: in every recovery sequence (success, still-expired, failed
+      the detail text. — 2026-11-27: `test_device_still_serves_old_cert`
+      (`newcrt` OK), `test_still_expired_cert_refused` (ERROR),
+      `test_still_expired_no_cert_delivered` (absent), each through
+      `run_still_expired`: `EHEM_ERR_NETWORK`, `tls_expired` 1,
+      `http_status` 0, `ehem_cert_refreshed()` false, five requests (status,
+      the three legs, the retry on a fresh connection) and the whole detail
+      "/api/system/status: certificate has expired; check-in completed: the
+      device accepted the renewed certificate; reboot required to apply
+      (ehem_system_reboot)" / "…; check-in completed, but the device refused
+      the delivered certificate" / "…; check-in completed, but the cloud
+      delivered no certificate". `src/proto_common.c` (`implements:
+      REQ-NET-005`): `ehem_checkin_run(ctx, 1, &delivered)` and
+      `recovery_outcome()` (OK = `cert_updated`; any other present value
+      reads as refused); the single retry, the recursion guard, the opt-out
+      and `cert_refreshed` unchanged (`test_auto_recovery`,
+      `test_recursion_guard`, `test_auto_recovery_optout` green as before).
+- [x] Rev 6: in every recovery sequence (success, still-expired, failed
       check-in) the fake transport sees no reboot request — the recovery
-      never calls `/api/system/reboot` (unit, request paths asserted).
+      never calls `/api/system/reboot` (unit, request paths asserted). —
+      2026-11-27 (STEP-M14-090): `assert_no_reboot()` walks every captured
+      request path in `test_auto_recovery` (success), the three still-expired
+      cases (a reply queued after the retry stays unconsumed: exactly five
+      requests), `test_recovery_failure_reports_original` (failed check-in),
+      `test_recovery_checkin_409_state` (busy check-in) and
+      `test_recursion_guard`; also after explicit check-ins that return
+      `newcrt` OK (`test_checkin_cert_updated_from_newcrt`).
 - [ ] Physical validation (STEP-M14-310): on the physical 1.3.1 device
       with an expired certificate (when one occurs or can be arranged), a
       request under system trust triggers the recovery and reports

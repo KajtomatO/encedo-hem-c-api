@@ -3,7 +3,10 @@
  * cloud verify → device apply, against the configured live HEM
  * (EHEM_TEST_URL).
  *
- * verifies: REQ-SYS-003 (live), REQ-TEST-002 (gating), REQ-TEST-009 (the
+ * verifies: REQ-SYS-003 (live: the three legs → EHEM_OK, status "OK",
+ *           cert_updated consistent with newcrt; status / newcrt /
+ *           cert_updated and whether the challenge carried `csn` printed),
+ *           REQ-TEST-002 (gating), REQ-TEST-009 (the
  *           harvested leaf's identity is compared with EHEM_TEST_HOSTNAME,
  *           else with the host name the device's config reports in the same
  *           run, by the device's rule — never with a pinned name; skipped
@@ -90,20 +93,33 @@ static void test_checkin_roundtrip(void **state)
                  ehem_rc_str(rc), ehem_last_error(ctx)->message);
     }
     assert_non_null(res);
-    /* Fields are firmware-dependent; the round-trip completing is the test.
-     * Print what came back so the run log documents the live shape. */
-    print_message("checkin: status=%s newcrt=%s newfws=%s newuis=%s\n",
+    /* Print what came back so the run log documents the live shape. */
+    print_message("checkin: status=%s newcrt=%s cert_updated=%d newfws=%s "
+                  "newuis=%s\n",
                   res->status ? res->status : "(absent)",
                   res->newcrt ? res->newcrt : "(absent)",
+                  (int)res->cert_updated,
                   res->newfws ? res->newfws : "(absent)",
                   res->newuis ? res->newuis : "(absent)");
+    /* REQ-SYS-003 rev 2: firmware 1.3.x always sends `status` — "OK" when the
+     * cloud reply carries no remote action (the test module's normal case);
+     * cert_updated is exactly newcrt "OK" (D17). `newcrt` is cloud-gated —
+     * absent unless the cloud delivers a certificate (a stale stored one) —
+     * so its OK / ERROR semantics are unit-proven (test_checkin). */
+    assert_non_null(res->status);
+    assert_string_equal(res->status, "OK");
+    assert_int_equal(res->cert_updated ? 1 : 0,
+                     (res->newcrt != NULL && strcmp(res->newcrt, "OK") == 0)
+                         ? 1 : 0);
 
     /* REQ-SYS-006 (live): the cloud delivers a chain; its leaf is issued for
      * the device's host name and its serial is what skip-if-current compares
      * against the device's current serial (leg-1 csn). Both are optional on
      * the wire (firmware/broker variants), so assert only when present — and
      * print them for the run log. */
-    print_message("harvest: current_serial=%s newcrt_chain=%s\n",
+    print_message("harvest: challenge csn %s, current_serial=%s "
+                  "newcrt_chain=%s\n",
+                  res->current_serial ? "present" : "absent",
                   res->current_serial ? res->current_serial : "(absent)",
                   res->newcrt_chain ? "(present)" : "(absent)");
     if (res->newcrt_chain != NULL) {

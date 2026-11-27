@@ -29,8 +29,15 @@
  *           REQ-SYS-022 (EHEM_WIPE_FACTORY: exactly {"wipeout":"factory"},
  *           the same scope, session drop and 400 / 403 / 409 mapping, sent
  *           over http://),
- *           REQ-SYS-007 (selftest: full/minimal shapes, kat_busy/se_state/
- *           repo_stats defaults, missing fls_state → PROTOCOL),
+ *           REQ-SYS-007 (selftest: the OAS 1.3.1 example with cc_mode /
+ *           fls_raw / selftests, a cc_mode 2 reply with the TRNG test
+ *           disabled, the minimal shape — kat_busy false, se_state /
+ *           cc_mode / fls_raw / repo_* -1, has_selftests false —, missing
+ *           fls_state → PROTOCOL, 409 → STATE after one request (no
+ *           retry), 403 → SCOPE_DENIED naming system:config; the bearer
+ *           always acquired first — no login → AUTH_EXPIRED with no
+ *           request, the login challenge's 409 → STATE with no self-test
+ *           sent),
  *           REQ-SYS-011 (attestation: crt vs csr+key shapes, missing genuine
  *           → PROTOCOL, 500 atecc_N payload preserved),
  *           REQ-SYS-008 (shutdown: empty-200 success + full cache drop, 409
@@ -1153,6 +1160,20 @@ static void test_wipeout_other_2xx(void **state)
 /* selftest (REQ-SYS-007)                                                     */
 /* -------------------------------------------------------------------------- */
 
+/* OAS 1.3.1 1761-1771 — the selftest example (PPA, CC mode, every test on). */
+static const char SELFTEST_OAS[] =
+    "{\"last_selftest_ts\":0,\"last_fls_state\":0,"
+    "\"last_entropytest_ts\":1792922000,\"last_kat_ts\":1792922000,"
+    "\"fls_state\":0,\"selftest_ts\":1792922400,\"cc_mode\":0,\"fls_raw\":0,"
+    "\"selftests\":{\"kat\":true,\"trng\":true,\"temp\":true,"
+    "\"integrity\":true},"
+    "\"repo_stats\":{\"total\":12,\"deleted\":1,\"invalid\":0,"
+    "\"fragmented\":0,\"freeslots\":240},\"se_state\":0}";
+
+/* verifies: REQ-SYS-007 — the OAS example parses into every member
+ * (cc_mode 0, fls_raw 0, has_selftests with all four st_* true); a reply
+ * with the TRNG test disabled by cc_mode 2 (its failure only in fls_raw)
+ * and a KAT already running parses accordingly; unknown members ignored. */
 static void test_selftest_full_shape(void **state)
 {
     (void)state;
@@ -1162,9 +1183,14 @@ static void test_selftest_full_shape(void **state)
     assert_non_null(fake);
     push_login(fake, "st");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SELFTEST_OAS), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
         "{\"last_selftest_ts\":1705312200,\"last_fls_state\":0,"
         "\"last_entropytest_ts\":1705311000,\"last_kat_ts\":1705300000,"
         "\"kat_busy\":true,\"fls_state\":0,\"selftest_ts\":1705312300,"
+        "\"cc_mode\":2,\"fls_raw\":2,"
+        "\"selftests\":{\"kat\":true,\"trng\":false,\"temp\":true,"
+        "\"integrity\":true,\"future\":true},"
         "\"repo_stats\":{\"total\":128,\"deleted\":5,\"invalid\":0,"
         "\"fragmented\":2,\"freeslots\":867},\"se_state\":0,"
         "\"junk\":\"ignored\"}"), 0);
@@ -1174,30 +1200,69 @@ static void test_selftest_full_shape(void **state)
     assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_OK);
     assert_non_null(info);
     assert_int_equal((int)info->fls_state, 0);
+    assert_int_equal((long)info->selftest_ts, 1792922400L);
+    assert_int_equal((long)info->last_selftest_ts, 0L);
+    assert_int_equal((int)info->last_fls_state, 0);
+    assert_int_equal((long)info->last_entropytest_ts, 1792922000L);
+    assert_int_equal((long)info->last_kat_ts, 1792922000L);
+    assert_false(info->kat_busy);                  /* absent in the example */
+    assert_int_equal((int)info->se_state, 0);
+    assert_int_equal((int)info->cc_mode, 0);
+    assert_int_equal((int)info->fls_raw, 0);
+    assert_true(info->has_selftests);
+    assert_true(info->st_kat);
+    assert_true(info->st_trng);
+    assert_true(info->st_temp);
+    assert_true(info->st_integrity);
+    assert_int_equal((int)info->repo_total, 12);
+    assert_int_equal((int)info->repo_deleted, 1);
+    assert_int_equal((int)info->repo_invalid, 0);
+    assert_int_equal((int)info->repo_fragmented, 0);
+    assert_int_equal((int)info->repo_freeslots, 240);
+
+    const fake_captured_request *r = fake_transport_request(fake, 2);
+    assert_int_equal(r->method, EHEM_HTTP_GET);
+    assert_string_equal(r->path, "/api/system/selftest");
+    assert_null(r->body);
+    assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
+    ehem_selftest_free(info);
+
+    /* cc_mode 2: the TRNG test disabled at runtime; its failure is in
+     * fls_raw only (fls_state stays 0); a KAT was already running. */
+    info = NULL;
+    assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_OK);
+    assert_non_null(info);
+    assert_int_equal((int)info->fls_state, 0);
     assert_int_equal((long)info->selftest_ts, 1705312300L);
     assert_int_equal((long)info->last_selftest_ts, 1705312200L);
     assert_int_equal((long)info->last_entropytest_ts, 1705311000L);
     assert_int_equal((long)info->last_kat_ts, 1705300000L);
     assert_true(info->kat_busy);
-    assert_int_equal((int)info->se_state, 0);
+    assert_int_equal((int)info->cc_mode, 2);
+    assert_int_equal((int)info->fls_raw, EHEM_FLS_TRNG);
+    assert_true(info->has_selftests);
+    assert_true(info->st_kat);
+    assert_false(info->st_trng);
+    assert_true(info->st_temp);
+    assert_true(info->st_integrity);
     assert_int_equal((int)info->repo_total, 128);
     assert_int_equal((int)info->repo_deleted, 5);
     assert_int_equal((int)info->repo_invalid, 0);
     assert_int_equal((int)info->repo_fragmented, 2);
     assert_int_equal((int)info->repo_freeslots, 867);
-
-    const fake_captured_request *r = fake_transport_request(fake, 2);
-    assert_int_equal(r->method, EHEM_HTTP_GET);
-    assert_string_equal(r->path, "/api/system/selftest");
-    assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
+    /* One login served both runs. */
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
 
     ehem_selftest_free(info);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Minimal body (EPA, no KAT running): kat_busy → false, se_state / repo_* →
- * -1; missing fls_state → PROTOCOL. */
+/* verifies: REQ-SYS-007 — the minimal body (EPA, no KAT running, no 1.3.x
+ * members): kat_busy false, se_state / cc_mode / fls_raw -1, has_selftests
+ * false with every st_* false, the repo_* -1; a `selftests` that is not an
+ * object counts as absent, one that lacks members reads them false; a reply
+ * without fls_state → PROTOCOL. */
 static void test_selftest_minimal_and_missing(void **state)
 {
     (void)state;
@@ -1209,7 +1274,11 @@ static void test_selftest_minimal_and_missing(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
         "{\"fls_state\":3,\"selftest_ts\":42}"), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"selftest_ts\":42}"), 0);
+        "{\"fls_state\":0,\"selftests\":[true,true],\"cc_mode\":\"0\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"fls_state\":0,\"selftests\":{\"kat\":true,\"trng\":1}}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"selftest_ts\":42,\"cc_mode\":0,\"fls_raw\":0}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_selftest_info *info = NULL;
@@ -1217,14 +1286,136 @@ static void test_selftest_minimal_and_missing(void **state)
     assert_int_equal((int)info->fls_state, 3);   /* a FAIL verdict passes through */
     assert_false(info->kat_busy);
     assert_int_equal((int)info->se_state, -1);
+    assert_int_equal((int)info->cc_mode, -1);
+    assert_int_equal((int)info->fls_raw, -1);
+    assert_false(info->has_selftests);
+    assert_false(info->st_kat);
+    assert_false(info->st_trng);
+    assert_false(info->st_temp);
+    assert_false(info->st_integrity);
     assert_int_equal((int)info->repo_total, -1);
+    assert_int_equal((int)info->repo_deleted, -1);
+    assert_int_equal((int)info->repo_invalid, -1);
+    assert_int_equal((int)info->repo_fragmented, -1);
     assert_int_equal((int)info->repo_freeslots, -1);
     ehem_selftest_free(info);
 
+    /* `selftests` an array, cc_mode a string: both read as absent. */
     info = NULL;
+    assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_OK);
+    assert_false(info->has_selftests);
+    assert_false(info->st_kat);
+    assert_int_equal((int)info->cc_mode, -1);
+    ehem_selftest_free(info);
+
+    /* An object without temp / integrity and a non-boolean trng. */
+    info = NULL;
+    assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_OK);
+    assert_true(info->has_selftests);
+    assert_true(info->st_kat);
+    assert_false(info->st_trng);
+    assert_false(info->st_temp);
+    assert_false(info->st_integrity);
+    ehem_selftest_free(info);
+
+    info = (ehem_selftest_info *)0x1;
     assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_ERR_PROTOCOL);
     assert_null(info);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "'fls_state'"));
 
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-007, REQ-API-013 — a 409 (busy before the token, or
+ * another on-demand run in progress after the scope check: one run at a
+ * time, OAS 1.3.1 1728-1734) → EHEM_ERR_STATE, http_status 409, after ONE
+ * selftest request (the binding does not retry it); a 403 (the token lacks
+ * exactly system:config, DEV-501) → EHEM_ERR_SCOPE_DENIED naming the
+ * declared scope. */
+static void test_selftest_409_and_403(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "st409");                                  /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    /* A retry would get this — it must never be sent. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SELFTEST_OAS), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_selftest_info *info = (ehem_selftest_info *)0x1;
+    assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_ERR_STATE);
+    assert_null(info);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_null(ehem_last_error(ctx)->device_payload);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "/api/system/selftest: HTTP 409 (device state:"));
+    assert_int_equal((int)fake_transport_request_count(fake), 3);  /* no retry */
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "st403");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    ctx = logged_in_ctx(fake);
+    info = (ehem_selftest_info *)0x1;
+    assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_ERR_SCOPE_DENIED);
+    assert_null(info);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'system:config'"));
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/system/selftest");
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-007 — the binding always acquires its system:config
+ * bearer first, so the firmware's token-less access on a device that is not
+ * initialised (OAS 1723) is out of its reach: with no credential retained →
+ * EHEM_ERR_AUTH_EXPIRED and no request; after ehem_login() the challenge
+ * GET's 409 (not initialised, OAS 644) → EHEM_ERR_STATE and the self-test
+ * GET is never sent (its queued reply stays unconsumed). */
+static void test_selftest_needs_initialised_device(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SELFTEST_OAS), 0);
+    ehem_ctx *ctx = ctx_with(fake);                            /* no login */
+    ehem_selftest_info *info = (ehem_selftest_info *)0x1;
+    assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_ERR_AUTH_EXPIRED);
+    assert_null(info);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "scope 'system:config'"));
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SELFTEST_OAS), 0);
+    ctx = logged_in_ctx(fake);
+    info = (ehem_selftest_info *)0x1;
+    assert_int_equal(ehem_system_selftest(ctx, &info), EHEM_ERR_STATE);
+    assert_null(info);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "/api/auth/token: HTTP 409"));
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/auth/token");
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -1518,6 +1709,8 @@ int main(void)
         /* REQ-SYS-007: selftest. */
         cmocka_unit_test(test_selftest_full_shape),
         cmocka_unit_test(test_selftest_minimal_and_missing),
+        cmocka_unit_test(test_selftest_409_and_403),
+        cmocka_unit_test(test_selftest_needs_initialised_device),
         /* REQ-SYS-011: attestation. */
         cmocka_unit_test(test_attestation_both_shapes),
         cmocka_unit_test(test_attestation_errors),

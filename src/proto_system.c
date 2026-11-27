@@ -536,7 +536,16 @@ static ehem_rc harvest_current_serial(const char *challenge,
     return (r->current_serial != NULL) ? EHEM_OK : EHEM_ERR_NOMEM;
 }
 
-/* Leg-3 response → ehem_checkin_info (all fields optional, tolerant). */
+/*
+ * Leg-3 response (firmware 1.3.x SystemCheckinReply, OAS 1.3.1 10291-10320)
+ * → ehem_checkin_info. Every field optional and passed through (tolerant;
+ * `status` OK / L / W / R / B / U / ???, `newcrt` OK / ERROR). `cert_updated`
+ * is true exactly for `newcrt` "OK" — the stored certificate replaced or
+ * already current, used after a reboot (OAS 1935-1949, 10304-10314; decision
+ * D17): 1.3.1 answers "ERROR" for a certificate it refuses, which the 1.x
+ * derivation (any non-empty newcrt) reported as updated.
+ * implements: REQ-SYS-003
+ */
 static ehem_rc parse_checkin(ehem_ctx *ctx, const ehem_json *root,
                              ehem_checkin_info **out)
 {
@@ -552,14 +561,66 @@ static ehem_rc parse_checkin(ehem_ctx *ctx, const ehem_json *root,
         ehem_checkin_result_free(r);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
-    r->cert_updated = (r->newcrt != NULL && r->newcrt[0] != '\0');
+    r->cert_updated = (r->newcrt != NULL && strcmp(r->newcrt, "OK") == 0);
 
     *out = r;
     return EHEM_OK;
 }
 
-ehem_rc ehem_checkin_run(ehem_ctx *ctx, int relax_device_tls,
-                         ehem_checkin_info **out)
+/* The names of the three legs in an explicit check-in's failure detail. */
+static const char *const checkin_leg_name[3] = {
+    "device challenge", "cloud relay", "device apply"
+};
+
+/*
+ * Name the failed leg in front of the detail the request path recorded for it
+ * ("system/checkin leg 1 (device challenge): /api/system/checkin: HTTP 409
+ * (...)"), keeping its rc, http_status and device_payload. Only the explicit
+ * ehem_system_checkin() does this; the recoveries embed the check-in's own
+ * record in theirs. ehem_error.tls_expired means the DEVICE certificate
+ * expired (the check-in-recoverable failure, ehem.h): a device leg's verdict
+ * is kept, while leg 2's is the CLOUD's certificate (the request path flags
+ * an expired certificate on any connection) — stored as 0, the "leg 2 (cloud
+ * relay)" prefix naming what failed. On an allocation failure (the payload
+ * copy) the original record stands, with that tls_expired rule applied.
+ * Returns `rc`.
+ * implements: REQ-SYS-003 (the detail names the leg; a cloud-leg certificate
+ *             is not the device's)
+ */
+static ehem_rc name_failed_leg(ehem_ctx *ctx, ehem_rc rc, int leg)
+{
+    const ehem_error *e = ehem_last_error(ctx);
+    char detail[EHEM_ERR_MSG_MAX];
+    char *payload = NULL;
+    long status = e->http_status;
+    int tls_expired = (leg == 2) ? 0 : e->tls_expired;
+
+    if (leg < 1 || leg > 3) {
+        return rc;
+    }
+    if (e->device_payload != NULL) {
+        payload = dup_str(e->device_payload);   /* ehem_ctx_fail frees it */
+        if (payload == NULL) {
+            ctx->last_error.tls_expired = tls_expired;
+            return rc;
+        }
+    }
+    snprintf(detail, sizeof detail, "%s", e->message);
+    (void)ehem_ctx_fail(ctx, rc, status, payload,
+                        "system/checkin leg %d (%s): %s",
+                        leg, checkin_leg_name[leg - 1], detail);
+    ctx->last_error.tls_expired = tls_expired;
+    free(payload);
+    return rc;
+}
+
+/*
+ * The three legs (ehem_checkin_run's body). `failed_leg`, when non-NULL,
+ * receives the number of the leg whose request failed (1..3), or 0 when none
+ * did (success, or a failure after leg 3 answered: parse / harvest).
+ */
+static ehem_rc checkin_legs(ehem_ctx *ctx, int relax_device_tls,
+                            ehem_checkin_info **out, int *failed_leg)
 {
     /* Device legs must work while the device certificate is invalid; the
      * payloads are cloud-signed and validated by the device itself, so
@@ -569,6 +630,7 @@ ehem_rc ehem_checkin_run(ehem_ctx *ctx, int relax_device_tls,
     char *challenge = NULL;
     char *verified = NULL;
     ehem_json *root = NULL;
+    int leg = 1;
     ehem_rc rc;
 
     /* Recursion guard: nothing inside the flow may trigger auto-recovery. */
@@ -585,6 +647,7 @@ ehem_rc ehem_checkin_run(ehem_ctx *ctx, int relax_device_tls,
 
     /* Leg 2: relay the challenge VERBATIM to the Encedo cloud. Always fully
      * TLS-verified — this response is the trust anchor being delivered. */
+    leg = 2;
     rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST, ctx->checkin_url,
                                 challenge, NULL, EHEM_TLS_REQ_VERIFY, &verified);
     if (rc != EHEM_OK) {
@@ -592,11 +655,13 @@ ehem_rc ehem_checkin_run(ehem_ctx *ctx, int relax_device_tls,
     }
 
     /* Leg 3: hand the cloud-verified data VERBATIM back to the device. */
+    leg = 3;
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, "/api/system/checkin",
                                  verified, NULL, dev_ov, &root);
     if (rc != EHEM_OK) {
         goto done;
     }
+    leg = 0;                               /* every leg answered */
 
     if (out != NULL) {
         rc = parse_checkin(ctx, root, out);
@@ -623,11 +688,23 @@ done:
     ehem_json_free(root);
     free(challenge);
     free(verified);
+    if (failed_leg != NULL) {
+        *failed_leg = (rc != EHEM_OK) ? leg : 0;
+    }
     return rc;
+}
+
+ehem_rc ehem_checkin_run(ehem_ctx *ctx, int relax_device_tls,
+                         ehem_checkin_info **out)
+{
+    return checkin_legs(ctx, relax_device_tls, out, NULL);
 }
 
 ehem_rc ehem_system_checkin(ehem_ctx *ctx, ehem_checkin_info **out)
 {
+    int failed_leg = 0;
+    ehem_rc rc;
+
     if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
@@ -641,7 +718,11 @@ ehem_rc ehem_system_checkin(ehem_ctx *ctx, ehem_checkin_info **out)
 
     /* Explicit check-in exists precisely to repair a stale certificate, so the
      * device legs always run relaxed (matches the reference python client). */
-    return ehem_checkin_run(ctx, /*relax_device_tls=*/1, out);
+    rc = checkin_legs(ctx, /*relax_device_tls=*/1, out, &failed_leg);
+    if (rc != EHEM_OK && failed_leg != 0) {
+        rc = name_failed_leg(ctx, rc, failed_leg);
+    }
+    return rc;
 }
 
 void ehem_checkin_result_free(ehem_checkin_info *result)
@@ -1454,10 +1535,21 @@ void ehem_defrag_report_free(ehem_defrag_report *report)
 /* selftest (REQ-SYS-007)                                                     */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * GET /api/system/selftest (firmware 1.3.x SystemSelftestReply, OAS 1.3.1
+ * 10191-10246) → ehem_selftest_info. Required by the SDK: fls_state only —
+ * cc_mode, fls_raw and repo_stats are OAS-required but parsed optional (-1
+ * when absent), as are the `selftests` booleans (has_selftests; a member the
+ * object lacks reads false). A 409 (busy, or another on-demand run in
+ * progress — one at a time, OAS 1728-1734) maps to EHEM_ERR_STATE through
+ * the device table and is not retried.
+ * implements: REQ-SYS-007
+ */
 ehem_rc ehem_system_selftest(ehem_ctx *ctx, ehem_selftest_info **out)
 {
     ehem_json *root = NULL;
     const ehem_json *stats;
+    const ehem_json *tests;
     ehem_selftest_info *info;
     ehem_rc rc;
 
@@ -1472,9 +1564,9 @@ ehem_rc ehem_system_selftest(ehem_ctx *ctx, ehem_selftest_info **out)
     }
     *out = NULL;
 
-    /* The firmware checks no scope here ("allowed JTW Scope: any") — the SDK
-     * requests system:config: a real firmware scope family, future-proof if
-     * the check ever tightens, shared with the REQ-SYS-004 token. */
+    /* Firmware 1.3.1 demands exactly system:config on an initialised device
+     * (DEV-501, OAS 1720-1726; 1.2.2 accepted any token) — the scope the SDK
+     * has always requested, shared with the REQ-SYS-004 token. */
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, "/api/system/selftest",
                                  NULL, "system:config", EHEM_TLS_REQ_DEFAULT,
                                  &root);
@@ -1513,6 +1605,20 @@ ehem_rc ehem_system_selftest(ehem_ctx *ctx, ehem_selftest_info **out)
         ehem_json_get_int64(stats, "invalid", &info->repo_invalid);
         ehem_json_get_int64(stats, "fragmented", &info->repo_fragmented);
         ehem_json_get_int64(stats, "freeslots", &info->repo_freeslots);
+    }
+
+    /* Firmware 1.3.x: the CC-mode mask, the raw failure bits and which tests
+     * run at runtime (OAS 10218-10231). */
+    info->cc_mode = info->fls_raw = -1;
+    ehem_json_get_int64(root, "cc_mode", &info->cc_mode);
+    ehem_json_get_int64(root, "fls_raw", &info->fls_raw);
+    tests = ehem_json_get(root, "selftests");
+    if (tests != NULL && ehem_json_is_object(tests)) {
+        info->has_selftests = true;
+        ehem_json_get_bool(tests, "kat", &info->st_kat);
+        ehem_json_get_bool(tests, "trng", &info->st_trng);
+        ehem_json_get_bool(tests, "temp", &info->st_temp);
+        ehem_json_get_bool(tests, "integrity", &info->st_integrity);
     }
     ehem_json_free(root);
     *out = info;

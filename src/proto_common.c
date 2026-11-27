@@ -12,6 +12,7 @@
 #include "proto_common.h"
 #include "proto_auth.h"
 #include "crypto_shim.h"          /* ehem_zeroize */
+#include "ehem/system.h"          /* ehem_checkin_info — the recovery's leg 3 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -296,6 +297,28 @@ static void free_body(char *body, size_t len)
     }
 }
 
+/*
+ * The end of the recovery's detail when the retry after a completed check-in
+ * still meets the expired certificate: what the check-in's leg-3 `newcrt`
+ * said about the delivered certificate (OAS 1.3.1 10304-10314; decision
+ * D18) — "OK" (cert_updated: accepted, served after the next reboot, OAS
+ * 1949), any other value (refused; the contract's other value is "ERROR"),
+ * or absent (the cloud sent none). The SDK never reboots the device itself:
+ * a reboot ends every bearer of every user of the module (OAS 216-221).
+ * implements: REQ-NET-005
+ */
+static const char *recovery_outcome(const ehem_checkin_info *info)
+{
+    if (info == NULL || info->newcrt == NULL) {
+        return ", but the cloud delivered no certificate";
+    }
+    if (info->cert_updated) {
+        return ": the device accepted the renewed certificate; reboot "
+               "required to apply (ehem_system_reboot)";
+    }
+    return ", but the device refused the delivered certificate";
+}
+
 /* One transport send with the request assembled from ctx + args. `bearer`, when
  * non-NULL, is the full "Bearer <token>" Authorization value. */
 static ehem_rc do_send(ehem_ctx *ctx, const ehem_transport *t,
@@ -412,20 +435,27 @@ static ehem_rc request_raw(ehem_ctx *ctx, ehem_http_method method,
      * check-in the device refused for its state (EHEM_ERR_STATE, a device
      * leg's 409: busy with a software install or the post-init disk format,
      * OAS 157-166), which surfaces as that STATE (REQ-API-013: a 409 met
-     * during a recovery surfaces as STATE, nothing loops).
-     * implements: REQ-API-013 (a busy 409 met by the recovery's check-in)
+     * during a recovery surfaces as STATE, nothing loops). A retry that still
+     * meets the expired certificate returns the original error with what the
+     * check-in's leg 3 said about the delivered certificate (recovery_outcome)
+     * — firmware 1.3.x serves an accepted renewal only after a reboot, and
+     * this path never sends one (no /api/system/reboot, decision D18).
+     * implements: REQ-API-013 (a busy 409 met by the recovery's check-in),
+     *             REQ-NET-005 (the check-in run with a result; the detail per
+     *             leg-3 newcrt; never an automatic reboot)
      */
     if (rc != EHEM_OK && ehem_transport_last_tls_expired(t) &&
         !ctx->no_auto_checkin && !ctx->in_checkin &&
         tls_override == EHEM_TLS_REQ_DEFAULT) {
         char orig_detail[256];
+        ehem_checkin_info *delivered = NULL;
         ehem_rc orig_rc = rc;
         ehem_rc crc;
 
         snprintf(orig_detail, sizeof orig_detail, "%s",
                  ehem_transport_last_detail(t));
 
-        crc = ehem_checkin_run(ctx, /*relax_device_tls=*/1, NULL);
+        crc = ehem_checkin_run(ctx, /*relax_device_tls=*/1, &delivered);
         if (crc != EHEM_OK) {
             /* Copy the check-in's message out before ehem_ctx_fail writes the
              * context's last-error buffer it lives in (no aliasing). */
@@ -434,6 +464,7 @@ static ehem_rc request_raw(ehem_ctx *ctx, ehem_http_method method,
             long checkin_status = ehem_last_error(ctx)->http_status;
             snprintf(checkin_detail, sizeof checkin_detail, "%s",
                      ehem_last_error(ctx)->message);
+            ehem_checkin_result_free(delivered);   /* NULL on a failed run */
             free_bearer(bearer);
             rc = ehem_ctx_fail(ctx, busy ? EHEM_ERR_STATE : orig_rc,
                                busy ? checkin_status : 0, NULL,
@@ -450,14 +481,13 @@ static ehem_rc request_raw(ehem_ctx *ctx, ehem_http_method method,
         } else if (ehem_transport_last_tls_expired(t)) {
             free_bearer(bearer);
             rc = ehem_ctx_fail(ctx, orig_rc, 0, NULL,
-                               "%s: %s (check-in completed and the device "
-                               "accepted a certificate update, but it still "
-                               "serves the old certificate - a device reboot "
-                               "may be required to apply it)",
-                               path, orig_detail);
+                               "%s: %s; check-in completed%s",
+                               path, orig_detail, recovery_outcome(delivered));
+            ehem_checkin_result_free(delivered);
             ctx->last_error.tls_expired = 1;
             return rc;
         }
+        ehem_checkin_result_free(delivered);
     }
 
     if (rc != EHEM_OK) {

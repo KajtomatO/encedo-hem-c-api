@@ -74,27 +74,75 @@ run-in-progress 409, which the live test tolerates. The normative
 statement is unchanged.
 
 **Acceptance criteria:**
-- [ ] Rev 3 (unit, tests/unit/test_config.c): the OAS example (OAS
+- [x] Rev 3 (unit, tests/unit/test_config.c): the OAS example (OAS
       1761-1771) parses into the struct including `cc_mode` 0, `fls_raw` 0
       and `has_selftests` with all four `st_*` true; a fixture with
       `selftests.trng` false and `cc_mode` 2 parses accordingly; the
       minimal fixture (no kat_busy / se_state / cc_mode / fls_raw /
       selftests / repo_stats) → defaults false / −1 / −1 / −1 /
       `has_selftests` false / −1 each; missing `fls_state` →
-      `EHEM_ERR_PROTOCOL`.
-- [ ] Rev 3 (unit): a 409 → `EHEM_ERR_STATE` with http_status 409 and one
+      `EHEM_ERR_PROTOCOL`. — 2026-11-27 (STEP-M14-090):
+      `test_selftest_full_shape` (the OAS example: every member incl. the
+      four timestamps, `se_state` 0, `kat_busy` false (absent), repo
+      12 / 1 / 0 / 0 / 240; then `cc_mode` 2, `fls_raw` 2
+      (`EHEM_FLS_TRNG`), `selftests.trng` false with the other three true
+      and an unknown member, `kat_busy` true, one login for both runs),
+      `test_selftest_minimal_and_missing` (the minimal body: false / −1 /
+      −1 / −1 / `has_selftests` false with every `st_*` false / −1 for all
+      five `repo_*`; a `selftests` array and a string `cc_mode` read as
+      absent; an object lacking `temp` / `integrity` with a non-boolean
+      `trng` → `has_selftests` true, only `st_kat` true; no `fls_state` →
+      PROTOCOL naming `'fls_state'`, `*out` NULL); `src/proto_system.c`
+      `ehem_system_selftest` (`implements: REQ-SYS-007`).
+- [x] Rev 3 (unit): a 409 → `EHEM_ERR_STATE` with http_status 409 and one
       request (no retry); 403 → `EHEM_ERR_SCOPE_DENIED`; the request
-      declares scope `system:config`.
-- [ ] Rev 3: include/ehem/system.h documents the new members, the
+      declares scope `system:config`. — 2026-11-27 (STEP-M14-090):
+      `test_selftest_409_and_403` — an empty 409 → STATE, 409, no payload,
+      "/api/system/selftest: HTTP 409 (device state: …", three requests in
+      all (the login's two + ONE GET; the reply queued for a retry never
+      consumed); a 403 → SCOPE_DENIED, 403, the detail naming "declared
+      scope 'system:config'".
+- [x] Rev 3: include/ehem/system.h documents the new members, the
       background KAT and `kat_busy`, the exact-scope rule, the two 409
       causes, `fragmented` as a percentage and `freeslots` as 32-byte
-      chunks; docs/API-GUIDE.md lists the new members.
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      chunks; docs/API-GUIDE.md lists the new members. — 2026-11-27
+      (STEP-M14-090): system.h — the section header (exact
+      `system:config`), `ehem_selftest_info` (`cc_mode`, `fls_raw`,
+      `has_selftests`, `st_kat` / `st_trng` / `st_temp` / `st_integrity`
+      appended; the 1.3.1 meanings of `fls_state`, `last_fls_state`,
+      `kat_busy`, `repo_fragmented` (percent of the deleted space),
+      `repo_freeslots` (free 32-byte chunks), broken ranges not counted;
+      library-allocated, may grow), `ehem_system_selftest` (what runs
+      synchronously, the background KAT, the key-storage lock, access — the
+      exact scope on an initialised device; the firmware's token-less
+      access on a device that is not initialised is out of the binding's
+      reach, as it always acquires its `system:config` bearer first: no
+      login → `EHEM_ERR_AUTH_EXPIRED` with nothing sent, the login's 409 →
+      `EHEM_ERR_STATE` with no self-test sent (unit:
+      `test_selftest_needs_initialised_device`) —, the busy and
+      run-in-progress 409s → STATE without a retry, 403 / 401 / 500);
+      docs/API-GUIDE.md — the module row (the same access rule) and the
+      "Migrating from 1.x" row `ehem_selftest_info` members.
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
       tests/integration/test_config_live.c `test_selftest_live` →
       `EHEM_OK`, `fls_state` 0, `repo_total` ≥ 0, `cc_mode` and
       `has_selftests` printed; an `EHEM_ERR_STATE` (run in progress on the
       shared module) is retried once after a pause before it fails; the
-      wall-clock latency is recorded here.
+      wall-clock latency is recorded here. — 2026-11-27 (STEP-M14-090,
+      `v1.3.1-sim`, under the hem.lock): green alone (gcc / wolfSSL 21:55Z;
+      OpenSSL 22:12Z) and in `EHEM_TEST_REPEAT=1 ./dev test it --virtual`
+      (26 / 26, 21:57-22:10Z): `fls_state` 0, `last_fls_state` 0, `kat_busy`
+      0, `se_state` 0, `cc_mode` 0, `fls_raw` 0, `selftests` present with
+      kat / trng / temp / integrity all 1, repo total 2 / deleted 1897 /
+      invalid 0 / fragmented 0 / freeslots 510. **Latency: about 4 s**
+      wall clock per call (3-4 s in every run; the fw 1.2.2 device about
+      5 s). The retry: two `test_config_live` processes started together
+      (22:12Z) — one self-test met the module's 409 → `EHEM_ERR_STATE`,
+      paused (a fresh context paced at 2 s per request) and passed on its
+      one retry (about 9 s for the retried call, the pace included); the
+      other passed at once. Difference log: the self-test rows (the reply,
+      the one-run 409; the simulator's `fragmented` 0 / `freeslots` 510 do
+      not follow the contract — passed through, not asserted).
 - [ ] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade; `se_state` present (PPA).
 

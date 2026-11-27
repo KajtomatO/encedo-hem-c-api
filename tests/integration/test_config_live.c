@@ -11,7 +11,9 @@
  *           uses ONLY the public API (ehem_login + ehem_system_config), so it
  *           links the shared library like the other integration tests.
  *           REQ-SYS-007 (live selftest: fls_state==0, repo_stats present,
- *           latency + any-scope facts recorded), REQ-SYS-011 (live
+ *           the 1.3.x cc_mode / fls_raw / selftests printed, a 409 (another
+ *           on-demand run on the shared module) retried once after a
+ *           pause, the latency printed), REQ-SYS-011 (live
  *           attestation: crt-vs-csr shape, genuine non-empty, PPA/EPA
  *           routing recorded). REQ-SYS-008's shutdown live leg is
  *           deliberately ABSENT: recovery needs a physical power-cycle
@@ -85,14 +87,24 @@ static void test_config_hostname(void **state)
     ehem_ctx_destroy(ctx);
 }
 
-/* Live selftest: the battery runs, the device reports nominal, repo stats are
- * visible; wall-clock latency recorded for the REQ-SYS-007 criterion. */
+/* The pause before the one retry of a refused self-test: the SDK's own
+ * request pacing (REQ-NET-006) on a fresh context — no sleep primitive is
+ * portable under -std=c99 (the reboot wait of integration_env.h does the
+ * same). The retry context's login and the self-test GET are each paced. */
+#define SELFTEST_RETRY_PACE_MS 2000
+
+/* Live selftest (REQ-SYS-007 rev 3): the tests run, the device reports
+ * nominal, repo stats are visible, the 1.3.x members are printed; the
+ * wall-clock latency is recorded. Firmware 1.3.1 allows one on-demand run at
+ * a time (OAS 1.3.1 1733-1734): another run on the shared module answers
+ * 409 → EHEM_ERR_STATE, retried once after a pause before it fails. */
 static void test_selftest_live(void **state)
 {
     (void)state;
     ehem_ctx *ctx = NULL;
     ehem_selftest_info *info = NULL;
     time_t t0, t1;
+    int retried = 0;
     ehem_rc rc;
 
     assert_int_equal(ehem_test_ctx(&ctx), EHEM_OK);
@@ -101,18 +113,43 @@ static void test_selftest_live(void **state)
     t0 = time(NULL);
     rc = ehem_system_selftest(ctx, &info);
     t1 = time(NULL);
+    if (rc == EHEM_ERR_STATE) {
+        ehem_options opts;
+        printf("[test_config_live] selftest: %s (%s) — another run in "
+               "progress on the module? one retry after a pause\n",
+               ehem_rc_str(rc), ehem_last_error(ctx)->message);
+        (void)ehem_logout(ctx);
+        ehem_ctx_destroy(ctx);
+        ctx = NULL;
+        ehem_test_options(&opts);
+        opts.request_pace_ms = SELFTEST_RETRY_PACE_MS;
+        assert_int_equal(ehem_ctx_create(ehem_test_url(), &opts, &ctx),
+                         EHEM_OK);
+        assert_int_equal(ehem_login(ctx, ehem_test_passphrase()), EHEM_OK);
+        retried = 1;
+        t0 = time(NULL);
+        rc = ehem_system_selftest(ctx, &info);
+        t1 = time(NULL);
+    }
     if (rc != EHEM_OK) {
-        fail_msg("ehem_system_selftest failed: %s (%s)",
+        fail_msg("ehem_system_selftest failed%s: %s (%s)",
+                 retried ? " (after one retry)" : "",
                  ehem_rc_str(rc), ehem_last_error(ctx)->message);
     }
-    printf("[test_config_live] selftest: fls_state=%lld kat_busy=%d "
-           "se_state=%lld repo{total=%lld deleted=%lld invalid=%lld "
-           "fragmented=%lld freeslots=%lld} latency≈%lds\n",
-           (long long)info->fls_state, (int)info->kat_busy,
-           (long long)info->se_state, (long long)info->repo_total,
-           (long long)info->repo_deleted, (long long)info->repo_invalid,
-           (long long)info->repo_fragmented, (long long)info->repo_freeslots,
-           (long)(t1 - t0));
+    printf("[test_config_live] selftest: fls_state=%lld last_fls_state=%lld "
+           "kat_busy=%d se_state=%lld cc_mode=%lld fls_raw=%lld "
+           "selftests=%s{kat=%d trng=%d temp=%d integrity=%d} "
+           "repo{total=%lld deleted=%lld invalid=%lld fragmented=%lld%% "
+           "freeslots=%lld} latency~%lds%s\n",
+           (long long)info->fls_state, (long long)info->last_fls_state,
+           (int)info->kat_busy, (long long)info->se_state,
+           (long long)info->cc_mode, (long long)info->fls_raw,
+           info->has_selftests ? "" : "(absent)", (int)info->st_kat,
+           (int)info->st_trng, (int)info->st_temp, (int)info->st_integrity,
+           (long long)info->repo_total, (long long)info->repo_deleted,
+           (long long)info->repo_invalid, (long long)info->repo_fragmented,
+           (long long)info->repo_freeslots, (long)(t1 - t0),
+           retried ? " (retried once, the paced GET included)" : "");
     assert_int_equal((int)info->fls_state, 0);       /* device says healthy */
     assert_true(info->selftest_ts > 0);
     assert_true(info->repo_total >= 0);              /* stats block present */
