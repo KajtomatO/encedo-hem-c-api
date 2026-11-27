@@ -2,7 +2,7 @@
  * auth.h — Encedo HEM C SDK, passphrase login, session control, and the
  * ExtAuth (external-authenticator / mobile-app) surface.
  *
- * implements: REQ-AUTH-001, REQ-AUTH-002
+ * implements: REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-013 (the scope rules)
  *
  * The HEM authenticates with a custom eJWT challenge–response: the SDK fetches
  * a per-session challenge, derives the user's X25519 keypair from the
@@ -100,6 +100,45 @@ EHEM_API ehem_rc ehem_logout(ehem_ctx *ctx);
  *     kind of session.
  */
 EHEM_API ehem_rc ehem_login_mobile(ehem_ctx *ctx);
+
+/* --------------------------------------------------------------------------
+ * Scopes (REQ-AUTH-013). A bearer grants exactly the scope values it was
+ * issued for: firmware 1.3.x matches a required scope EXACTLY and
+ * case-sensitively (the one prefix match is storage:disk, whose disk number
+ * and :ro / :rw the device reads from the value). The SDK checks every scope
+ * it requests — through any authenticated binding (passphrase or mobile
+ * mode), ehem_ext_request() and ehem_ext_confirm_begin() — against the
+ * firmware's rules BEFORE ANY NETWORK I/O and refuses a violation with
+ * EHEM_ERR_ARG, http_status 0, the offending value named in
+ * ehem_last_error(). On the login (every authenticated binding in
+ * passphrase mode) the device would refuse the scope only after consuming
+ * the login challenge, with a 400 that counts toward its device-wide login
+ * failure delay; ext/request (ehem_ext_request(), ehem_ext_confirm_begin()
+ * and so mobile mode) consumes no challenge and is not delayed, so there the
+ * check saves the device request it would answer with 400 and, on the
+ * confirm paths, the broker session (no push fires).
+ *
+ *   A scope VALUE is at most 44 characters and exactly one of:
+ *     - a fixed name: auth:ext:pair, system:config, system:upgrade,
+ *       system:shutdown, logger:get, logger:del, keymgmt:list,
+ *       keymgmt:search, keymgmt:get, keymgmt:del, keymgmt:gen, keymgmt:upd,
+ *       keymgmt:imp, keymgmt:derive;
+ *     - keymgmt:use:<kid> with exactly 32 hex digits, either case (the key
+ *       need not exist);
+ *     - storage:disk0 or storage:disk1, optionally followed by :ro or :rw
+ *       (disk 2 exists only on DEBUG firmware builds and is refused).
+ *   Everything else is invalid: the x509 scopes, another case
+ *   (KEYMGMT:LIST), trailing data, NULL and "".
+ *
+ *   A scope LIST — the device can issue one token for up to 8 values — is
+ *   1..8 valid values joined by exactly one ASCII space (no leading,
+ *   trailing or double space), no value twice, at most one storage:* value.
+ *
+ * The scope parameters of ehem_ext_request() and ehem_ext_confirm_begin()
+ * take one scope value. A 400 the device still returns for a requested scope
+ * (a target whose rules are narrower than these) is EHEM_ERR_ARG with
+ * http_status 400 and the scope named in the detail.
+ * -------------------------------------------------------------------------- */
 
 /* ==========================================================================
  * Device initialisation (REQ-AUTH-011) and the Manager-compatible master
@@ -358,10 +397,14 @@ typedef struct ehem_ext_request_info {
  * POST /api/auth/ext/request. `epk_b64` — a one-shot transport public key
  * (standard base64 of exactly 32 bytes, validated client-side; it need not
  * match any paired authenticator). `scope` — the scope the resulting token
- * shall have, ≤ 1023 bytes. `ctx_str` (1–64 chars) and `note` (1–128 chars)
- * are optional (NULL to omit): `ctx_str` is echoed into the issued token,
- * `note` is free text for the authenticator UI. Out-of-range lengths are
- * EHEM_ERR_ARG client-side (the firmware would silently DROP them).
+ * shall have: one scope value under the rules of "Scopes" above (an invalid
+ * one is EHEM_ERR_ARG with no network I/O). `ctx_str` (1–64 chars) and
+ * `note` (1–128 chars) are optional (NULL to omit): `ctx_str` is echoed into
+ * the issued token, `note` is free text for the authenticator UI.
+ * Out-of-range lengths are EHEM_ERR_ARG client-side (the firmware would
+ * silently DROP them). A device 400 after these checks (the scope on a
+ * narrower target, or an epk that is no valid X25519 key / a low-order
+ * point) is EHEM_ERR_ARG with http_status 400, the detail naming both.
  *
  * Firmware facts (fw v1.2.2, api_auth.c): a scope of exactly
  * "keymgmt:use:<32-hex-kid>" is rewritten server-side — "#<base64 {type,
@@ -579,8 +622,10 @@ typedef enum ehem_confirm_status {
 } ehem_confirm_status;
 
 /*
- * Fire a push asking every paired authenticator to approve `scope`.
- * `notify_url` NULL → EHEM_DEFAULT_NOTIFY_URL; `ctx_str`/`note` as in
+ * Fire a push asking every paired authenticator to approve `scope` — one
+ * scope value under the rules of "Scopes" above; an invalid one is
+ * EHEM_ERR_ARG before any leg (no broker session, no device request, no
+ * push). `notify_url` NULL → EHEM_DEFAULT_NOTIFY_URL; `ctx_str`/`note` as in
  * ehem_ext_request (the phone shows `note`; `ctx_str` is echoed into the
  * token). On success *out is the in-progress handle. Remember the firmware
  * scope rewrite: a `keymgmt:use:<kid>` scope shows the key's label on the

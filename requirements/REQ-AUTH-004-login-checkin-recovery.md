@@ -81,14 +81,29 @@ recovery maps per REQ-AUTH-003.
       composes with the 403-RTC-unset and expired-cert paths (≤ 1
       check-in total per ensure_token call, transport-call count
       asserted).
-- [ ] Unit (rev 2, tests/unit/test_auth.c): a challenge with `exp` 101
+- [x] Unit (rev 2, tests/unit/test_auth.c): a challenge with `exp` 101
       (uptime clock) followed by a 401 POST → `EHEM_ERR_AUTH_FAILED` with
       zero check-in legs and one POST; a challenge `exp` of 1631050000
-      exactly is still judged by the drift rule.
-- [ ] Live: login green on the virtual HEM; if the device happens to be
+      exactly is still judged by the drift rule. — 2026-11-27
+      (STEP-M14-130): test_auth `test_drift_uptime_clock_no_recovery` —
+      `exp` 101 + 401 → AUTH_FAILED / 401, 2 requests (one challenge GET,
+      one POST, no `/api/system/checkin`); `exp` 1631049999 + 401 → the
+      same; `exp` 1631050000 + 401 → drift evidence → the 3 check-in legs,
+      a fresh challenge and a POST → EHEM_OK (11 requests in all).
+      `challenge_drift_evident` (src/proto_auth.c) returns "no evidence"
+      below the firmware's epoch floor. Mutation check: without the floor
+      the test fails.
+- [x] Live: login green on the virtual HEM; if the device happens to be
       drifted at run time, the recovery path is exercised and logged
       (opportunistic — drift cannot be fabricated remotely; the unit
-      seam carries the proof). (re-prove on fw 1.3.1, virtual HEM)
+      seam carries the proof). (re-prove on fw 1.3.1, virtual HEM) —
+      2026-11-27 (STEP-M14-130, `v1.3.1-sim`, under the hem.lock):
+      test_auth_live green three times (alone twice, and in the full
+      `./dev test it --virtual` run) — `checkin_on_login` login OK with no
+      breadcrumb, the scope-claim login `TTL=3598s` / `3599s` of the
+      requested 3600: the module was not drifted, so the recovery did not
+      fire (the unit tests carry it, incl. the rev-2 uptime rule above).
+      Every other passing live binary logs in on the same path.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Live: login green against my.ence.do; if the device happens to be

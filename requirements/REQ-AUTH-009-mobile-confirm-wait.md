@@ -102,10 +102,17 @@ unchanged by the firmware (REQ-AUTH-008 rev 7).
       cancel leaks nothing (ASan) in every state.
 - [x] Unit: wrapper poll cadence honors the interval seam; a timeout
       shorter than one interval still performs ≥1 poll (2026-07-23).
-- [ ] Unit (rev 4, tests/unit/test_confirm.c): an authreq whose payload
+- [x] Unit (rev 4, tests/unit/test_confirm.c): an authreq whose payload
       segment is longer than 1024 characters, with `iat` ahead of local
       now by more than 2 s, plus an `event/new` 401 → exactly one check-in
-      and one re-fire of the three legs (the drift recovery fires).
+      and one re-fire of the three legs (the drift recovery fires). —
+      2026-11-27 (STEP-M14-130): test_confirm
+      `test_begin_drift_recovery_large_authreq` — a 1706-char payload
+      segment (a 1200-byte sealed entry) with a far-future `iat`, event/new
+      401 → 9 requests: the three legs, the three check-in legs, session /
+      ext/request / event/new re-fired once; `peek_jwt_iat` reads the
+      segment whatever its length (src/proto_ext.c). Mutation check: with
+      the peek capped at 1024 again the test fails.
 - [ ] Attended (real phone, fw 1.3.1 — physical validation STEP-M14-310):
       approved → `EHEM_OK` with a working bearer; rejected →
       `EHEM_ERR_USER_REJECTED`; unanswered → `EHEM_ERR_CONFIRM_TIMEOUT` —

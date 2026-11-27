@@ -332,9 +332,21 @@ static void test_storage_errors_and_guards(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
 
-    /* Disk range guard → ARG, no I/O. */
+    /* Disk range guard → ARG, no I/O. Disk 2 (DEBUG firmware builds only)
+     * is refused by the binding's own 0..1 range check, before any scope is
+     * built — the message proves it is that check (REQ-SYS-010, the file
+     * header's tag), not the scope validator, which refuses storage:disk2
+     * on its own (test_auth test_scope_value_grammar). */
     assert_int_equal(ehem_storage_unlock(ctx, 3, 0), EHEM_ERR_ARG);
     assert_int_equal(ehem_storage_lock(ctx, -1), EHEM_ERR_ARG);
+    assert_int_equal(ehem_storage_unlock(ctx, 2, 1), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "storage/unlock: disk must be 0..1");
+    assert_int_equal(ehem_storage_lock(ctx, 2), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "storage/lock: disk must be 0..1");
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
     /* 406 (disk unsupported) → DEVICE and 409 (busy / formatting) → STATE;

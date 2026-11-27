@@ -3,7 +3,7 @@
  * exchange, and a scope-keyed bearer-token cache with silent refresh.
  *
  * implements: REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-004, REQ-AUTH-005,
- *             REQ-AUTH-010, REQ-AUTH-011, REQ-AUTH-012
+ *             REQ-AUTH-010, REQ-AUTH-011, REQ-AUTH-012, REQ-AUTH-013
  *
  * Mirrors the reference python client's Auth (encedo-hem-python-api auth.py):
  * ehem_login() records the credential (lazily, no network); the first
@@ -34,6 +34,11 @@
 #define AUTH_TOKEN_LIFETIME 3600          /* seconds; token lifetime we ask   */
 #define AUTH_TOKEN_SKEW     60            /* treat as expired this early      */
 #define AUTH_TOKEN_PATH     "/api/auth/token"
+/* The fallback lifetime of a SEEDED bearer (not from the passphrase exchange)
+ * whose exp cannot be read: the firmware's default token lifetime of 5 min
+ * (AUTH_TOKEN_DEFAULT_LIFETIME, main.h:147; OAS 231, 1455-1458) — never the
+ * 3600 s a login requests (REQ-AUTH-002 rev 2, user decision D10). */
+#define AUTH_SEEDED_LIFETIME 300
 
 /* -------------------------------------------------------------------------- */
 /* Session state                                                              */
@@ -180,18 +185,162 @@ static struct token_entry *cache_put(struct ehem_auth *a, const char *scope,
     return e;
 }
 
-/* Read the `exp` claim (seconds) from a bearer JWT's payload segment. Best
- * effort: a missing/malformed value returns false, and the caller falls back to
- * the requested lifetime (matches the python client's _decode_bearer_exp). */
-static bool decode_bearer_exp(const char *token, int64_t *out)
+/* -------------------------------------------------------------------------- */
+/* Scope grammar (REQ-AUTH-013)                                               */
+/* -------------------------------------------------------------------------- */
+
+/* The fourteen fixed scope values, exact and case-sensitive (firmware
+ * scope_fixed, api.c:78-82; OAS 9199-9207). x509 scopes are not among them:
+ * their routes are disabled and the device refuses them (OAS 410). */
+static const char *const scope_fixed[] = {
+    "auth:ext:pair", "system:config", "system:upgrade", "system:shutdown",
+    "logger:get", "logger:del",
+    "keymgmt:list", "keymgmt:search", "keymgmt:get", "keymgmt:del",
+    "keymgmt:gen", "keymgmt:upd", "keymgmt:imp", "keymgmt:derive"
+};
+
+#define SCOPE_USE_PREFIX     "keymgmt:use:"   /* + exactly 32 hex digits */
+#define SCOPE_STORAGE_PREFIX "storage:disk"   /* + 0 | 1, then [:ro | :rw] */
+#define SCOPE_STORAGE_FAMILY "storage:"       /* at most one per list */
+
+/*
+ * One scope value: mirrors the release build of the firmware's isvalid_scope
+ * (api.c:86-130) — length 1..44, a fixed name, keymgmt:use:<kid> with a kid
+ * of exactly 32 hex digits of either case (isvalid_kid, misc.c:1144-1151; the
+ * key need not exist, OAS 286), or storage:disk0 / storage:disk1 with an
+ * optional :ro / :rw. Disk 2 passes only a DEBUG firmware build (api.c:
+ * 114-120, OAS 287) and is refused here (user decision D8).
+ * implements: REQ-AUTH-013 (the value grammar)
+ */
+bool ehem_scope_value_is_valid(const char *v)
+{
+    size_t i, len;
+    const char *p;
+
+    if (v == NULL) {
+        return false;
+    }
+    len = strlen(v);
+    if (len == 0 || len > EHEM_SCOPE_VALUE_MAX) {
+        return false;
+    }
+    for (i = 0; i < sizeof scope_fixed / sizeof scope_fixed[0]; i++) {
+        if (strcmp(v, scope_fixed[i]) == 0) {
+            return true;
+        }
+    }
+    if (strncmp(v, SCOPE_USE_PREFIX, sizeof SCOPE_USE_PREFIX - 1) == 0) {
+        return ehem_proto_is_kid_hex(v + (sizeof SCOPE_USE_PREFIX - 1));
+    }
+    if (strncmp(v, SCOPE_STORAGE_PREFIX, sizeof SCOPE_STORAGE_PREFIX - 1) == 0) {
+        p = v + (sizeof SCOPE_STORAGE_PREFIX - 1);
+        if (*p != '0' && *p != '1') {
+            return false;
+        }
+        p++;
+        return *p == '\0' || strcmp(p, ":ro") == 0 || strcmp(p, ":rw") == 0;
+    }
+    return false;
+}
+
+/*
+ * A scope list: 1..8 values joined by exactly one ASCII space — the form
+ * ext/request seals (OAS 1342, 9983-9985) — each a valid value, none twice,
+ * at most one storage:* value (scope_parse, api_auth.c:223-274; AuthScope,
+ * OAS 9209-9226). The longest valid list is 8 x 44 + 7 = 359 bytes.
+ * implements: REQ-AUTH-013 (the list grammar)
+ */
+bool ehem_scope_list_is_valid(const char *s)
+{
+    char vals[EHEM_SCOPE_LIST_MAX][EHEM_SCOPE_VALUE_MAX + 1];
+    size_t n = 0, i, len;
+    int storage = 0;
+    const char *p, *sp;
+
+    if (s == NULL || s[0] == '\0') {
+        return false;
+    }
+    p = s;
+    for (;;) {
+        sp = strchr(p, ' ');
+        len = (sp != NULL) ? (size_t)(sp - p) : strlen(p);
+        /* An empty value is a leading, trailing or double space. */
+        if (len == 0 || len > EHEM_SCOPE_VALUE_MAX ||
+            n == EHEM_SCOPE_LIST_MAX) {
+            return false;
+        }
+        memcpy(vals[n], p, len);
+        vals[n][len] = '\0';
+        if (!ehem_scope_value_is_valid(vals[n])) {
+            return false;
+        }
+        for (i = 0; i < n; i++) {
+            if (strcmp(vals[i], vals[n]) == 0) {
+                return false;   /* duplicate */
+            }
+        }
+        if (strncmp(vals[n], SCOPE_STORAGE_FAMILY,
+                    sizeof SCOPE_STORAGE_FAMILY - 1) == 0 && storage++ > 0) {
+            return false;       /* one disk per token */
+        }
+        n++;
+        if (sp == NULL) {
+            return true;
+        }
+        p = sp + 1;
+    }
+}
+
+/*
+ * The check before any I/O: on the login the device detects a refused scope
+ * only after the challenge's jti is consumed (OAS 812-817), and every non-200
+ * login counts toward the device-wide login failure delay (OAS 734-739);
+ * ext/request (not delayed, no challenge, OAS 1309) would still answer 400
+ * after the confirm paths opened a broker session — so a scope the firmware
+ * rules reject never leaves the SDK. One value per entry point; the wire
+ * form of a set is REQ-AUTH-014's.
+ * implements: REQ-AUTH-013 (EHEM_ERR_ARG before any network I/O)
+ */
+ehem_rc ehem_scope_check(ehem_ctx *ctx, const char *what, const char *scope)
+{
+    size_t len;
+
+    if (ehem_scope_value_is_valid(scope)) {
+        return EHEM_OK;
+    }
+    len = (scope != NULL) ? strlen(scope) : 0;
+    return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                         "%s: invalid scope '%.48s%s' - expected one exact "
+                         "value of at most 44 chars: a fixed name such as "
+                         "keymgmt:list, keymgmt:use:<32 hex> or "
+                         "storage:disk<0|1>[:ro|:rw]",
+                         what, scope != NULL ? scope : "(null)",
+                         len > 48 ? "..." : "");
+}
+
+/* -------------------------------------------------------------------------- */
+/* JWT payload claims                                                         */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * Decode the payload segment into a buffer sized from the segment (1.3.1
+ * bearers reach ~1.3 KB, OAS 240-243, and an authreq grows with up to 8
+ * sealed entries, OAS 9892-9940 — the 1.x fixed 1024-byte buffer gave up on
+ * both). The decoded bytes are scrubbed before release.
+ */
+bool ehem_jwt_payload_int64(const char *jwt, const char *claim,
+                            size_t max_seg, int64_t *out)
 {
     const char *d1, *d2;
-    uint8_t raw[1024];
-    size_t seg_len, n;
+    uint8_t *raw;
+    size_t seg_len, cap, n;
     ehem_json *payload;
-    bool ok;
+    bool ok = false;
 
-    d1 = strchr(token, '.');
+    if (jwt == NULL || claim == NULL || out == NULL) {
+        return false;
+    }
+    d1 = strchr(jwt, '.');
     if (d1 == NULL) {
         return false;
     }
@@ -200,30 +349,49 @@ static bool decode_bearer_exp(const char *token, int64_t *out)
         return false;
     }
     seg_len = (size_t)(d2 - (d1 + 1));
-    if (seg_len == 0 || seg_len > sizeof raw) {
+    if (seg_len == 0 || (max_seg != 0 && seg_len > max_seg)) {
         return false;
     }
-    n = ehem_b64url_decode(d1 + 1, seg_len, raw, sizeof raw);
-    if (n == (size_t)-1) {
+    cap = (seg_len / 4) * 3 + 3;   /* >= the decoded size of seg_len chars */
+    raw = malloc(cap);
+    if (raw == NULL) {
         return false;
     }
-    payload = ehem_json_parse((const char *)raw, n);
-    if (payload == NULL) {
-        return false;
+    n = ehem_b64url_decode(d1 + 1, seg_len, raw, cap);
+    if (n != (size_t)-1) {
+        payload = ehem_json_parse((const char *)raw, n);
+        if (payload != NULL) {
+            ok = ehem_json_get_int64(payload, claim, out);
+            ehem_json_free(payload);
+        }
     }
-    ok = ehem_json_get_int64(payload, "exp", out);
-    ehem_json_free(payload);
+    ehem_zeroize(raw, cap);
+    free(raw);
     return ok;
+}
+
+/* Read the `exp` claim (seconds) from a bearer JWT's payload segment, of any
+ * length up to the device's 2048-character bearer cap (OAS 209). Best effort:
+ * a missing/malformed value returns false and the caller applies its fallback
+ * lifetime (matches the python client's _decode_bearer_exp).
+ * implements: REQ-AUTH-002 (the payload decode sized from the segment) */
+static bool decode_bearer_exp(const char *token, int64_t *out)
+{
+    return ehem_jwt_payload_int64(token, "exp", EHEM_BEARER_MAX, out);
 }
 
 /*
  * Seed the cache with an externally-acquired bearer (the ExtAuth confirm
- * engine, REQ-AUTH-009): the mobile flow mints its bearer via
- * /api/auth/ext/token rather than the passphrase exchange, but the cache —
- * and therefore every authenticated binding — treats it identically. Creates
- * the auth state if the context has none (mobile mode holds no passphrase).
- * Entry expiry honors the bearer's own exp claim minus skew, with the same
- * fallback as the login path.
+ * engine, REQ-AUTH-009; the ehem_device_init bearer, REQ-AUTH-011): the
+ * mobile flow mints its bearer via /api/auth/ext/token rather than the
+ * passphrase exchange, but the cache — and therefore every authenticated
+ * binding — treats it identically. Creates the auth state if the context has
+ * none (mobile mode holds no passphrase). Entry expiry honors the bearer's own
+ * exp claim minus skew; an unreadable exp falls back to the firmware default
+ * of 300 s (an ext/token bearer lives as long as the authreply's exp — 5 min
+ * when absent, OAS 1455-1458), so an unreadable mobile bearer is never served
+ * past its likely expiry.
+ * implements: REQ-AUTH-002 (the 300 s seeded fallback)
  */
 ehem_rc ehem_auth_cache_seed(ehem_ctx *ctx, const char *scope,
                              const char *token)
@@ -243,7 +411,7 @@ ehem_rc ehem_auth_cache_seed(ehem_ctx *ctx, const char *scope,
     }
     a = ctx->auth;
     if (!decode_bearer_exp(token, &real_exp)) {
-        real_exp = auth_now() + AUTH_TOKEN_LIFETIME;
+        real_exp = auth_now() + AUTH_SEEDED_LIFETIME;
     }
     if (cache_put(a, scope, token, real_exp - AUTH_TOKEN_SKEW) == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
@@ -358,14 +526,26 @@ static ehem_rc fetch_challenge(ehem_ctx *ctx, bool *recovery_spent,
  * drift-induced (the device RTC runs ~8% fast; past the requested TTL every
  * login 401s because the requested exp is already past device-side) rather
  * than as a bad credential. A missing/unreadable exp yields no evidence.
+ *
+ * Uptime clock (REQ-AUTH-004 rev 2): while the RTC is not set (possible only
+ * with trusted_ts off) the device clock is its uptime, so the challenge exp
+ * is uptime + 60 — e.g. 101 (OAS 741-749, 9387-9390). Such a device accepts
+ * every epoch exp by design, so a 401 there is never drift: an exp below the
+ * firmware's own epoch floor (a login iat above 1631050000 sets the RTC,
+ * api_auth.c:480) is no evidence, and a wrong passphrase costs no check-in.
+ * implements: REQ-AUTH-004 (the uptime-clock rule)
  */
-#define AUTH_CHALLENGE_DEADLINE 60   /* challenge exp = device_now + this */
+#define AUTH_CHALLENGE_DEADLINE 60            /* challenge exp = device_now + this */
+#define AUTH_EPOCH_FLOOR ((int64_t)1631050000) /* below: the clock is the uptime */
 
 static bool challenge_drift_evident(const ehem_json *challenge, int64_t now)
 {
     int64_t exp, drift;
     if (!ehem_json_get_int64(challenge, "exp", &exp)) {
         return false;
+    }
+    if (exp < AUTH_EPOCH_FLOOR) {
+        return false;   /* device clock is still the uptime: no evidence */
     }
     drift = (exp - AUTH_CHALLENGE_DEADLINE) - now;
     return drift > AUTH_TOKEN_SKEW || drift < -AUTH_TOKEN_SKEW;
@@ -483,9 +663,18 @@ static ehem_rc acquire_token(ehem_ctx *ctx, struct ehem_auth *a,
          * last-error (proto_common mapping); pass it through. A 409 gets the
          * login-exchange detail (not initialised, then busy, OAS 716-717);
          * a 403 is the table's RTC row as it stands — the POST has no
-         * recovery of its own. */
+         * recovery of its own. A 400 is the residual scope refusal: after
+         * the JWT checks the scope is its only cause (OAS 812-817) — a
+         * target whose rules are narrower than the client check — so the
+         * detail names the requested scope (the table's ARG, http 400).
+         * implements: REQ-AUTH-013 (the residual device 400) */
         if (rc == EHEM_ERR_STATE && ehem_last_error(ctx)->http_status == 409) {
             return fail_login_409(ctx);
+        }
+        if (rc == EHEM_ERR_ARG && ehem_last_error(ctx)->http_status == 400) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 400, NULL,
+                                 AUTH_TOKEN_PATH ": HTTP 400 (device refused "
+                                 "the requested scope '%s')", scope);
         }
         return rc;
     }
@@ -536,6 +725,16 @@ ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
         return EHEM_ERR_ARG;
     }
     *token_out = NULL;
+
+    /* The token chokepoint of every authenticated binding, passphrase and
+     * mobile mode: a scope the firmware 1.3.x rules reject is EHEM_ERR_ARG
+     * here, before the cache, a check-in or any request.
+     * implements: REQ-AUTH-013 */
+    rc = ehem_scope_check(ctx, "auth", scope);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+
     a = ctx->auth;
     now = auth_now();
 

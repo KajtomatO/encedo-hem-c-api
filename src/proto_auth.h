@@ -18,18 +18,69 @@
 #include "context.h"
 
 /*
+ * The firmware 1.3.x scope grammar (REQ-AUTH-013; OAS 9199-9226, firmware
+ * isvalid_scope api.c:86-130 and scope_parse api_auth.c:223-274; the rules
+ * are documented once in <ehem/auth.h>, "Scopes").
+ *
+ * ehem_scope_value_is_valid: true iff `v` is ONE scope value of at most
+ * EHEM_SCOPE_VALUE_MAX characters, exact and case-sensitive — one of the 14
+ * fixed names, "keymgmt:use:" + exactly 32 hex digits (either case), or
+ * "storage:disk0" / "storage:disk1", each optionally followed by ":ro" or
+ * ":rw" (disk 2 is DEBUG-firmware-only and refused). NULL and "" are false.
+ *
+ * ehem_scope_list_is_valid: true iff `s` is 1..EHEM_SCOPE_LIST_MAX valid
+ * values joined by exactly one ASCII space (no leading, trailing or double
+ * space), no value twice, at most one "storage:" value — the form a scope
+ * set takes (REQ-AUTH-014). NULL and "" are false.
+ */
+#define EHEM_SCOPE_VALUE_MAX 44   /* firmware SCOPE_MAX_LEN (api.h:70) */
+#define EHEM_SCOPE_LIST_MAX  8    /* firmware SCOPE_MAX (api.h:69) */
+bool ehem_scope_value_is_valid(const char *v);
+bool ehem_scope_list_is_valid(const char *s);
+
+/*
+ * The client-side scope check every entry point that sends a requested scope
+ * runs before any network I/O (REQ-AUTH-013): ehem_auth_ensure_token,
+ * ehem_ext_request and ehem_ext_confirm_begin. Each takes ONE scope value
+ * (the wire form of a set — a JSON array — is REQ-AUTH-014's). A violation
+ * is recorded on `ctx` as EHEM_ERR_ARG, http_status 0, with a detail naming
+ * the value (cut to its first 48 characters) and prefixed `what`. Returns
+ * EHEM_OK or EHEM_ERR_ARG.
+ */
+ehem_rc ehem_scope_check(ehem_ctx *ctx, const char *what, const char *scope);
+
+/*
+ * Read the int64 claim `claim` from the payload segment of a compact JWT
+ * ("<header>.<payload>.<signature>"), decoding a segment of any length up to
+ * `max_seg` base64url characters (0 = no limit) into a buffer sized from the
+ * segment (REQ-AUTH-002 bearers, REQ-AUTH-009 the authreq `iat`). Best
+ * effort: false on a missing / malformed claim, a segment over the limit or
+ * an allocation failure (nothing is recorded on any context).
+ */
+bool ehem_jwt_payload_int64(const char *jwt, const char *claim,
+                            size_t max_seg, int64_t *out);
+
+/* The device's bearer cap: a token longer than this many characters after
+ * "Bearer " is refused with 401 on every use (OAS 209). */
+#define EHEM_BEARER_MAX 2048
+
+/*
  * Ensure a valid bearer token for `scope` is available and hand back a borrowed
  * pointer to it in *token_out (owned by the context's cache; valid until the
  * next auth operation on the same context — the caller copies it into an
  * Authorization header immediately and does not retain it).
  *
- * Returns a cached token when one is present and outside the 60 s expiry skew;
- * otherwise runs the REQ-AUTH-001 flow (challenge GET → derive → POST eJWT) and
- * caches the result. With no retained credential (never logged in, logged out,
- * or the passphrase was scrubbed under no_credential_retention) a cache miss is
- * EHEM_ERR_AUTH_EXPIRED with no network traffic. Other failures map per
- * REQ-API-003 (POST 401 → EHEM_ERR_AUTH_FAILED) with ehem_last_error detail.
- * EHEM_ERR_ARG on a NULL argument.
+ * `scope` is first checked by ehem_scope_check (one scope value): an invalid
+ * one is EHEM_ERR_ARG (http_status 0, the value in the detail) with no
+ * network traffic. Returns a cached token when one is present and outside the
+ * 60 s expiry skew; otherwise runs the REQ-AUTH-001 flow (challenge GET →
+ * derive → POST eJWT) and caches the result. With no retained credential
+ * (never logged in, logged out, or the passphrase was scrubbed under
+ * no_credential_retention) a cache miss is EHEM_ERR_AUTH_EXPIRED with no
+ * network traffic. Other failures map per REQ-API-013 (POST 401 →
+ * EHEM_ERR_AUTH_FAILED; POST 400 → EHEM_ERR_ARG, http_status 400, the
+ * requested scope named) with ehem_last_error detail. EHEM_ERR_ARG on a NULL
+ * argument.
  */
 ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
                                const char **token_out);
@@ -44,9 +95,12 @@ void ehem_auth_invalidate(ehem_ctx *ctx, const char *scope);
 
 /*
  * Seed the scope-keyed cache with an externally-acquired bearer (the ExtAuth
- * confirm engine, REQ-AUTH-009). Entry expiry from the bearer's own exp claim
- * minus skew (login-path fallback when unreadable). Creates the auth state if
- * absent — mobile mode holds no passphrase. EHEM_ERR_ARG / EHEM_ERR_NOMEM.
+ * confirm engine, REQ-AUTH-009; the ehem_device_init bearer, REQ-AUTH-011).
+ * Entry expiry from the bearer's own exp claim minus skew; when the exp
+ * cannot be read, the firmware's default lifetime of 300 s minus skew (never
+ * the 3600 s a passphrase login requests — REQ-AUTH-002). Creates the auth
+ * state if absent — mobile mode holds no passphrase. EHEM_ERR_ARG /
+ * EHEM_ERR_NOMEM.
  */
 ehem_rc ehem_auth_cache_seed(ehem_ctx *ctx, const char *scope,
                              const char *token);

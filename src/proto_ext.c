@@ -3,7 +3,8 @@
  * trio init / validate / mac, the unauthenticated login pair request /
  * token, and the confirm engine composing them with the broker client.
  *
- * implements: REQ-AUTH-006, REQ-AUTH-007, REQ-AUTH-009, REQ-API-005
+ * implements: REQ-AUTH-006, REQ-AUTH-007, REQ-AUTH-009, REQ-AUTH-013,
+ *             REQ-API-005
  *
  * Firmware ground truth (encedo_firmware api_auth.c): all three endpoints
  * check fls_state==0 and initialised (else 409) before auth; auth is a
@@ -404,9 +405,13 @@ ehem_rc ehem_ext_request(ehem_ctx *ctx, const char *epk_b64, const char *scope,
                              "ext/request: epk must be standard base64 of "
                              "exactly 32 bytes");
     }
-    if (strlen(scope) > 1023) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "ext/request: scope exceeds 1023 bytes");
+    /* The firmware 1.3.x scope grammar replaces the 1.x free-text rule
+     * (<= 1023 bytes): ext/request validates the scope like auth/token and
+     * answers 400 (OAS 1374-1379), so it is checked here, before any I/O.
+     * implements: REQ-AUTH-013 */
+    rc = ehem_scope_check(ctx, "ext/request", scope);
+    if (rc != EHEM_OK) {
+        return rc;
     }
     n = (ctx_str != NULL) ? strlen(ctx_str) : 1;
     if (n < 1 || n > 64) {
@@ -436,6 +441,18 @@ ehem_rc ehem_ext_request(ehem_ctx *ctx, const char *epk_b64, const char *scope,
     rc = ext_login_post(ctx, "/api/auth/ext/request", body, &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
+        /* A 400 after the client checks: the device refused the scope (a
+         * target whose rules are narrower) or the epk, which it can still
+         * refuse as no valid X25519 key or a low-order point (OAS 1374-1376)
+         * — the table's ARG, http 400, both named.
+         * implements: REQ-AUTH-013 (the residual device 400) */
+        if (rc == EHEM_ERR_ARG && ehem_last_error(ctx)->http_status == 400) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 400, NULL,
+                                 "/api/auth/ext/request: HTTP 400 (device "
+                                 "refused the request: scope '%s', or the "
+                                 "epk - not a valid X25519 key, or a "
+                                 "low-order point)", scope);
+        }
         return rc;
     }
 
@@ -569,34 +586,15 @@ struct ehem_ext_confirm {
 #define EXT_BROKER_IAT_PAST_SKEW   15
 
 /* Best-effort read of a compact JWT's payload `iat` claim (the device's
- * clock as stamped into the authreq). */
+ * clock as stamped into the authreq), whatever the payload segment's length:
+ * an authreq carries one sealed entry per paired app (up to 8) plus ctx,
+ * note and the scope (OAS 1305-1307, 9892-9940), so with a few pairings it
+ * passes the 1024 characters the 1.x peek stopped at — which then read as
+ * "no evidence" and the broker-401 drift recovery silently did not fire.
+ * implements: REQ-AUTH-009 (the iat peek sized from the segment) */
 static bool peek_jwt_iat(const char *jwt, int64_t *iat_out)
 {
-    const char *d1, *d2;
-    uint8_t raw[1024];
-    size_t seg_len, n;
-    ehem_json *payload;
-    bool ok;
-
-    d1 = strchr(jwt, '.');
-    if (d1 == NULL || (d2 = strchr(d1 + 1, '.')) == NULL) {
-        return false;
-    }
-    seg_len = (size_t)(d2 - (d1 + 1));
-    if (seg_len == 0 || seg_len > sizeof raw) {
-        return false;
-    }
-    n = ehem_b64url_decode(d1 + 1, seg_len, raw, sizeof raw);
-    if (n == (size_t)-1) {
-        return false;
-    }
-    payload = ehem_json_parse((const char *)raw, n);
-    if (payload == NULL) {
-        return false;
-    }
-    ok = ehem_json_get_int64(payload, "iat", iat_out);
-    ehem_json_free(payload);
-    return ok;
+    return ehem_jwt_payload_int64(jwt, "iat", 0, iat_out);
 }
 
 /* One push attempt: anonymous broker session (event/new REJECTS eid-bound
@@ -640,6 +638,14 @@ ehem_rc ehem_ext_confirm_begin(ehem_ctx *ctx, const char *notify_url,
         return EHEM_ERR_ARG;
     }
     *out = NULL;
+
+    /* A refused scope fires no leg — no broker session, no device authreq,
+     * no push (the device would 400 the ext/request).
+     * implements: REQ-AUTH-013 */
+    rc = ehem_scope_check(ctx, "confirm", scope);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
 
     c = calloc(1, sizeof *c);
     if (c == NULL) {

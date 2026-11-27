@@ -30,11 +30,12 @@ extern "C" {
 
 /*
  * Expose disk `disk` (0 = plaintext, 1 = encrypted; 2 exists only on DEBUG
- * firmware builds) over USB-MSC: GET /api/storage/unlock with scope
+ * firmware builds and is refused, like its scope — <ehem/auth.h> "Scopes")
+ * over USB-MSC: GET /api/storage/unlock with scope
  * "storage:disk<N>" (writable == 0, read-only) or "storage:disk<N>:rw"
  * (writable != 0). The SDK uses the plain URL path — the mode rides in the
  * scope, the form the HEM test suite proves. Returns EHEM_OK on the empty
- * 200. EHEM_ERR_ARG (no I/O) when disk is outside 0..2; 406 (disk not
+ * 200. EHEM_ERR_ARG (no I/O) when disk is outside 0..1; 406 (disk not
  * supported by this build / mode not grantable) → EHEM_ERR_DEVICE; 403 →
  * EHEM_ERR_SCOPE_DENIED; 409 (fls_state, uninitialised, formatting) →
  * EHEM_ERR_DEVICE; EPA 404 → EHEM_ERR_NOT_FOUND.

@@ -10,7 +10,12 @@
  *           wait times out with EHEM_ERR_CONFIRM_TIMEOUT after ≥1 poll and
  *           leaves the handle usable; transient poll errors are retryable;
  *           terminal-handle misuse → EHEM_ERR_ARG; cancel is leak-free in
- *           every state (ASan))
+ *           every state (ASan); rev 4: an authreq whose payload segment is
+ *           longer than 1024 chars still yields its iat, so the broker-401
+ *           drift recovery fires),
+ *           REQ-AUTH-013 (an invalid scope through ehem_ext_confirm_begin →
+ *           EHEM_ERR_ARG, http_status 0, the value named, no broker or
+ *           device leg, no push notice)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -115,7 +120,8 @@ static void test_confirm_notice_hook(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
         "{\"authreq\":\"a.b.c\",\"epk\":\"" B64_32 "\"}"), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
-    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s", NULL, NULL, &c),
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:gen", NULL,
+                                            NULL, &c),
                      EHEM_ERR_AUTH_FAILED);
     assert_int_equal(g_notice_calls, 1);
 
@@ -216,7 +222,8 @@ static void test_wait_timeout_and_resume(void **state)
 
     push_begin(fake);
     ehem_ext_confirm *c = NULL;
-    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s", NULL, NULL, &c),
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:gen", NULL,
+                                            NULL, &c),
                      EHEM_OK);
 
     /* timeout 2 ms, interval 1 ms → polls at elapsed 0/1/2 = exactly 3. */
@@ -237,7 +244,8 @@ static void test_wait_timeout_and_resume(void **state)
     ehem_ext_test_set_poll_interval(0);   /* restore default 5 s */
     push_begin(fake);
     ehem_ext_confirm *c2 = NULL;
-    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s2", NULL, NULL, &c2),
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:del", NULL,
+                                            NULL, &c2),
                      EHEM_OK);
     size_t before = fake_transport_request_count(fake);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 202, NULL), 0);
@@ -291,7 +299,8 @@ static void test_begin_drift_recovery(void **state)
     push_begin(fake);
 
     ehem_ext_confirm *c = NULL;
-    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s", NULL, NULL, &c),
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:gen", NULL,
+                                            NULL, &c),
                      EHEM_OK);
     assert_non_null(c);
     assert_int_equal(fake_transport_request_count(fake), 9);
@@ -327,8 +336,8 @@ static void test_begin_drift_recovery(void **state)
             "{\"status\":\"ok\",\"newcrt\":\"\"}"), 0);
         push_begin(fake);
         size_t base = fake_transport_request_count(fake);
-        assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s", NULL, NULL,
-                                                &c), EHEM_OK);
+        assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:gen", NULL,
+                                                NULL, &c), EHEM_OK);
         assert_non_null(c);
         assert_int_equal(fake_transport_request_count(fake), base + 9);
         assert_string_equal(fake_transport_request(fake, base + 3)->path,
@@ -344,10 +353,113 @@ static void test_begin_drift_recovery(void **state)
         "{\"authreq\":\"a.b.c\",\"epk\":\"" B64_32 "\"}"), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
     size_t before = fake_transport_request_count(fake);
-    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s", NULL, NULL, &c),
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:gen", NULL,
+                                            NULL, &c),
                      EHEM_ERR_AUTH_FAILED);
     assert_null(c);
     assert_int_equal(fake_transport_request_count(fake), before + 3);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The authreq grows with one sealed entry per paired app (up to 8) plus ctx,
+ * note and the scope (OAS 9892-9940): with its payload segment past the 1.x
+ * peek's 1024 characters the iat is still read, so an event/new 401 with the
+ * iat ahead of local now → exactly one check-in and one re-fire of the three
+ * legs.
+ * verifies: REQ-AUTH-009 */
+static void test_begin_drift_recovery_large_authreq(void **state)
+{
+    (void)state;
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_with(fake);
+
+    /* {"iat":<far future>,"scope":{"<pid>":"A<pad>"}} — ~1300 B of JSON. */
+    char payload[1400], seg[1900], resp[2048];
+    int m = snprintf(payload, sizeof payload,
+                     "{\"iat\":%lld,\"scope\":{\"" B64_32 "\":\"A",
+                     (long long)9000000000LL);
+    assert_true(m > 0);
+    memset(payload + m, 'Q', 1200);
+    memcpy(payload + m + 1200, "\"}}", 4);
+    size_t sn = ehem_b64url_encode((const uint8_t *)payload, strlen(payload),
+                                   seg, sizeof seg);
+    assert_int_not_equal(sn, (size_t)-1);
+    assert_true(sn > 1024);
+    snprintf(resp, sizeof resp,
+             "{\"authreq\":\"h.%s.s\",\"epk\":\"" B64_32 "\"}", seg);
+
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"epk\":\"" B64_32 "\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, resp), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401,
+        "{\"err\":\"Cannot handle token prior to (iat 9000000000)\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"check\":\"C\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"checked\":\"V\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"status\":\"ok\",\"newcrt\":\"\"}"), 0);
+    push_begin(fake);
+
+    ehem_ext_confirm *c = NULL;
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:list", NULL,
+                                            NULL, &c), EHEM_OK);
+    assert_non_null(c);
+    /* 3 legs + 3 check-in legs + 3 re-fired legs; one check-in. */
+    assert_int_equal(fake_transport_request_count(fake), 9);
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        "/api/system/checkin");
+    assert_string_equal(fake_transport_request(fake, 5)->path,
+                        "/api/system/checkin");
+    assert_string_equal(fake_transport_request(fake, 6)->path,
+                        EHEM_DEFAULT_NOTIFY_URL "/session");
+    assert_string_equal(fake_transport_request(fake, 7)->path,
+                        "/api/auth/ext/request");
+    assert_string_equal(fake_transport_request(fake, 8)->path,
+                        EHEM_DEFAULT_NOTIFY_URL "/event/new");
+    ehem_ext_confirm_cancel(c);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* An invalid scope fires no leg at all — no broker session, no device
+ * authreq, no push and no notice — and is EHEM_ERR_ARG with http_status 0
+ * and the value named.
+ * verifies: REQ-AUTH-013 */
+static void test_begin_invalid_scope_no_leg(void **state)
+{
+    static const char *const bad[] = {
+        "keymgmt:all", "storage:disk2", "KEYMGMT:LIST",
+        "keymgmt:list keymgmt:gen", "",
+    };
+    (void)state;
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_options opts;
+    ehem_ctx *ctx = NULL;
+    ehem_options_init(&opts);
+    opts.transport = fake;
+    opts.confirm_notice = capture_notice;
+    assert_int_equal(ehem_ctx_create("https://hem.local", &opts, &ctx),
+                     EHEM_OK);
+    g_notice_calls = 0;
+
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        char quoted[64];
+        ehem_ext_confirm *c = (ehem_ext_confirm *)0x1;
+        assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, bad[i], NULL, NULL,
+                                                &c), EHEM_ERR_ARG);
+        assert_null(c);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        snprintf(quoted, sizeof quoted, "confirm: invalid scope '%s'", bad[i]);
+        assert_non_null(strstr(ehem_last_error(ctx)->message, quoted));
+    }
+    assert_int_equal(fake_transport_request_count(fake), 0);
+    assert_int_equal(g_notice_calls, 0);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -362,7 +474,8 @@ static void test_transient_poll_error_is_retryable(void **state)
 
     push_begin(fake);
     ehem_ext_confirm *c = NULL;
-    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s", NULL, NULL, &c),
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:gen", NULL,
+                                            NULL, &c),
                      EHEM_OK);
 
     /* Broker 500 → error surfaces, handle NOT terminal. */
@@ -378,7 +491,8 @@ static void test_transient_poll_error_is_retryable(void **state)
     /* A failed begin leaves no handle. */
     ehem_ext_confirm *c2 = NULL;
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 503, NULL), 0);
-    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "s", NULL, NULL, &c2),
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:gen", NULL,
+                                            NULL, &c2),
                      EHEM_ERR_DEVICE);
     assert_null(c2);
 
@@ -400,6 +514,8 @@ int main(void)
         cmocka_unit_test(test_denied_is_terminal_without_token_call),
         cmocka_unit_test(test_wait_timeout_and_resume),
         cmocka_unit_test(test_begin_drift_recovery),
+        cmocka_unit_test(test_begin_drift_recovery_large_authreq),
+        cmocka_unit_test(test_begin_invalid_scope_no_leg),
         cmocka_unit_test(test_confirm_notice_hook),
         cmocka_unit_test(test_transient_poll_error_is_retryable),
     };

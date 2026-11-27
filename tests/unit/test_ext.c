@@ -11,7 +11,9 @@
  *           NULL-safe),
  *           REQ-AUTH-007 (request/token: UNAUTHENTICATED wire shape — no
  *           Authorization header, no login exchange; scope/ctx/note bounds
- *           pre-validated EHEM_ERR_ARG; RTC-403 → exactly one check-in +
+ *           pre-validated EHEM_ERR_ARG — the scope by the REQ-AUTH-013
+ *           grammar, a device 400 → ARG / 400 naming the scope and the epk;
+ *           RTC-403 → exactly one check-in +
  *           retry honoring no_auto_checkin; 401/406 on token →
  *           EHEM_ERR_AUTH_FAILED with distinguishing detail; issued token
  *           returned verbatim),
@@ -370,9 +372,7 @@ static void test_request_arg_bounds(void **state)
     ehem_ctx *ctx = ctx_with(fake);
     ehem_ext_request_info *info = NULL;
 
-    char big_scope[1025], big_ctx[66], big_note[130];
-    memset(big_scope, 's', sizeof big_scope - 1);
-    big_scope[sizeof big_scope - 1] = '\0';       /* 1024 chars */
+    char big_ctx[66], big_note[130];
     memset(big_ctx, 'c', sizeof big_ctx - 1);
     big_ctx[sizeof big_ctx - 1] = '\0';           /* 65 chars */
     memset(big_note, 'n', sizeof big_note - 1);
@@ -380,18 +380,67 @@ static void test_request_arg_bounds(void **state)
 
     assert_int_equal(ehem_ext_request(ctx, B64_32, NULL, NULL, NULL, &info),
                      EHEM_ERR_ARG);
-    assert_int_equal(ehem_ext_request(ctx, "bad", "s", NULL, NULL, &info),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_ext_request(ctx, B64_32, big_scope, NULL, NULL,
+    assert_int_equal(ehem_ext_request(ctx, "bad", "keymgmt:list", NULL, NULL,
                                       &info), EHEM_ERR_ARG);
-    assert_int_equal(ehem_ext_request(ctx, B64_32, "s", big_ctx, NULL, &info),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_ext_request(ctx, B64_32, "s", "", NULL, &info),
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "keymgmt:list", big_ctx,
+                                      NULL, &info), EHEM_ERR_ARG);
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "keymgmt:list", "", NULL,
+                                      &info),
                      EHEM_ERR_ARG);   /* empty ctx: fw would drop it */
-    assert_int_equal(ehem_ext_request(ctx, B64_32, "s", NULL, big_note,
-                                      &info), EHEM_ERR_ARG);
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "keymgmt:list", NULL,
+                                      big_note, &info), EHEM_ERR_ARG);
+
+    /* The firmware 1.3.x scope grammar replaces the 1.x <= 1023-byte rule
+     * (verifies: REQ-AUTH-013): a 45-char value (keymgmt:use: + 33 hex), a
+     * DEBUG-only disk, another case, a two-value list (one value here) and
+     * "" → ARG, http_status 0, the value named, nothing sent. */
+    {
+        static const char *const bad[] = {
+            "keymgmt:use:00112233445566778899aabbccddeeff0",
+            "storage:disk2", "KEYMGMT:LIST", "keymgmt:list keymgmt:gen", "",
+        };
+        assert_int_equal((int)strlen(bad[0]), 45);
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            char quoted[96];
+            assert_int_equal(ehem_ext_request(ctx, B64_32, bad[i], NULL, NULL,
+                                              &info), EHEM_ERR_ARG);
+            assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+            snprintf(quoted, sizeof quoted, "ext/request: invalid scope '%s'",
+                     bad[i]);
+            assert_non_null(strstr(ehem_last_error(ctx)->message, quoted));
+        }
+    }
     assert_int_equal(fake_transport_request_count(fake), 0);
     assert_null(info);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A device 400 after the client checks — the scope on a target whose rules
+ * are narrower, or an epk the device refuses (no valid X25519 key, a
+ * low-order point; OAS 1374-1376) — is the table's ARG with http_status 400,
+ * the detail naming the scope beside the epk; no check-in, no retry.
+ * verifies: REQ-AUTH-013 */
+static void test_request_400_names_scope_and_epk(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_with(fake);
+
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400, NULL), 0);
+    ehem_ext_request_info *info = NULL;
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "keymgmt:derive", NULL,
+                                      NULL, &info), EHEM_ERR_ARG);
+    assert_null(info);
+    assert_int_equal(fake_transport_request_count(fake), 1);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/auth/ext/request: HTTP 400 (device refused the "
+                        "request: scope 'keymgmt:derive', or the epk - not a "
+                        "valid X25519 key, or a low-order point)");
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -473,8 +522,8 @@ static void test_request_403_no_auto_checkin(void **state)
      * (verifies: REQ-AUTH-003, REQ-API-013). */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
     ehem_ext_request_info *info = NULL;
-    assert_int_equal(ehem_ext_request(ctx, B64_32, "s", NULL, NULL, &info),
-                     EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "keymgmt:list", NULL, NULL,
+                                      &info), EHEM_ERR_DEVICE);
     assert_int_equal(fake_transport_request_count(fake), 1);   /* no legs */
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
     assert_non_null(strstr(ehem_last_error(ctx)->message,
@@ -697,6 +746,7 @@ int main(void)
         cmocka_unit_test(test_mac_happy_and_missing),
         cmocka_unit_test(test_request_happy_unauthenticated),
         cmocka_unit_test(test_request_arg_bounds),
+        cmocka_unit_test(test_request_400_names_scope_and_epk),
         cmocka_unit_test(test_request_rtc_403_recovery),
         cmocka_unit_test(test_request_403_no_auto_checkin),
         cmocka_unit_test(test_token_happy_and_failures),

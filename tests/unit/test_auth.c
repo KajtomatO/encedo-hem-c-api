@@ -10,7 +10,15 @@
  *           REQ-AUTH-002 (scope-keyed cache: same-scope reuse, per-scope
  *           isolation, skew-window + device-shortened exp re-acquisition,
  *           retention-off → AUTH_EXPIRED without network, logout drops the
- *           cache and zeroizes credentials),
+ *           cache and zeroizes credentials; rev 2: a ~1500-char payload
+ *           segment and a 2048-char bearer honoured to their own exp, a
+ *           seeded bearer with an unreadable exp expires after 300 s, a login
+ *           bearer with an unreadable exp keeps 3600 s),
+ *           REQ-AUTH-013 (the scope value and list grammar; an invalid scope
+ *           through ehem_auth_ensure_token — passphrase and mobile mode — is
+ *           EHEM_ERR_ARG, http_status 0, the value in the detail, zero
+ *           requests; a device 400 on the token POST → EHEM_ERR_ARG,
+ *           http_status 400, the requested scope named),
  *           REQ-AUTH-003 (authenticated request path: bearer injection, 401
  *           re-acquire+retry on a fresh connection, 403 → SCOPE_DENIED naming
  *           the declared scope, auth×check-in composition; the 2.0 auth rows:
@@ -22,7 +30,9 @@
  *           check-in → one full retry; un-drifted 401 stays AUTH_FAILED with
  *           zero check-ins; opt-out; shared one-recovery budget with the
  *           challenge-403 path; a failed recovery check-in keeps
- *           AUTH_FAILED),
+ *           AUTH_FAILED; rev 2: an uptime-clock challenge exp below
+ *           1631050000 + 401 → AUTH_FAILED with zero check-in legs, an exp
+ *           of exactly 1631050000 still judged by the drift rule),
  *           REQ-API-013 (a busy 409 met by the RTC-403 or the drift
  *           recovery's own check-in → EHEM_ERR_STATE / 409 once, no loop),
  *           REQ-AUTH-005 (checkin_on_login: one proactive check-in before the
@@ -1094,7 +1104,8 @@ static void test_arg_validation(void **state)
     const char *tok = (const char *)0x1;
     assert_int_equal(ehem_login(NULL, "pw"), EHEM_ERR_ARG);
     assert_int_equal(ehem_logout(NULL), EHEM_ERR_ARG);
-    assert_int_equal(ehem_auth_ensure_token(NULL, "s", &tok), EHEM_ERR_ARG);
+    assert_int_equal(ehem_auth_ensure_token(NULL, SCOPED_SCOPE, &tok),
+                     EHEM_ERR_ARG);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
@@ -1102,11 +1113,13 @@ static void test_arg_validation(void **state)
 
     assert_int_equal(ehem_login(ctx, NULL), EHEM_ERR_ARG);
     assert_int_equal(ehem_auth_ensure_token(ctx, NULL, &tok), EHEM_ERR_ARG);
-    assert_int_equal(ehem_auth_ensure_token(ctx, "s", NULL), EHEM_ERR_ARG);
+    assert_int_equal(ehem_auth_ensure_token(ctx, SCOPED_SCOPE, NULL),
+                     EHEM_ERR_ARG);
 
     /* ensure-token before any login → AUTH_EXPIRED, no traffic. */
     tok = (const char *)0x1;
-    assert_int_equal(ehem_auth_ensure_token(ctx, "s", &tok), EHEM_ERR_AUTH_EXPIRED);
+    assert_int_equal(ehem_auth_ensure_token(ctx, SCOPED_SCOPE, &tok),
+                     EHEM_ERR_AUTH_EXPIRED);
     assert_null(tok);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
@@ -1407,6 +1420,462 @@ static void test_unauthenticated_bindings_no_bearer(void **state)
     fake_transport_free(fake);
 }
 
+/* -------------------------------------------------------------------------- */
+/* REQ-AUTH-004 rev 2: an uptime-clock challenge is no drift evidence         */
+/* -------------------------------------------------------------------------- */
+
+/* Queue a challenge whose device-side deadline `exp` is the given value. */
+static void push_challenge_exp(ehem_transport *fake, int64_t exp)
+{
+    char json[512];
+    snprintf(json, sizeof json,
+             "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\","
+             "\"jti\":\"" EJWT_FX_JTI "\",\"exp\":%lld,\"lbl\":\"alice\"}",
+             (long long)exp);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, json), 0);
+}
+
+/* While the RTC is not set (trusted_ts off) the device clock is its uptime:
+ * the challenge exp is uptime + 60, e.g. 101 (OAS 9389). By the 1.x test that
+ * is an enormous "drift"; it is no evidence (the device accepts every epoch
+ * exp by design, OAS 747-749), so a 401 — a wrong passphrase — costs no
+ * check-in. The floor is the firmware's own (api_auth.c:480): 1631049999
+ * still counts as uptime, 1631050000 is judged by the drift rule.
+ * verifies: REQ-AUTH-004 */
+static void test_drift_uptime_clock_no_recovery(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    /* exp 101 (uptime 41 s) + POST 401. */
+    push_challenge_exp(fake, 101);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
+    /* exp one below the floor + POST 401. */
+    push_challenge_exp(fake, 1631049999);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
+    /* exp AT the floor: an epoch value far behind local now → the drift
+     * rule finds evidence → one check-in + one full retry. */
+    push_challenge_exp(fake, 1631050000);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_CHALLENGE), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_VERIFIED), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_OK), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON_SYNCED), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "floor");
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_AUTH_FAILED);
+    assert_null(tok);
+    /* One challenge GET + ONE POST; zero check-in legs. */
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_int_equal(fake_transport_request(fake, 0)->method, EHEM_HTTP_GET);
+    assert_int_equal(fake_transport_request(fake, 1)->method, EHEM_HTTP_POST);
+    assert_string_equal(fake_transport_request(fake, 1)->path, "/api/auth/token");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 401);
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_AUTH_FAILED);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok), EHEM_OK);
+    assert_non_null(tok);
+    /* challenge + 401 POST + 3 check-in legs + fresh challenge + POST = 7. */
+    assert_int_equal((int)fake_transport_request_count(fake), 11);
+    assert_string_equal(fake_transport_request(fake, 6)->path, "/api/system/checkin");
+    assert_string_equal(fake_transport_request(fake, 8)->path, "/api/system/checkin");
+    for (size_t i = 0; i < 6; i++) {
+        assert_string_equal(fake_transport_request(fake, i)->path,
+                            "/api/auth/token");
+    }
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* -------------------------------------------------------------------------- */
+/* REQ-AUTH-002 rev 2: payload size and the fallback lifetimes                */
+/* -------------------------------------------------------------------------- */
+
+/* Build "hdr.<seg>.sig" whose payload segment is exactly `seg_len` base64url
+ * characters (a multiple of 4): {"exp":N,"p":"aaa…"} padded to seg_len*3/4
+ * bytes. */
+static void make_sized_token(int64_t token_exp, size_t seg_len,
+                             char *out, size_t cap)
+{
+    char payload[2048];
+    char seg[2800];
+    size_t want = seg_len / 4 * 3;
+    int m = snprintf(payload, sizeof payload, "{\"exp\":%lld,\"p\":\"",
+                     (long long)token_exp);
+    size_t pad;
+
+    assert_true(seg_len % 4 == 0);
+    assert_true(m > 0 && (size_t)m + 2 <= want && want < sizeof payload);
+    pad = want - (size_t)m - 2;
+    memset(payload + m, 'a', pad);
+    memcpy(payload + (size_t)m + pad, "\"}", 3);
+    assert_int_equal(ehem_b64url_encode((const uint8_t *)payload, want,
+                                        seg, sizeof seg), seg_len);
+    assert_true(4 + seg_len + 4 < cap);
+    snprintf(out, cap, "hdr.%s.sig", seg);
+}
+
+/* 1.3.1 bearers reach ~1.3 KB (array scope, ctx, org, actx — OAS 240-243)
+ * and the device takes up to 2048 chars (OAS 209): a ~1500-char payload
+ * segment and a bearer of exactly 2048 chars are cached until THEIR exp
+ * (now + 120 → stale at now + 60), not the 3600 s fallback the 1.x decoder's
+ * 1024-char buffer fell back to.
+ * verifies: REQ-AUTH-002 */
+static void test_cache_large_bearer_payload(void **state)
+{
+    static const size_t seg_lens[] = { 1500, 2040 };   /* 2040 → 2048 chars */
+    (void)state;
+
+    for (size_t k = 0; k < sizeof seg_lens / sizeof seg_lens[0]; k++) {
+        char tok_big[2900], resp[3000];
+        set_now(EJWT_FX_NOW);
+        make_sized_token(EJWT_FX_NOW + 120, seg_lens[k], tok_big, sizeof tok_big);
+        snprintf(resp, sizeof resp, "{\"token\":\"%s\"}", tok_big);
+
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      CHALLENGE_JSON), 0);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, resp),
+                         0);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      CHALLENGE_JSON), 0);
+        push_token(fake, EJWT_FX_NOW + 100000, "fresh");
+
+        ehem_ctx *ctx = ctx_with(fake, NULL);
+        assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+        const char *tok = NULL;
+        assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                         EHEM_OK);
+        assert_string_equal(tok, tok_big);
+        assert_int_equal((int)strlen(tok), (int)(seg_lens[k] + 8));
+        assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+        /* Inside its own exp − skew: a hit. */
+        set_now(EJWT_FX_NOW + 59);
+        assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                         EHEM_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+        /* At exp − skew: re-acquired (the 3600 s fallback would still hit). */
+        set_now(EJWT_FX_NOW + 60);
+        assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                         EHEM_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 4);
+
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+}
+
+/* A bearer seeded from outside the passphrase exchange (the confirm engine,
+ * ehem_device_init) whose exp cannot be read gets the firmware default of
+ * 300 s (OAS 231, 1455-1458), minus the 60 s skew: a hit at +239, gone at
+ * +240 — here a context with no credential, so the miss is AUTH_EXPIRED
+ * with no traffic. Both an undecodable payload and one without `exp`.
+ * verifies: REQ-AUTH-002 */
+static void test_seeded_unreadable_exp_300s(void **state)
+{
+    static const char *const seeded[2] = {
+        "hdr.!!!not-base64url!!!.sig",
+        NULL,   /* a payload without exp — built below */
+    };
+    char no_exp[160];
+    (void)state;
+
+    {
+        static const char claims[] = "{\"sub\":\"QUJD\",\"scope\":\"keymgmt:list\"}";
+        char seg[96];
+        assert_int_not_equal(ehem_b64url_encode((const uint8_t *)claims,
+                                                sizeof claims - 1, seg,
+                                                sizeof seg), (size_t)-1);
+        snprintf(no_exp, sizeof no_exp, "hdr.%s.sig", seg);
+    }
+
+    for (size_t k = 0; k < 2; k++) {
+        const char *bearer = (seeded[k] != NULL) ? seeded[k] : no_exp;
+        set_now(EJWT_FX_NOW);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        ehem_ctx *ctx = ctx_with(fake, NULL);   /* never logged in */
+
+        assert_int_equal(ehem_auth_cache_seed(ctx, SCOPED_SCOPE, bearer),
+                         EHEM_OK);
+        const char *tok = NULL;
+        set_now(EJWT_FX_NOW + 239);
+        assert_int_equal(ehem_auth_ensure_token(ctx, SCOPED_SCOPE, &tok),
+                         EHEM_OK);
+        assert_string_equal(tok, bearer);
+
+        set_now(EJWT_FX_NOW + 240);
+        assert_int_equal(ehem_auth_ensure_token(ctx, SCOPED_SCOPE, &tok),
+                         EHEM_ERR_AUTH_EXPIRED);
+        assert_null(tok);
+        assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+}
+
+/* A bearer THIS SDK logged in for keeps the requested lifetime as its
+ * fallback: an unreadable exp → now + 3600 − 60 (a hit at +3539, re-acquired
+ * at +3540).
+ * verifies: REQ-AUTH-002 */
+static void test_login_unreadable_exp_keeps_3600s(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                     "{\"token\":\"hdr.@@@opaque@@@.sig\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "second");
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok), EHEM_OK);
+    assert_string_equal(tok, "hdr.@@@opaque@@@.sig");
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    set_now(EJWT_FX_NOW + 3539);
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    set_now(EJWT_FX_NOW + 3540);
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* -------------------------------------------------------------------------- */
+/* REQ-AUTH-013: the scope grammar                                            */
+/* -------------------------------------------------------------------------- */
+
+#define KID32_LOWER "00112233445566778899aabbccddeeff"
+#define KID32_UPPER "00112233445566778899AABBCCDDEEFF"
+
+/* verifies: REQ-AUTH-013 (the value grammar) */
+static void test_scope_value_grammar(void **state)
+{
+    static const char *const fixed[] = {
+        "auth:ext:pair", "system:config", "system:upgrade", "system:shutdown",
+        "logger:get", "logger:del", "keymgmt:list", "keymgmt:search",
+        "keymgmt:get", "keymgmt:del", "keymgmt:gen", "keymgmt:upd",
+        "keymgmt:imp", "keymgmt:derive",
+    };
+    static const char *const accepted[] = {
+        "keymgmt:use:" KID32_LOWER,
+        "keymgmt:use:" KID32_UPPER,
+        "keymgmt:use:00112233445566778899AaBbCcDdEeFf",
+        "storage:disk0", "storage:disk1",
+        "storage:disk1:ro", "storage:disk0:rw",
+        "storage:disk0:ro", "storage:disk1:rw",
+    };
+    static const char *const refused[] = {
+        "keymgmt:use:00112233445566778899aabbccddeef",     /* 31 hex */
+        "keymgmt:use:00112233445566778899aabbccddeeff0",   /* 33 hex, 45 chars */
+        "keymgmt:use:00112233445566778899aabbccddeefg",    /* one non-hex */
+        "keymgmt:use:",
+        "keymgmt:use",
+        "storage:disk2", "storage:disk2:rw",               /* DEBUG builds only */
+        "storage:disk1:xx", "storage:disk", "storage:disk1:",
+        "storage:disk01", "storage:disk1:RW",
+        "keymgmt:all", "KEYMGMT:LIST", "Keymgmt:list",
+        "x509:ca", "x509:tls", "x509:cert",                /* x509 scopes */
+        "keymgmt:list ", " keymgmt:list", "keymgmt:listx", /* trailing data */
+        "keymgmt:list keymgmt:gen",                        /* a list, not a value */
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",    /* 45 chars */
+        "",
+    };
+    (void)state;
+
+    for (size_t i = 0; i < sizeof fixed / sizeof fixed[0]; i++) {
+        assert_true(ehem_scope_value_is_valid(fixed[i]));
+    }
+    assert_int_equal((int)(sizeof fixed / sizeof fixed[0]), 14);
+    for (size_t i = 0; i < sizeof accepted / sizeof accepted[0]; i++) {
+        assert_true(ehem_scope_value_is_valid(accepted[i]));
+    }
+    /* keymgmt:use: + 32 hex = 44 chars, the longest valid value. */
+    assert_int_equal((int)strlen("keymgmt:use:" KID32_LOWER), EHEM_SCOPE_VALUE_MAX);
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        if (ehem_scope_value_is_valid(refused[i])) {
+            fail_msg("accepted invalid scope value '%s'", refused[i]);
+        }
+    }
+    assert_int_equal((int)strlen(refused[1]), 45);
+    assert_int_equal((int)strlen(refused[sizeof refused / sizeof refused[0] - 2]), 45);
+    assert_false(ehem_scope_value_is_valid(NULL));
+}
+
+/* verifies: REQ-AUTH-013 (the list grammar) */
+static void test_scope_list_grammar(void **state)
+{
+    /* Eight distinct values (incl. one storage value), and the longest list:
+     * 8 x 44 + 7 = 359 bytes. */
+    static const char eight[] =
+        "keymgmt:list keymgmt:gen keymgmt:del keymgmt:upd keymgmt:imp "
+        "logger:get system:config storage:disk1:rw";
+    static const char longest[] =
+        "keymgmt:use:00000000000000000000000000000001 "
+        "keymgmt:use:00000000000000000000000000000002 "
+        "keymgmt:use:00000000000000000000000000000003 "
+        "keymgmt:use:00000000000000000000000000000004 "
+        "keymgmt:use:00000000000000000000000000000005 "
+        "keymgmt:use:00000000000000000000000000000006 "
+        "keymgmt:use:00000000000000000000000000000007 "
+        "keymgmt:use:00000000000000000000000000000008";
+    static const char nine[] =
+        "keymgmt:list keymgmt:gen keymgmt:del keymgmt:upd keymgmt:imp "
+        "logger:get system:config storage:disk1:rw keymgmt:search";
+    static const char *const refused[] = {
+        nine,                                             /* nine values */
+        "keymgmt:list keymgmt:gen keymgmt:list",          /* duplicate */
+        "storage:disk0 storage:disk1:ro",                 /* two storage values */
+        "storage:disk0 storage:disk0:rw",
+        " keymgmt:list keymgmt:gen",                      /* leading space */
+        "keymgmt:list keymgmt:gen ",                      /* trailing space */
+        "keymgmt:list  keymgmt:gen",                      /* double space */
+        "keymgmt:list\tkeymgmt:gen",                      /* not a space */
+        "keymgmt:list storage:disk2",                     /* invalid member */
+        "keymgmt:list KEYMGMT:GEN",
+        " ",
+        "",
+    };
+    (void)state;
+
+    assert_true(ehem_scope_list_is_valid(eight));
+    assert_true(ehem_scope_list_is_valid(longest));
+    assert_int_equal((int)strlen(longest), 8 * 44 + 7);
+    assert_true(ehem_scope_list_is_valid("keymgmt:list"));          /* one value */
+    assert_true(ehem_scope_list_is_valid("keymgmt:list keymgmt:search"));
+    assert_true(ehem_scope_list_is_valid("storage:disk0 keymgmt:list"));
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        if (ehem_scope_list_is_valid(refused[i])) {
+            fail_msg("accepted invalid scope list '%s'", refused[i]);
+        }
+    }
+    assert_false(ehem_scope_list_is_valid(NULL));
+}
+
+/* An invalid scope through the token chokepoint — the path of every
+ * authenticated binding — is EHEM_ERR_ARG with http_status 0 and the value in
+ * the detail, before the cache, a check-in or any request: in passphrase mode
+ * (no challenge GET) and in mobile mode (no broker leg). One value per call:
+ * a two-value list is refused here too (the scope-set wire form is
+ * REQ-AUTH-014's).
+ * verifies: REQ-AUTH-013 */
+static void test_ensure_token_invalid_scope_no_io(void **state)
+{
+    static const char *const bad[] = {
+        "keymgmt:all", "KEYMGMT:LIST", "storage:disk2",
+        "keymgmt:use:00112233445566778899aabbccddeef",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "x509:ca", "keymgmt:list keymgmt:gen", "",
+    };
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_options opts;
+    ehem_options_init(&opts);
+    opts.checkin_on_login = 1;   /* not even the proactive check-in runs */
+    ehem_ctx *ctx = ctx_with(fake, &opts);
+
+    for (int mode = 0; mode < 2; mode++) {
+        if (mode == 0) {
+            assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+        } else {
+            assert_int_equal(ehem_login_mobile(ctx), EHEM_OK);
+        }
+        for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            char quoted[96];
+            const char *tok = (const char *)0x1;
+            assert_int_equal(ehem_auth_ensure_token(ctx, bad[i], &tok),
+                             EHEM_ERR_ARG);
+            assert_null(tok);
+            assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+            snprintf(quoted, sizeof quoted, "invalid scope '%s'", bad[i]);
+            if (strstr(ehem_last_error(ctx)->message, quoted) == NULL) {
+                fail_msg("detail does not name the value: %s",
+                         ehem_last_error(ctx)->message);
+            }
+            assert_int_equal((int)fake_transport_request_count(fake), 0);
+        }
+    }
+
+    /* A long invalid value is cut in the detail, the explanation kept. */
+    {
+        char longv[300];
+        const char *tok = NULL;
+        memset(longv, 'k', sizeof longv - 1);
+        longv[sizeof longv - 1] = '\0';
+        assert_int_equal(ehem_auth_ensure_token(ctx, longv, &tok), EHEM_ERR_ARG);
+        assert_non_null(strstr(ehem_last_error(ctx)->message, "...'"));
+        assert_non_null(strstr(ehem_last_error(ctx)->message,
+                               "storage:disk<0|1>[:ro|:rw]"));
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A device 400 on the token POST — after the JWT checks the scope is its only
+ * cause (OAS 812-817): a target whose rules are narrower than the client
+ * check — is the table's EHEM_ERR_ARG with http_status 400 and the requested
+ * scope named; no check-in, no retry.
+ * verifies: REQ-AUTH-013 */
+static void test_token_post_400_names_scope(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, "storage:disk1:rw", &tok),
+                     EHEM_ERR_ARG);
+    assert_null(tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_int_equal(fake_transport_request(fake, 1)->method, EHEM_HTTP_POST);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/auth/token: HTTP 400 (device refused the "
+                        "requested scope 'storage:disk1:rw')");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1428,6 +1897,7 @@ int main(void)
         cmocka_unit_test(test_drift_recovery_budget_composes),
         cmocka_unit_test(test_drift_checkin_409_state),
         cmocka_unit_test(test_drift_checkin_fails_keeps_auth_failed),
+        cmocka_unit_test(test_drift_uptime_clock_no_recovery),
         /* REQ-AUTH-005: checkin_on_login. */
         cmocka_unit_test(test_checkin_on_login_once),
         cmocka_unit_test(test_checkin_on_login_failure_nonfatal),
@@ -1438,7 +1908,15 @@ int main(void)
         cmocka_unit_test(test_retention_off_expired_no_network),
         cmocka_unit_test(test_logout_drops_cache),
         cmocka_unit_test(test_relogin_resets_cache),
+        cmocka_unit_test(test_cache_large_bearer_payload),
+        cmocka_unit_test(test_seeded_unreadable_exp_300s),
+        cmocka_unit_test(test_login_unreadable_exp_keeps_3600s),
         cmocka_unit_test(test_arg_validation),
+        /* REQ-AUTH-013: the scope grammar. */
+        cmocka_unit_test(test_scope_value_grammar),
+        cmocka_unit_test(test_scope_list_grammar),
+        cmocka_unit_test(test_ensure_token_invalid_scope_no_io),
+        cmocka_unit_test(test_token_post_400_names_scope),
         /* REQ-AUTH-003: authenticated request path. */
         cmocka_unit_test(test_scoped_request_sends_bearer),
         cmocka_unit_test(test_scoped_401_reacquire_then_failed),

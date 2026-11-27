@@ -14,6 +14,12 @@
  *           opportunistically inside these logins whenever the device has
  *           actually drifted past the TTL — no way to fabricate drift
  *           remotely.)
+ *           REQ-AUTH-013: two raw logins built with the internal eJWT
+ *           builder past the client scope check — scope storage:disk2 and a
+ *           nine-value array — are refused by the target with 400 (a target
+ *           that accepts storage:disk2 is a DEBUG build: printed, that leg
+ *           not asserted); the wall time of each login POST is printed (the
+ *           device's reply padding, recorded in docs/FW-1.3.1-DIFFERENCES.md).
  *
  * EXCEPTION to the "integration tests use only the public API" rule: there is
  * no public authenticated binding until M2-050, so this test drives the
@@ -21,23 +27,48 @@
  * (like the unit suite). It is replaced/augmented by a public-API live test
  * once a scoped binding (config GET) exists.
  */
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 199309L   /* clock_gettime under -std=c99 */
+#endif
 #include <stdarg.h>
 #include <stddef.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include <cmocka.h>
 
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
 #include "proto_auth.h"        /* internal: ehem_auth_ensure_token */
-#include "ejwt.h"              /* internal: base64url decode */
+#include "proto_common.h"      /* internal: the raw login exchange */
+#include "crypto_shim.h"       /* internal: the login derivation */
+#include "ejwt.h"              /* internal: base64 codecs, eJWT signer */
 #include "json.h"              /* internal: parse the bearer payload */
+#include "transport.h"         /* internal: ehem_http_method, TLS override */
 #include "integration_env.h"
 
 /* A read-only scope every provisioned user key can obtain. */
 #define LIVE_SCOPE "keymgmt:list"
+
+/* Monotonic wall clock in milliseconds (the login POST timing). */
+static long mono_ms(void)
+{
+#if defined(_WIN32)
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (long)(c.QuadPart * 1000 / f.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000L + (long)(ts.tv_nsec / 1000000L);
+#endif
+}
 
 /* Decode a bearer JWT's payload segment into a parsed JSON object (caller frees
  * with ehem_json_free), or NULL on any structural failure. */
@@ -160,6 +191,145 @@ static void test_live_checkin_on_login(void **state)
     ehem_ctx_destroy(ctx);
 }
 
+/*
+ * One raw passphrase login that bypasses the client scope check: the
+ * challenge GET, the REQ-AUTH-001 derivation (PBKDF2-HMAC-SHA256 600 000
+ * rounds, salt = eid; X25519; ECDH with spk), an eJWT built with the internal
+ * signer in the login builder's claim order (jti, aud, exp, iat, iss, scope)
+ * whose `scope` claim is `scope_json` VERBATIM (a JSON string or array), and
+ * the token POST. Returns the POST's rc (last-error on ctx); *get_ms and
+ * *post_ms are the wall times of the challenge GET (not delayed by the
+ * device, OAS 645 — the round-trip baseline) and of the POST.
+ */
+static ehem_rc raw_login(ehem_ctx *ctx, const char *scope_json, long *get_ms,
+                         long *post_ms)
+{
+    ehem_json *challenge = NULL, *result = NULL;
+    const char *eid = NULL, *spk = NULL, *jti = NULL;
+    const char *pw = ehem_test_passphrase();
+    uint8_t peer[EHEM_X25519_KEYSIZE], seed[EHEM_X25519_KEYSIZE];
+    uint8_t priv[EHEM_X25519_KEYSIZE], pub[EHEM_X25519_KEYSIZE];
+    uint8_t shared[EHEM_X25519_KEYSIZE];
+    char iss[64], payload[1024], body[2048];
+    char *jwt = NULL;
+    long long now = (long long)time(NULL);
+    long t0;
+    ehem_rc rc;
+
+    t0 = mono_ms();
+    rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, "/api/auth/token", NULL,
+                                 NULL, EHEM_TLS_REQ_DEFAULT, &challenge);
+    *get_ms = mono_ms() - t0;
+    if (rc != EHEM_OK) {
+        fail_msg("raw login: challenge GET failed: %s (%s)", ehem_rc_str(rc),
+                 ehem_last_error(ctx)->message);
+    }
+    assert_true(ehem_json_get_string(challenge, "eid", &eid));
+    assert_true(ehem_json_get_string(challenge, "spk", &spk));
+    assert_true(ehem_json_get_string(challenge, "jti", &jti));
+    assert_int_equal(ehem_b64_std_decode(spk, strlen(spk), peer, sizeof peer),
+                     EHEM_X25519_KEYSIZE);
+
+    assert_int_equal(ehem_kdf_pbkdf2_sha256((const uint8_t *)pw, strlen(pw),
+                                            (const uint8_t *)eid, strlen(eid),
+                                            600000, seed, sizeof seed),
+                     EHEM_OK);
+    assert_int_equal(ehem_x25519_keypair_from_seed(seed, priv, pub), EHEM_OK);
+    assert_int_equal(ehem_x25519_shared(priv, peer, shared), EHEM_OK);
+    assert_int_not_equal(ehem_b64_std_encode(pub, sizeof pub, iss, sizeof iss),
+                         (size_t)-1);
+
+    assert_true(snprintf(payload, sizeof payload,
+                         "{\"jti\":\"%s\",\"aud\":\"%s\",\"exp\":%lld,"
+                         "\"iat\":%lld,\"iss\":\"%s\",\"scope\":%s}",
+                         jti, spk, now + 3600, now, iss, scope_json)
+                < (int)sizeof payload);
+    assert_int_equal(ehem_ejwt_sign(EHEM_EJWT_HEADER, payload, shared,
+                                    sizeof shared, &jwt), EHEM_OK);
+    assert_true(snprintf(body, sizeof body, "{\"auth\":\"%s\"}", jwt)
+                < (int)sizeof body);
+    ehem_zeroize(seed, sizeof seed);
+    ehem_zeroize(priv, sizeof priv);
+    ehem_zeroize(shared, sizeof shared);
+    ehem_zeroize(jwt, strlen(jwt));
+    ehem_ejwt_free(jwt);
+    ehem_json_free(challenge);
+
+    t0 = mono_ms();
+    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, "/api/auth/token", body,
+                                 NULL, EHEM_TLS_REQ_DEFAULT, &result);
+    *post_ms = mono_ms() - t0;
+    ehem_zeroize(body, sizeof body);
+    ehem_json_free(result);   /* a bearer on success: discarded unprinted */
+    return rc;
+}
+
+/* A nine-value array: every value valid and distinct — only the count (more
+ * than 8, OAS 263-268) is wrong. */
+#define NINE_SCOPES \
+    "[\"keymgmt:list\",\"keymgmt:search\",\"keymgmt:get\",\"keymgmt:del\"," \
+    "\"keymgmt:gen\",\"keymgmt:upd\",\"keymgmt:imp\",\"keymgmt:derive\"," \
+    "\"logger:get\"]"
+
+/* The firmware 1.3.x scope grammar on the target: the device refuses what the
+ * client check refuses. A raw login with a valid scope first proves the raw
+ * builder (200); then storage:disk2 (valid only in a DEBUG build, OAS 287)
+ * and a nine-value array (OAS 263-268) → 400 → EHEM_ERR_ARG / 400. Two
+ * refusals stay under the device-wide delay escalation (more than 3 failures
+ * → 1500 ms, OAS 736-737). The POST times show the device's reply padding
+ * (>= 500 ms for every reply, OAS 734-739) — printed, not asserted. Finally
+ * the SDK's own path refuses storage:disk2 with nothing sent.
+ * verifies: REQ-AUTH-013 */
+static void test_live_scope_grammar_refusals(void **state)
+{
+    ehem_ctx *ctx = NULL;
+    const char *tok = NULL;
+    long get_ms = 0, ms = 0;
+    ehem_rc rc;
+    (void)state;
+
+    assert_int_equal(ehem_test_ctx(&ctx), EHEM_OK);
+
+    rc = raw_login(ctx, "\"" LIVE_SCOPE "\"", &get_ms, &ms);
+    printf("[test_auth_live] raw login scope \"%s\": rc=%s http=%ld, "
+           "challenge GET %ld ms, POST %ld ms\n", LIVE_SCOPE, ehem_rc_str(rc),
+           ehem_last_error(ctx)->http_status, get_ms, ms);
+    if (rc != EHEM_OK) {
+        fail_msg("raw login with a valid scope failed: %s (%s)",
+                 ehem_rc_str(rc), ehem_last_error(ctx)->message);
+    }
+
+    rc = raw_login(ctx, "\"storage:disk2\"", &get_ms, &ms);
+    printf("[test_auth_live] raw login scope \"storage:disk2\": rc=%s "
+           "http=%ld, challenge GET %ld ms, POST %ld ms\n", ehem_rc_str(rc),
+           ehem_last_error(ctx)->http_status, get_ms, ms);
+    if (rc == EHEM_OK) {
+        printf("[test_auth_live] NOTE: the target ACCEPTS storage:disk2 - a "
+               "DEBUG firmware build (OAS 287); leg not asserted, the client "
+               "keeps the release rule\n");
+    } else {
+        assert_int_equal(rc, EHEM_ERR_ARG);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+    }
+
+    rc = raw_login(ctx, NINE_SCOPES, &get_ms, &ms);
+    printf("[test_auth_live] raw login with a nine-value scope array: rc=%s "
+           "http=%ld, challenge GET %ld ms, POST %ld ms\n", ehem_rc_str(rc),
+           ehem_last_error(ctx)->http_status, get_ms, ms);
+    assert_int_equal(rc, EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+
+    /* The SDK path: refused before any I/O (http_status 0). */
+    assert_int_equal(ehem_login(ctx, ehem_test_passphrase()), EHEM_OK);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "storage:disk2", &tok),
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_null(tok);
+
+    assert_int_equal(ehem_logout(ctx), EHEM_OK);
+    ehem_ctx_destroy(ctx);
+}
+
 int main(void)
 {
     /* No device or no passphrase → skip (reported skipped, not failed). */
@@ -179,6 +349,9 @@ int main(void)
          * heal. */
         cmocka_unit_test(test_live_checkin_on_login),
         cmocka_unit_test(test_live_token_scope_claim),
+        /* Last: its two refused logins are the only failures this binary
+         * adds to the device-wide failure counter. */
+        cmocka_unit_test(test_live_scope_grammar_refusals),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

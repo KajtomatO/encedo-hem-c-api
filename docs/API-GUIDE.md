@@ -283,7 +283,12 @@ what 2.0.0 changes is listed in [Migrating from 1.x](#migrating-from-1x).
 
 Both logins are **lazy** — they store the mode; the network exchange runs
 at the first call that needs a bearer, and tokens are cached per scope
-with expiry-aware silent refresh.
+with expiry-aware silent refresh: an entry lives until the bearer's own
+`exp` minus 60 s, read from its payload whatever its size up to the
+device's 2048-character cap; when the `exp` cannot be read, a passphrase
+login's bearer gets the 3600 s the SDK requested and a bearer placed from
+outside the passphrase exchange (the mobile confirm engine,
+`ehem_device_init()`) gets the firmware's default of 300 s.
 
 - `ehem_login(ctx, passphrase)`: eJWT challenge–response (PBKDF2-SHA256
   600k, salt = the challenge `eid`; X25519 ECDH; HMAC-SHA256-signed JWT).
@@ -308,14 +313,48 @@ with expiry-aware silent refresh.
 
 ### Scopes
 
-Bearer tokens are scope-bound. System/logger/storage bindings use
-free-form scopes (`system:config`, `logger:get`,
-`storage:disk<N>[:rw]` — the storage scope CARRIES its arguments);
-key-management list/search/create/delete/update/import use their family
-scopes; **every per-key crypto operation uses the exact scope
-`keymgmt:use:<kid>`** — firmware matches it with a plain strcmp, so one
+Bearer tokens are scope-bound, and firmware 1.3.x matches a required
+scope **exactly** and case-sensitively against the token's scope (the one
+prefix match is `storage:disk`, whose disk number and `:ro` / `:rw` the
+device reads from the value). System/logger/storage bindings use their
+fixed scopes (`system:config`, `logger:get`, `storage:disk<N>[:rw]` — the
+storage scope CARRIES its arguments); key-management
+list/search/create/delete/update/import use their family scopes; **every
+per-key crypto operation uses the exact scope `keymgmt:use:<kid>`**, so one
 cached token per KID serves get + sign + verify + ECDH + cipher + PQC on
 that key. The cache handles all of this transparently.
+
+**The scope grammar, checked before any I/O.** Every scope the SDK
+requests — through an authenticated binding (passphrase or mobile mode),
+`ehem_ext_request()` or `ehem_ext_confirm_begin()` — must pass the
+firmware 1.3.x rules (`<ehem/auth.h>`, "Scopes"); otherwise the call fails
+`EHEM_ERR_ARG` with `http_status` 0 and the offending value in
+`ehem_last_error()`, and nothing is sent. (On the login — every
+authenticated binding in passphrase mode — the device would refuse it only
+after consuming the login challenge, with a 400 that counts toward its
+device-wide login failure delay: more than 3 failures slow every client's
+login replies to 1.5 s. `ext/request` — `ehem_ext_request()`,
+`ehem_ext_confirm_begin()` and so mobile mode — consumes no challenge and
+is not delayed; there the check saves the device request it would answer
+with 400 and, on the confirm paths, the broker session.)
+
+- A **value** is at most 44 characters and exactly one of: the fixed names
+  `auth:ext:pair`, `system:config`, `system:upgrade`, `system:shutdown`,
+  `logger:get`, `logger:del`, `keymgmt:list`, `keymgmt:search`,
+  `keymgmt:get`, `keymgmt:del`, `keymgmt:gen`, `keymgmt:upd`,
+  `keymgmt:imp`, `keymgmt:derive`; `keymgmt:use:` + exactly 32 hex digits
+  (either case; the key need not exist); `storage:disk0` or
+  `storage:disk1`, optionally + `:ro` or `:rw`. Everything else is
+  invalid — `storage:disk2` (DEBUG firmware builds only), the x509 scopes,
+  another case (`KEYMGMT:LIST`), trailing data, `""`.
+- A **list** (one token for several values) is 1..8 valid values joined by
+  exactly one ASCII space — no leading, trailing or double space — with no
+  value twice and at most one `storage:*` value.
+- `ehem_ext_request()` and `ehem_ext_confirm_begin()` take one value.
+- A device 400 that still arrives for a requested scope (a target whose
+  rules are narrower) is `EHEM_ERR_ARG` with `http_status` 400 and the scope
+  named in the detail; on `ext/request` the detail names the `epk` too (the
+  device can still refuse a non-X25519 or low-order key).
 
 ### Crypto backend
 
@@ -378,7 +417,11 @@ retries (at most one each per request):
   recovery of its own: its 403 is that `EHEM_ERR_DEVICE` at once.
   `ehem_device_init()` never checks in by itself: its 403 is the same
   `EHEM_ERR_DEVICE`. A drift recovery whose check-in fails keeps
-  `EHEM_ERR_AUTH_FAILED` — except a busy device's 409 (below).
+  `EHEM_ERR_AUTH_FAILED` — except a busy device's 409 (below). A device
+  whose clock is still its uptime (RTC not set, `trusted_ts` off: the
+  challenge `exp` is below 1631050000) shows no drift: its login 401 is
+  `EHEM_ERR_AUTH_FAILED` at once, with no check-in. The mobile drift
+  recovery reads the authreq's `iat` whatever the authreq's size.
 - **Proactive**: `checkin_on_login` runs one best-effort check-in before
   the first token acquisition — recommended for session-oriented
   consumers (a PKCS#11 module).
@@ -456,6 +499,11 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | Automatic recovery whose check-in the device refuses with 409 (busy; 1.3.1 checks busy on check-in) | the original outcome: `EHEM_ERR_NETWORK` (expired certificate), `EHEM_ERR_SCOPE_DENIED` (RTC 403), `EHEM_ERR_AUTH_FAILED` (drift 401) | `EHEM_ERR_STATE`, `http_status` 409, the original cause in the detail (`tls_expired` stays 1 for the certificate); any other failed check-in keeps the original outcome (the RTC 403's now `EHEM_ERR_DEVICE`) | Wait for the install / format to end and repeat the call |
 | JSON body over 7300 B | sent; the device answered 413 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, nothing sent and no login | Keep per-call inputs within the limit (for example the message of an ML-DSA-87 verify) |
 | `/api/keymgmt/` or `/api/crypto/` on an `http://` context | sent with the bearer; the device answered 418 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, no bearer acquired or sent | Use the `https://` URL; auth and system calls (status, login, wipeout) still work over `http://` |
+| A requested scope the firmware 1.3.x rules reject (any authenticated binding, `ehem_ext_request`, `ehem_ext_confirm_begin`) | sent: firmware 1.2.2 copied any string; on 1.3.x the login (passphrase mode) consumed its challenge first and the device's 400 surfaced as `EHEM_ERR_DEVICE` "HTTP 400" (counting toward the device-wide login failure delay); `ehem_ext_request`, `ehem_ext_confirm_begin` and mobile mode got a plain device 400 from `ext/request` — `EHEM_ERR_DEVICE` "HTTP 400", no challenge consumed, no delay count (the confirm paths after opening the broker session) | `EHEM_ERR_ARG`, `http_status` 0, the value named in the detail, before any I/O — no challenge, no broker leg, no push ([Scopes](#scopes)); a device 400 that still arrives names the requested scope (`http_status` 400) | Request exact values only: a fixed name, `keymgmt:use:<32 hex>`, `storage:disk<0\|1>[:ro\|:rw]` |
+| `ehem_ext_request()` / `ehem_ext_confirm_begin()` `scope` | free text of at most 1023 bytes | one scope value by the grammar above (a 45-character value, another case, an x509 scope, a space-separated string → `EHEM_ERR_ARG`) | Pass one exact value |
+| `ehem_storage_unlock()` / `ehem_storage_lock()` disk 2 | accepted (disks 0..2); sent with scope `storage:disk2` | `EHEM_ERR_ARG`, nothing sent: disk 2 exists only on DEBUG firmware builds, whose scope the grammar refuses | Use disk 0 (plaintext) or 1 (encrypted) |
+| A seeded bearer whose `exp` cannot be read (mobile confirm, `ehem_device_init`) | cached for 3600 s (served past its real expiry until a 401 retry) | cached for 300 s, the firmware's default lifetime; any bearer's `exp` is now read from payloads of any size up to 2048 characters (1.x gave up past 1024 and fell back) | Nothing — fewer stale-bearer 401 retries |
+| Login 401 on a device whose clock is its uptime (RTC not set, `trusted_ts` off) | read as clock drift: one check-in and a second login before `EHEM_ERR_AUTH_FAILED` | `EHEM_ERR_AUTH_FAILED` at once, no check-in (a challenge `exp` below 1631050000 is no drift evidence) | Nothing — a wrong passphrase on such a device costs one login, not two plus a check-in |
 | `ehem_config_info.devid` | `char *devid`, a required field: on a firmware 1.3.x device every `ehem_system_config()` failed `EHEM_ERR_PROTOCOL` "missing required field 'devid'" | **removed** — firmware 1.3.0 dropped `devid` (the full HKDF of the MCU UID, low entropy); the required core is `hostname` + `user`; a `devid` in a reply is ignored | Use `instanceid` (present on an initialised device) as the device identity; code that reads `devid` no longer compiles |
 | Firmware check | none | `ehem_system_check_firmware()` — `EHEM_OK` from firmware 1.3.0, `EHEM_ERR_UNSUPPORTED` below, `EHEM_ERR_PROTOCOL` for an unreadable `fwv`; never called automatically ([Firmware compatibility](#firmware-compatibility)) | Call it once per session at connect, before cryptographic work (encedo-hem-tool's `status` / login and an encedo-pkcs11 slot open do) |
 | Status / version / config structs | the firmware 1.2.2 field sets | new members (all library-allocated structs — never size them): `ehem_status_info` `has_cc_mode` / `cc_mode`, `logger`, `defrag`, `keystore`; `ehem_version_info` `fwc`, `blc`, `fw_major` / `fw_minor` / `fw_patch`; `ehem_config_info` `has_policy` / `policy`, `eid_sign`, `has_http_dosprot_mode` / `http_dosprot_mode`; new constants `EHEM_FLS_*` (the `fls_state` bits) and `EHEM_POLICY_*` (the device policy bits); the header comments follow the 1.3.1 contract (`storage` is `"<sectors-1>:<rw\|ro\|->"`, PPA only; `fwk` is the footer's X25519 key) | Recompile; read the new members where they help (`has_policy` and `policy` tell whether raw ECDH and public keys in list / search replies are available) |

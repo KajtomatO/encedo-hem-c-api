@@ -78,13 +78,27 @@ REQUIREMENTS-MANAGEMENT §3.3); its meaning is unchanged.
 - [ ] A token whose `exp` is within the skew window is re-acquired before
       use; the cache honors a shorter device-issued `exp` over the
       requested lifetime (unit tests with crafted token payloads).
-- [ ] A crafted bearer whose payload segment is about 1500 base64url
+- [x] A crafted bearer whose payload segment is about 1500 base64url
       characters (and one at the 2048-character bearer limit) is cached
-      until its own `exp` minus the skew, not the fallback (unit test).
-- [ ] A seeded external bearer whose `exp` cannot be read expires 300 s
+      until its own `exp` minus the skew, not the fallback (unit test). —
+      2026-11-27 (STEP-M14-130): test_auth `test_cache_large_bearer_payload`
+      — login bearers with a 1500-char payload segment and of exactly 2048
+      chars (2040-char segment), `exp` now + 120: a hit at now + 59, a
+      re-acquisition at now + 60 (the 3600 s fallback would still hit);
+      decode `ehem_jwt_payload_int64` sized from the segment, capped at
+      the 2048-char bearer limit (src/proto_auth.c `decode_bearer_exp`).
+      Mutation check: with the decode capped at 1024 again the test fails.
+- [x] A seeded external bearer whose `exp` cannot be read expires 300 s
       after seeding, minus the skew; a passphrase-login bearer with an
       unreadable `exp` keeps the 3600 s fallback (unit tests, pinned
-      clock).
+      clock). — 2026-11-27 (STEP-M14-130): test_auth
+      `test_seeded_unreadable_exp_300s` (`ehem_auth_cache_seed` with an
+      undecodable payload and with a payload without `exp`: a hit at
+      +239 s, `EHEM_ERR_AUTH_EXPIRED` with 0 requests at +240 s),
+      `test_login_unreadable_exp_keeps_3600s` (a hit at +3539 s, a
+      re-acquisition at +3540 s); clock seam `ehem_auth_test_set_clock`.
+      Mutation check: with the seeded fallback back at 3600 s the first
+      fails.
 - [ ] With retention disabled, post-expiry requests fail
       `EHEM_ERR_AUTH_EXPIRED` without a network re-login attempt (unit test).
 - [ ] `ehem_logout` drops the cache and zeroizes credentials; subsequent

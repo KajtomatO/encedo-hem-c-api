@@ -76,37 +76,100 @@ at the chokepoint even before REQ-SYS-010 narrows the argument. The
 src/proto_ext.c:392-395) is replaced by this grammar.
 
 **Acceptance criteria:**
-- [ ] Unit (validator, tests/unit/test_auth.c): accepted — each of the
+- [x] Unit (validator, tests/unit/test_auth.c): accepted — each of the
       fourteen fixed names; `keymgmt:use:` + 32 lowercase hex and + 32
       uppercase hex; `storage:disk0`, `storage:disk1`, `storage:disk1:ro`,
       `storage:disk0:rw`. Refused — `keymgmt:use:` + 31 hex, + 33 hex, + 32
       characters with one non-hex; `keymgmt:use:`; `storage:disk2`;
       `storage:disk1:xx`; `storage:disk`; `keymgmt:all`; `KEYMGMT:LIST`; a
-      45-character value; NULL; `""`.
-- [ ] Unit (lists): eight distinct valid values accepted; nine values, a
+      45-character value; NULL; `""`. — 2026-11-27 (STEP-M14-130):
+      test_auth `test_scope_value_grammar` — the 14 fixed names (count
+      asserted), `keymgmt:use:` + 32 lower / upper / mixed hex (44 chars,
+      the longest value), the four storage forms plus `disk0:ro` /
+      `disk1:rw` accepted; every listed refusal plus `storage:disk2:rw`,
+      `storage:disk1:`, `storage:disk01`, `storage:disk1:RW`,
+      `keymgmt:use`, `Keymgmt:list`, three x509-style names, leading /
+      trailing data and a two-value string refused (two 45-char values,
+      length asserted); validator `ehem_scope_value_is_valid`
+      (src/proto_auth.c).
+- [x] Unit (lists): eight distinct valid values accepted; nine values, a
       duplicate, two storage values (`storage:disk0 storage:disk1:ro`),
-      a leading, a trailing and a double space each refused.
+      a leading, a trailing and a double space each refused. —
+      2026-11-27 (STEP-M14-130): test_auth `test_scope_list_grammar` —
+      eight distinct values (one storage) and the 359-byte longest list
+      accepted, one- and two-value lists accepted; nine values, a
+      duplicate, `storage:disk0 storage:disk1:ro`, `storage:disk0
+      storage:disk0:rw`, a leading, a trailing and a double space, a tab,
+      an invalid member, `" "`, `""` and NULL refused
+      (`ehem_scope_list_is_valid`, for the sets of STEP-M14-160).
 - [ ] Unit (fake transport): an invalid scope through each entry point —
       `ehem_auth_ensure_token`, `ehem_auth_prefetch`, `ehem_ext_request`,
       `ehem_ext_confirm_begin` — returns `EHEM_ERR_ARG` with
       `http_status` 0, a detail naming the value, and zero transport
-      calls (no challenge GET, no broker leg).
-- [ ] Unit: a device 400 on `POST /api/auth/token` returns `EHEM_ERR_ARG`
-      with `http_status` 400 and a detail naming the requested scope.
-- [ ] Unit: the suite uses only valid scopes — the placeholder scopes of
+      calls (no challenge GET, no broker leg). — 2026-11-27
+      (STEP-M14-130, three of the four entry points; not ticked:
+      `ehem_auth_prefetch` arrives with STEP-M14-160): test_auth
+      `test_ensure_token_invalid_scope_no_io` (8 invalid values, passphrase
+      and mobile mode, `checkin_on_login` on — ARG, http 0,
+      `invalid scope '<value>'` in the detail, 0 requests; a 299-char
+      value cut with `...`), test_ext `test_request_arg_bounds` (a 45-char
+      value, `storage:disk2`, `KEYMGMT:LIST`, a two-value string, `""` →
+      ARG, http 0, `ext/request: invalid scope '<value>'`, 0 requests),
+      test_confirm `test_begin_invalid_scope_no_leg` (5 values → ARG, http
+      0, no handle, 0 requests, no push notice). Not evidence for this
+      box: `ehem_storage_unlock(ctx, 2, 1)` / `ehem_storage_lock(ctx, 2)`
+      → ARG come from the bindings' own 0..1 range check, before any scope
+      is built (test_logger_storage `test_storage_errors_and_guards`
+      asserts `storage/unlock: disk must be 0..1` / `storage/lock: disk
+      must be 0..1`, http 0, 0 requests — REQ-SYS-010's); the validator's
+      own `storage:disk2` refusal is `test_scope_value_grammar`'s.
+- [x] Unit: a device 400 on `POST /api/auth/token` returns `EHEM_ERR_ARG`
+      with `http_status` 400 and a detail naming the requested scope. —
+      2026-11-27 (STEP-M14-130): test_auth `test_token_post_400_names_scope`
+      (2 requests, ARG / 400, the whole detail `/api/auth/token: HTTP 400
+      (device refused the requested scope 'storage:disk1:rw')`, no
+      check-in); the ext/request half: test_ext
+      `test_request_400_names_scope_and_epk` (ARG / 400, `... scope
+      'keymgmt:derive', or the epk - not a valid X25519 key, or a
+      low-order point)`, 1 request).
+- [x] Unit: the suite uses only valid scopes — the placeholder scopes of
       test_auth.c and test_confirm.c (`"s"`, `"s2"`) and the 1024-byte
       scope case of test_ext.c are replaced by valid values and by
-      invalid-value cases.
-- [ ] Live (virtual HEM, test_auth_live): two raw logins built with the
+      invalid-value cases. — 2026-11-27 (STEP-M14-130): test_auth
+      `test_arg_validation` uses `keymgmt:list`; test_confirm's eight
+      `"s"` / `"s2"` begins use `keymgmt:gen` / `keymgmt:del`; test_ext's
+      `"s"` requests use `keymgmt:list` and its 1024-byte scope became the
+      invalid-value cases above. Before the change the unit suite ran
+      with the validator and only those placeholder cases failed (test_ext
+      1, test_confirm 4, test_auth 1 — every other binary green, so no
+      binding requests an invalid scope). The `"s"` left in test_ejwt.c
+      (NULL-argument cases of the eJWT builder) and test_ext_sim.c (a
+      scheme-A codec plaintext) is never requested from the SDK.
+- [x] Live (virtual HEM, test_auth_live): two raw logins built with the
       internal eJWT builder past the validator — scope `storage:disk2`
       and a nine-value array — are each refused by the device with 400,
       so the client rule matches the target (two failures stay under the
       delay escalation, OAS 736-737); a difference from the OpenAPI goes
       into docs/FW-1.3.1-DIFFERENCES.md — in particular a target that
       accepts `storage:disk2` is a DEBUG build (OAS 287): recorded there,
-      that leg is not asserted, and the client keeps the release rule.
+      that leg is not asserted, and the client keeps the release rule. —
+      2026-11-27 (STEP-M14-130, `v1.3.1-sim`, under the hem.lock, twice):
+      test_auth_live `test_live_scope_grammar_refusals` 3/3 functions green
+      — a raw login with `keymgmt:list` → 200 (proves the raw builder),
+      `storage:disk2` → `EHEM_ERR_ARG` / 400 (a release-rules target, not
+      DEBUG), nine valid distinct values as an array → `EHEM_ERR_ARG` /
+      400; then `ehem_auth_ensure_token(ctx, "storage:disk2")` → ARG,
+      http 0. No difference from the OAS; the grammar and the reply
+      padding (~500 ms on every token POST, 200 and 400 alike) are
+      recorded as rows in docs/FW-1.3.1-DIFFERENCES.md.
 - [ ] Docs: include/ehem/auth.h states the scope grammar above once
       (values, lists, `EHEM_ERR_ARG` before any I/O) and the scope
       parameters of `ehem_ext_request`, `ehem_ext_confirm_begin` and
       `ehem_auth_prefetch` refer to it; docs/API-GUIDE.md carries the same
-      rule.
+      rule. — 2026-11-27 (STEP-M14-130; not ticked: `ehem_auth_prefetch`
+      does not exist before STEP-M14-160): auth.h "Scopes (REQ-AUTH-013)"
+      block after `ehem_login_mobile` (exact match, the value grammar,
+      disk 0..1, the list grammar, ARG / http 0 before any I/O, the
+      residual 400), the `scope` parameters of `ehem_ext_request` and
+      `ehem_ext_confirm_begin` refer to it (one value each); API-GUIDE
+      "Scopes" carries the same rule; storage.h names disk 2 refused.

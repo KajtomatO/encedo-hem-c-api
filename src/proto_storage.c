@@ -52,9 +52,12 @@ ehem_rc ehem_storage_unlock(ehem_ctx *ctx, int disk, int writable)
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
-    if (disk < 0 || disk > 2) {
+    /* Disks 0..1: disk 2 exists only on DEBUG firmware builds, whose scope
+     * storage:disk2 the client scope grammar refuses (REQ-AUTH-013, OAS 287);
+     * the storage contract itself is REQ-SYS-010's. */
+    if (disk < 0 || disk > 1) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "storage/unlock: disk must be 0..2");
+                             "storage/unlock: disk must be 0..1");
     }
     /* The scope carries the arguments: storage:disk<N>[:rw]. */
     snprintf(scope, sizeof scope, "storage:disk%d%s", disk,
@@ -70,9 +73,9 @@ ehem_rc ehem_storage_lock(ehem_ctx *ctx, int disk)
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
-    if (disk < 0 || disk > 2) {
+    if (disk < 0 || disk > 1) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "storage/lock: disk must be 0..2");
+                             "storage/lock: disk must be 0..1");
     }
     snprintf(scope, sizeof scope, "storage:disk%d", disk);
     return storage_call(ctx, "/api/storage/lock", scope, "lock");
