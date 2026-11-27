@@ -23,6 +23,9 @@
  *     → DEVICE, 409 → STATE, 500 → DEVICE;
  *   - ehem_key_delete: DELETE + empty-200, malformed kid, 404 → NOT_FOUND,
  *     406 → DEVICE, 409 → STATE, 403 → SCOPE_DENIED, 401 after the retry;
+ *     success is a 2xx of the route's own reply (an empty 200 / 204 → OK; a
+ *     token-less login 200 or an empty challenge → the login's PROTOCOL,
+ *     the DELETE never sent);
  *   - ehem_key_update (field by field, ehem_key_descr_op): byte-exact bodies
  *     for label only, label + SET, SET only (no label member), REMOVE
  *     ("descr":"") alone and with a label; label NULL + KEEP → ARG with no
@@ -1411,6 +1414,76 @@ static void test_delete_403_scope(void **state)
     assert_non_null(strstr(ehem_last_error(ctx)->message,
                            "declared scope 'keymgmt:del'"));
 
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Success is a 2xx of the delete route's OWN reply (STEP-M14-195): the
+ * device's empty 200 and an empty 204 from the route are EHEM_OK with a clean
+ * detail and the DELETE sent as request 2; a 200 the bearer acquisition met
+ * without a token — the token POST's {"ok":1}, or an empty challenge GET — is
+ * the login's EHEM_ERR_PROTOCOL / 200 and the DELETE is never sent (the 1.x
+ * reading of any PROTOCOL / http_status 200 as success reported it deleted).
+ * verifies: REQ-KEY-004 */
+static void test_delete_success_is_route_2xx(void **state)
+{
+    static const long ok_status[] = { 200, 204 };
+    size_t i;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    /* the route's empty 200 / 204 */
+    for (i = 0; i < sizeof ok_status / sizeof ok_status[0]; i++) {
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_login(fake, "kd2");
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+                                                      ok_status[i], NULL), 0);
+        ehem_ctx *ctx = logged_in_ctx(fake);
+        assert_int_equal(ehem_key_delete(ctx, TEST_KID), EHEM_OK);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_int_equal(ehem_last_error(ctx)->message[0], '\0');
+        assert_int_equal((int)fake_transport_request_count(fake), 3);
+        assert_int_equal(fake_transport_request(fake, 2)->method,
+                         EHEM_HTTP_DELETE);
+        assert_string_equal(fake_transport_request(fake, 2)->path,
+                            "/api/keymgmt/delete/" TEST_KID);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+
+    /* the token POST answers 200 without a token */
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_key_delete(ctx, TEST_KID), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "no 'token'"));
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    for (i = 0; i < 2; i++) {
+        assert_int_not_equal(fake_transport_request(fake, i)->method,
+                             EHEM_HTTP_DELETE);
+        assert_string_equal(fake_transport_request(fake, i)->path,
+                            "/api/auth/token");
+    }
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* the challenge GET answers an empty 200 */
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_key_delete(ctx, TEST_KID), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    assert_null(strstr(ehem_last_error(ctx)->message, "keymgmt/delete"));
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/auth/token");
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -3402,6 +3475,7 @@ int main(void)
         cmocka_unit_test(test_delete_404_406_409),
         cmocka_unit_test(test_delete_401_after_retry),
         cmocka_unit_test(test_delete_403_scope),
+        cmocka_unit_test(test_delete_success_is_route_2xx),
         /* REQ-KEY-007: update. */
         cmocka_unit_test(test_update_label_only),
         cmocka_unit_test(test_update_label_and_descr),

@@ -69,6 +69,13 @@ concern of ARCHITECTURE §11 M14 phase 6, not of this binding.
 - [x] Sends method DELETE with the kid in the path and no body; empty-200
       → `EHEM_OK` (fake-transport unit tests). — test_delete_empty_200_ok
       (asserts DELETE + path + NULL body), test_delete_200_with_body_ok.
+      2026-11-27 (STEP-M14-195, the empty-2xx variant): test_keymgmt
+      `test_delete_success_is_route_2xx` — the route's empty 200 and an
+      empty 204 → `EHEM_OK`, http_status 0, the DELETE sent as request 2; a
+      token-less login 200 (the token POST's `{"ok":1}`) → the login's
+      `EHEM_ERR_PROTOCOL` / 200, 2 requests, both `/api/auth/token`, no
+      DELETE; an empty challenge 200 → the same, 1 request (the 1.x
+      sources fail it).
 - [x] Declares scope `keymgmt:del` (unit test). — test_delete_empty_200_ok
       decodes the token eJWT and asserts `"scope":"keymgmt:del"`.
 - [x] Rev 3, unit (fake transport): malformed kid (short / 33 chars /
@@ -91,6 +98,9 @@ concern of ARCHITECTURE §11 M14 phase 6, not of this binding.
       and in `EHEM_TEST_REPEAT=1 ./dev test it --virtual` ("second delete:
       rc=EHEM_ERR_NOT_FOUND http=404"; a get of the deleted kid →
       EHEM_ERR_NOT_FOUND / 404; the listing no longer holds it).
+      2026-11-27 (STEP-M14-195): green again alone on `v1.3.1-sim` with
+      delete read through the empty-2xx variant (4/4; the same three
+      outcomes); a read-only list afterwards held no `EHEMTEST` key.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Malformed kid → `EHEM_ERR_ARG` without any transport call; 406 →

@@ -8,7 +8,9 @@
  *           404 → NOT_FOUND for the EPA/unknown cases),
  *           REQ-SYS-010 (storage scope COMPOSITION — the disk index and rw
  *           mode ride in the requested token scope; plain URL paths;
- *           empty-200 success; 406/409 mapping; disk range → ARG no I/O)
+ *           empty-200 success — a 2xx of the route's own reply, an empty
+ *           204 too, never a token-less login 200 or an empty challenge;
+ *           406/409 mapping; disk range → ARG no I/O)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -362,6 +364,88 @@ static void test_storage_errors_and_guards(void **state)
     fake_transport_free(fake);
 }
 
+/* One storage call — `lock` nonzero: ehem_storage_lock(ctx, 1), else
+ * ehem_storage_unlock(ctx, 0, 0) — and its route. */
+static ehem_rc storage_op(ehem_ctx *ctx, int lock)
+{
+    return lock ? ehem_storage_lock(ctx, 1) : ehem_storage_unlock(ctx, 0, 0);
+}
+
+/* The success rule of one storage call (STEP-M14-195): an empty 200 and an
+ * empty 204 from the route → EHEM_OK with a clean detail, the GET sent as
+ * request 2; a token-less login 200 (the token POST's {"ok":1}) → the
+ * login's EHEM_ERR_PROTOCOL / 200 with the route never sent (two requests,
+ * both the login's); an empty challenge 200 → the same, one request. */
+static void storage_route_2xx_case(int lock)
+{
+    static const long ok_status[] = { 200, 204 };
+    const char *path = lock ? "/api/storage/lock" : "/api/storage/unlock";
+    size_t i;
+
+    set_now(EJWT_FX_NOW);
+    for (i = 0; i < sizeof ok_status / sizeof ok_status[0]; i++) {
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_login(fake, "sr");                                       /* 0,1 */
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+                                                      ok_status[i], NULL), 0);
+        ehem_ctx *ctx = logged_in_ctx(fake);
+        assert_int_equal(storage_op(ctx, lock), EHEM_OK);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_int_equal(ehem_last_error(ctx)->message[0], '\0');
+        assert_int_equal((int)fake_transport_request_count(fake), 3);
+        assert_int_equal(fake_transport_request(fake, 2)->method, EHEM_HTTP_GET);
+        assert_string_equal(fake_transport_request(fake, 2)->path, path);
+        assert_token_scope(fake, 1, lock ? "storage:disk1" : "storage:disk0");
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+
+    /* the token POST answers 200 without a token */
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(storage_op(ctx, lock), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "no 'token'"));
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    for (i = 0; i < 2; i++) {
+        assert_string_equal(fake_transport_request(fake, i)->path,
+                            "/api/auth/token");
+    }
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* the challenge GET answers an empty 200 */
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    ctx = logged_in_ctx(fake);
+    assert_int_equal(storage_op(ctx, lock), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    assert_null(strstr(ehem_last_error(ctx)->message, path));
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/auth/token");
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Success is a 2xx of the storage route's OWN reply, for unlock and lock —
+ * never a 200 the bearer acquisition met (the 1.x reading of any PROTOCOL /
+ * http_status 200 as success reported a lock that was never sent).
+ * verifies: REQ-SYS-010 */
+static void test_storage_success_is_route_2xx(void **state)
+{
+    (void)state;
+    storage_route_2xx_case(0);
+    storage_route_2xx_case(1);
+}
+
 static void test_free_null_safe(void **state)
 {
     (void)state;
@@ -380,6 +464,7 @@ int main(void)
         cmocka_unit_test(test_logger_get_raw_and_guards),
         cmocka_unit_test(test_storage_scope_composition),
         cmocka_unit_test(test_storage_errors_and_guards),
+        cmocka_unit_test(test_storage_success_is_route_2xx),
         cmocka_unit_test(test_free_null_safe),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

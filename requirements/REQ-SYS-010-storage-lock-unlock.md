@@ -86,7 +86,14 @@ only).
       challenge/eJWT or the auth seam); plain paths; empty-200 → OK;
       403 → `EHEM_ERR_SCOPE_DENIED`; 409 → `EHEM_ERR_STATE`; 404 →
       `EHEM_ERR_NOT_FOUND`; disk 2, 3 and −1 → `EHEM_ERR_ARG` with zero
-      transport calls (unlock and lock).
+      transport calls (unlock and lock). *Partial, 2026-11-27
+      (STEP-M14-195; the criterion stays open for STEP-M14-180):* the
+      "empty-200 → OK" part under the empty-2xx variant —
+      `test_storage_success_is_route_2xx`: unlock(0, 0) and lock(1), the
+      route's empty 200 and an empty 204 → `EHEM_OK` (plain paths, scopes
+      `storage:disk0` / `storage:disk1`); a token-less login 200 or an
+      empty challenge → the login's `EHEM_ERR_PROTOCOL` / 200, the route
+      never sent.
 - [ ] Rev 3: include/ehem/storage.h documents disk 0..1, the 403
       refusals, the FLS rules (lock allowed, unlock refused), "not
       lasting" and the READ(10) fix; the uninitialised-`sub` caution and

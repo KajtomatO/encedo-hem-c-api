@@ -22,26 +22,29 @@
 #include "proto_common.h"
 #include "transport.h"
 
-/* GET with empty-200-as-success (the storage endpoints send no body). */
+/* GET whose success is a 2xx of the route's OWN reply: the storage endpoints
+ * answer an empty 200 (OAS 1.3.1 7844, 7900), read through the empty-2xx
+ * variant (a body tolerated). A 200 without a token (or an empty challenge)
+ * met by the bearer acquisition stays the login's EHEM_ERR_PROTOCOL / 200 —
+ * the 1.x reading of any PROTOCOL / http_status 200 as success reported a
+ * lock / unlock that was never sent.
+ * implements: REQ-SYS-010 (empty-2xx success) */
 static ehem_rc storage_call(ehem_ctx *ctx, const char *path, const char *scope,
                             const char *what)
 {
     char *body = NULL;
+    long status = 0;
     ehem_rc rc;
 
     (void)what;
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_GET, path, NULL, scope,
-                                EHEM_TLS_REQ_DEFAULT, &body);
-    if (rc == EHEM_OK) {
-        free(body);                 /* no body expected; tolerate one */
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_GET, path, NULL, scope,
+                                    EHEM_TLS_REQ_DEFAULT, &body, &status);
+    if (rc != EHEM_OK) {
+        return rc;   /* 403/406/409/404(EPA)/transport/auth layer — mapped */
     }
-    if (rc == EHEM_ERR_PROTOCOL && ehem_last_error(ctx)->http_status == 200) {
-        ehem_ctx_clear_error(ctx);  /* empty 200 IS the success shape */
-        return EHEM_OK;
-    }
-    return rc;   /* 403/406/409/404(EPA)/transport — mapped with detail */
+    free(body);                     /* no body expected; tolerate one */
+    ehem_ctx_clear_error(ctx);
+    return EHEM_OK;
 }
 
 ehem_rc ehem_storage_unlock(ehem_ctx *ctx, int disk, int writable)

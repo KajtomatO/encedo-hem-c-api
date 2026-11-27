@@ -54,7 +54,18 @@ cert-install works with a single scope acquisition.
 **Acceptance criteria:**
 - [ ] Sends authenticated GET with scope `system:config`; drops the token
       cache on success (fake-transport unit test: a subsequent
-      authenticated call re-acquires).
+      authenticated call re-acquires). — 2026-11-27 (STEP-M14-195, a
+      chore: evidence appended, the box left for the lead):
+      test_config `test_reboot_empty_200_drops_cache` (GET
+      `/api/system/reboot` with a bearer; the next `system:config`
+      acquisition logs in again — 5 requests) and
+      `test_reboot_success_is_route_2xx` (a bearer cached for exactly
+      `system:config` serves the GET, no second login — a mutant declaring
+      `system:upgrade` fails it; after the route's empty 200 or 204 the next
+      acquisition logs in again; a token-less login 200 or an empty
+      challenge → the login's `EHEM_ERR_PROTOCOL` / 200, no GET sent, a
+      cached `keymgmt:list` bearer kept); `test_reboot_403` keeps the cache
+      on a refusal.
 - [ ] Errors map per REQ-API-003 (unit test).
 - [ ] Live testing is disruptive-gated (CTest label `disruptive` +
       `EHEM_ALLOW_DISRUPTIVE=1`, never in the default run or CI —

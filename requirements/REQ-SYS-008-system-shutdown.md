@@ -60,7 +60,14 @@ record-only. The attended-only test policy holds.
 - [x] Unit (fake transport): GET to the right path with the
       `system:shutdown` scope; empty-200 → `EHEM_OK` AND the whole token
       cache invalidated (next authed call re-logins — call-count
-      asserted); 409/403 mapping.
+      asserted); 409/403 mapping. 2026-11-27 (STEP-M14-195, the empty-2xx
+      variant): test_config `test_shutdown_success_is_route_2xx` — a bearer
+      cached for exactly `system:shutdown` serves the GET (a mutant
+      declaring `system:config` fails it); the route's empty 200 and an
+      empty 204 → `EHEM_OK` and the whole cache dropped; a token-less login
+      200 or an empty challenge → the login's `EHEM_ERR_PROTOCOL` / 200,
+      no GET sent, a cached `keymgmt:list` bearer kept (the 1.x sources
+      fail it).
 - [x] Export/header gates green; binding documented with the
       physical-recovery warning.
 - [x] ~~OPEN~~ **RESOLVED (attended, M9-060 gate, 2026-08-06, user

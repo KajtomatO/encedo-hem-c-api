@@ -13,7 +13,11 @@
  *           REQ-API-013 (the 2.0 device table: install-cert 400 → ARG, 409 →
  *           STATE, shutdown 409 → STATE, each with the device status),
  *           REQ-SYS-005 (reboot: authenticated GET, accepts the empty 200 the
- *           device sends, drops the token cache on success),
+ *           device sends, drops the token cache on success; success is a
+ *           2xx of the reboot route's own reply — an empty 204 too, a bearer
+ *           cached for system:config serves it; a token-less login 200 or
+ *           an empty challenge → the login's PROTOCOL, the reboot never
+ *           sent, the cache kept),
  *           REQ-SYS-014 (wipeout, EHEM_WIPE_CLASSIC: POST exactly
  *           {"wipeout":true} to config with scope system:config, the empty
  *           200 the device sends before it wipes drops the WHOLE session —
@@ -30,7 +34,8 @@
  *           REQ-SYS-011 (attestation: crt vs csr+key shapes, missing genuine
  *           → PROTOCOL, 500 atecc_N payload preserved),
  *           REQ-SYS-008 (shutdown: empty-200 success + full cache drop, 409
- *           → STATE with cache intact),
+ *           → STATE with cache intact; the same route-2xx rule as reboot,
+ *           scope system:shutdown),
  *           REQ-SYS-013 (tls-recover: attestation → register POST {genuine}
  *           to default/custom URL → config POST with the cloud bundle
  *           spliced verbatim into `tls`; no-crt cloud reply → PROTOCOL)
@@ -744,6 +749,97 @@ static void test_reboot_403(void **state)
     fake_transport_free(fake);
 }
 
+/* The success rule of reboot and shutdown (STEP-M14-195): `call` succeeds
+ * only on a 2xx of its route's OWN reply (`path`).
+ *   - an empty 200 and an empty 204 from the route → EHEM_OK, a clean detail,
+ *     the GET sent with a bearer cached for exactly `scope` beforehand (no
+ *     second login — the declared scope), and the whole token cache dropped
+ *     (the next acquisition of `scope` logs in again);
+ *   - the token POST answers 200 without a token → the login's
+ *     EHEM_ERR_PROTOCOL / 200, the route never sent, and the cache kept (a
+ *     keymgmt:list bearer cached before the call still serves);
+ *   - the challenge GET answers an empty 200 → the same, one request.
+ * The 1.x reading of any PROTOCOL / http_status 200 as success reported the
+ * reboot / shutdown done and dropped the cache. */
+static void reboot_like_success_is_route_2xx(ehem_rc (*call)(ehem_ctx *),
+                                             const char *path,
+                                             const char *scope)
+{
+    static const long ok_status[] = { 200, 204 };
+    const char *tok = NULL;
+    size_t i;
+
+    set_now(EJWT_FX_NOW);
+    for (i = 0; i < sizeof ok_status / sizeof ok_status[0]; i++) {
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_login(fake, "rs1");                                /* req 0,1 */
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+                                                      ok_status[i], NULL), 0);
+        ehem_ctx *ctx = logged_in_ctx(fake);
+        assert_int_equal(ehem_auth_ensure_token(ctx, scope, &tok), EHEM_OK);
+        assert_int_equal(call(ctx), EHEM_OK);                   /* req 2 */
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_int_equal(ehem_last_error(ctx)->message[0], '\0');
+        assert_int_equal((int)fake_transport_request_count(fake), 3);
+        assert_int_equal(fake_transport_request(fake, 2)->method, EHEM_HTTP_GET);
+        assert_string_equal(fake_transport_request(fake, 2)->path, path);
+        assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
+
+        push_login(fake, "rs2");                                /* req 3,4 */
+        assert_int_equal(ehem_auth_ensure_token(ctx, scope, &tok), EHEM_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 5);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+
+    /* the token POST answers 200 without a token */
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "rs3");                                    /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &tok), EHEM_OK);
+    assert_int_equal(call(ctx), EHEM_ERR_PROTOCOL);             /* req 2,3 */
+    assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "no 'token'"));
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    for (i = 0; i < 4; i++) {
+        assert_string_equal(fake_transport_request(fake, i)->path,
+                            "/api/auth/token");
+    }
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &tok), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);  /* kept */
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* the challenge GET answers an empty 200 */
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    ctx = logged_in_ctx(fake);
+    assert_int_equal(call(ctx), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    assert_null(strstr(ehem_last_error(ctx)->message, path));
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/auth/token");
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-005 — reboot: success is a 2xx of the reboot route's own
+ * reply (scope system:config), the cache dropped only then. */
+static void test_reboot_success_is_route_2xx(void **state)
+{
+    (void)state;
+    reboot_like_success_is_route_2xx(ehem_system_reboot, "/api/system/reboot",
+                                     "system:config");
+}
+
 /* -------------------------------------------------------------------------- */
 /* wipeout (REQ-SYS-014 classic, REQ-SYS-022 factory)                         */
 /* -------------------------------------------------------------------------- */
@@ -1264,6 +1360,15 @@ static void test_shutdown_409(void **state)
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-SYS-008 — shutdown: success is a 2xx of the shutdown route's
+ * own reply (scope system:shutdown), the cache dropped only then. */
+static void test_shutdown_success_is_route_2xx(void **state)
+{
+    (void)state;
+    reboot_like_success_is_route_2xx(ehem_system_shutdown,
+                                     "/api/system/shutdown", "system:shutdown");
+}
+
 /* -------------------------------------------------------------------------- */
 /* tls-recover (REQ-SYS-013)                                                  */
 /* -------------------------------------------------------------------------- */
@@ -1399,6 +1504,7 @@ int main(void)
         cmocka_unit_test(test_install_cert_409_and_500),
         cmocka_unit_test(test_reboot_empty_200_drops_cache),
         cmocka_unit_test(test_reboot_403),
+        cmocka_unit_test(test_reboot_success_is_route_2xx),
         /* REQ-SYS-014 / REQ-SYS-022: the two wipe modes. */
         cmocka_unit_test(test_wipeout_200_drops_session),
         cmocka_unit_test(test_wipeout_factory_body),
@@ -1418,6 +1524,7 @@ int main(void)
         /* REQ-SYS-008: shutdown. */
         cmocka_unit_test(test_shutdown_empty_200_drops_cache),
         cmocka_unit_test(test_shutdown_409),
+        cmocka_unit_test(test_shutdown_success_is_route_2xx),
         /* REQ-SYS-013: tls-recover binding. */
         cmocka_unit_test(test_tls_recover_full),
         cmocka_unit_test(test_tls_recover_custom_url),

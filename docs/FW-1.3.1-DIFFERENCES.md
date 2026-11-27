@@ -612,6 +612,25 @@ variant).
   409); a read-only list at 15:27Z held the two system records only
   (`deleted` 877). No new finding.
 
+## Run 2026-11-27 (STEP-M14-195, empty-reply bindings read the route's own reply)
+
+The same module and harness, with `ehem_key_delete`, `ehem_system_reboot`
+/ `_shutdown` and the storage calls reading success from a 2xx of their
+own route's reply (the empty-2xx variant), no longer from any
+`EHEM_ERR_PROTOCOL` / 200 — which a token-less login 200 also produced.
+
+- **Alone, under the lock** (gcc, wolfSSL 5.6.6, pace 150 ms):
+  `test_keymgmt_mutate_live` 4/4 (15:43Z) — the delete of a created
+  `EHEMTEST` key answered the empty 200 (OAS 4692-4693) and read
+  `EHEM_OK`, the second delete 404 → `EHEM_ERR_NOT_FOUND`, a get of the
+  deleted kid 404; `test_hmac_live` 5/5 (15:44Z), its keys removed through
+  the shared cleanup helper.
+- **Residue:** a read-only list at 15:45Z held the module's two system
+  records only — no `EHEMTEST`, no `EXTAID` record (`deleted` 889).
+- Reboot, shutdown and the storage calls were not sent (reboot and storage
+  are `disruptive`, shutdown attended-only); their success rule is
+  unit-proven. No disruptive binary ran; no wipe / init. No new finding.
+
 ## Open probes
 
 Behaviour the 1.3.1 contract states but no run has checked on the virtual

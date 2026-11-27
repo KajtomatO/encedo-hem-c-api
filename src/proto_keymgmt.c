@@ -608,8 +608,8 @@ oom_obj:
 ehem_rc ehem_key_delete(ehem_ctx *ctx, const char *kid)
 {
     char path[64];
-    char *body = NULL;
-    long status;
+    char *resp = NULL;
+    long status = 0;
     ehem_rc rc;
 
     if (ctx == NULL) {
@@ -622,31 +622,29 @@ ehem_rc ehem_key_delete(ehem_ctx *ctx, const char *kid)
     }
 
     snprintf(path, sizeof path, "/api/keymgmt/delete/%s", kid);
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_DELETE, path, NULL,
-                                KEYMGMT_DEL_SCOPE, EHEM_TLS_REQ_DEFAULT, &body);
-    if (rc == EHEM_OK) {
-        free(body);                 /* doc: empty 200; tolerate a body anyway */
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
+    /* Success is a 2xx of the delete route's OWN reply (the device's empty
+     * 200, OAS 1.3.1 4692-4693; a body tolerated, as in 1.x), read through
+     * the empty-2xx variant as ehem_key_update does: a 200 without a token
+     * (or an empty challenge) met by the bearer acquisition stays the login's
+     * EHEM_ERR_PROTOCOL / 200 — the 1.x reading of any PROTOCOL /
+     * http_status 200 as success reported a delete that was never sent.
+     * `status` (the route's 2xx) is not needed beyond that.
+     * implements: REQ-KEY-004 (empty-2xx success) */
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_DELETE, path, NULL,
+                                    KEYMGMT_DEL_SCOPE, EHEM_TLS_REQ_DEFAULT,
+                                    &resp, &status);
+    if (rc != EHEM_OK) {
+        /* Every other outcome is the device table's, already recorded
+         * (REQ-API-013): 404 (no record with this kid) → EHEM_ERR_NOT_FOUND,
+         * 406 (a storage failure — also a missing kid on a storage full to
+         * its last chunk) → EHEM_ERR_DEVICE, 409 → EHEM_ERR_STATE, 401 / 403
+         * per REQ-AUTH-003, transport and auth-layer failures as such.
+         * implements: REQ-KEY-004 (the 1.3.1 delete statuses) */
+        return rc;
     }
-
-    status = ehem_last_error(ctx)->http_status;
-
-    /* The device answers a successful delete with an EMPTY 200; the shared path
-     * reports an empty 2xx body as EHEM_ERR_PROTOCOL (http_status 200) — which
-     * for a delete IS success, exactly like the reboot binding. */
-    if (rc == EHEM_ERR_PROTOCOL && status == 200) {
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-
-    /* Every other outcome is the device table's, already recorded
-     * (REQ-API-013): 404 (no record with this kid) → EHEM_ERR_NOT_FOUND, 406
-     * (a storage failure — also a missing kid on a storage full to its last
-     * chunk) → EHEM_ERR_DEVICE, 409 → EHEM_ERR_STATE, 401 / 403 per
-     * REQ-AUTH-003, transport failures as such.
-     * implements: REQ-KEY-004 (the 1.3.1 delete statuses) */
-    return rc;
+    free(resp);
+    ehem_ctx_clear_error(ctx);
+    return EHEM_OK;
 }
 
 /* -------------------------------------------------------------------------- */

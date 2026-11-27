@@ -1067,6 +1067,7 @@ void ehem_cert_install_free(ehem_cert_install_info *info)
 ehem_rc ehem_system_reboot(ehem_ctx *ctx)
 {
     char *body = NULL;
+    long status = 0;
     ehem_rc rc;
 
     if (ctx == NULL) {
@@ -1074,18 +1075,22 @@ ehem_rc ehem_system_reboot(ehem_ctx *ctx)
     }
     ehem_ctx_clear_error(ctx);
 
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_GET, "/api/system/reboot",
-                                NULL, "system:config", EHEM_TLS_REQ_DEFAULT, &body);
     /* The device replies 200 with an EMPTY body and closes the socket, then
-     * reboots after a short delay. The shared path reports an empty 2xx body as
-     * EHEM_ERR_PROTOCOL (http_status 200) — for a reboot that IS success. */
-    if (rc == EHEM_OK) {
-        free(body);                 /* a body is not expected, but tolerate one */
-    } else if (rc == EHEM_ERR_PROTOCOL && ehem_last_error(ctx)->http_status == 200) {
-        rc = EHEM_OK;
-    } else {
-        return rc;                  /* real failure: 401/403/transport/etc. */
+     * reboots after a short delay (OAS 1.3.1 3876-3877, 3892-3893). Success
+     * is a 2xx of the reboot route's OWN reply, read through the empty-2xx
+     * variant (a body tolerated): a 200 without a token (or an empty
+     * challenge) met by the bearer acquisition stays the login's
+     * EHEM_ERR_PROTOCOL / 200 and keeps the token cache — the 1.x reading of
+     * any PROTOCOL / http_status 200 as success reported a reboot that was
+     * never sent and dropped the cache.
+     * implements: REQ-SYS-005 (empty-2xx success) */
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_GET, "/api/system/reboot",
+                                    NULL, "system:config", EHEM_TLS_REQ_DEFAULT,
+                                    &body, &status);
+    if (rc != EHEM_OK) {
+        return rc;      /* 401/403/409/transport/auth layer — already recorded */
     }
+    free(body);
 
     /* A reboot invalidates every token the device issued — drop the whole cache
      * so the next authenticated call re-logs-in (REQ-SYS-005, REQ-AUTH-002). */
@@ -1703,6 +1708,7 @@ ehem_rc ehem_tls_recover(ehem_ctx *ctx, const char *register_url,
 ehem_rc ehem_system_shutdown(ehem_ctx *ctx)
 {
     char *body = NULL;
+    long status = 0;
     ehem_rc rc;
 
     if (ctx == NULL) {
@@ -1710,19 +1716,21 @@ ehem_rc ehem_system_shutdown(ehem_ctx *ctx)
     }
     ehem_ctx_clear_error(ctx);
 
-    /* Same empty-200-then-close convention as reboot — but recovery from a
-     * shutdown needs a PHYSICAL power-cycle (no wake-up endpoint). The device
-     * accepts system:shutdown or system:config; request the narrower one. */
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_GET, "/api/system/shutdown",
-                                NULL, "system:shutdown", EHEM_TLS_REQ_DEFAULT,
-                                &body);
-    if (rc == EHEM_OK) {
-        free(body);                 /* a body is not expected, but tolerate one */
-    } else if (rc == EHEM_ERR_PROTOCOL && ehem_last_error(ctx)->http_status == 200) {
-        rc = EHEM_OK;
-    } else {
-        return rc;                  /* 401/403/409/transport — already recorded */
+    /* Same empty-200-then-close convention as reboot (OAS 1.3.1 3930-3931) —
+     * but recovery from a shutdown needs a PHYSICAL power-cycle (no wake-up
+     * endpoint). The device accepts system:shutdown or system:config; request
+     * the narrower one. Success is a 2xx of the shutdown route's OWN reply
+     * (the empty-2xx variant, a body tolerated); a token-less login 200 stays
+     * the login's EHEM_ERR_PROTOCOL / 200 and keeps the token cache, as for
+     * reboot.
+     * implements: REQ-SYS-008 (empty-2xx success) */
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_GET, "/api/system/shutdown",
+                                    NULL, "system:shutdown",
+                                    EHEM_TLS_REQ_DEFAULT, &body, &status);
+    if (rc != EHEM_OK) {
+        return rc;      /* 401/403/409/transport/auth layer — already recorded */
     }
+    free(body);
 
     /* Every issued token dies with the services — as reboot. */
     ehem_auth_invalidate(ctx, NULL);
