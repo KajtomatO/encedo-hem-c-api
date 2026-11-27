@@ -149,9 +149,27 @@ target_compile_options(test_cipher_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_cipher_live COMMAND test_cipher_live)
 set_tests_properties(test_cipher_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
-# REQ-OPS-007/008: live ML-KEM/ML-DSA round-trips + quirk probes (public API,
-# longer keygen timeout).
-ehem_add_integration_test(test_pqc_live SOURCES test_pqc_live.c)
+# REQ-OPS-007/008: live ML-KEM/ML-DSA round trips, key rules, the ML-DSA modes,
+# the statuses and — on OpenSSL >= 3.5 — the external interop checks (crypto_ref
+# ML-KEM / ML-DSA / SHAKE256). Internal-linking for crypto_ref (the SDK calls
+# are public API), like test_cipher_live.
+add_executable(test_pqc_live test_pqc_live.c)
+target_link_libraries(test_pqc_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_pqc_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_pqc_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_pqc_live COMMAND test_pqc_live)
+set_tests_properties(test_pqc_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+
+# REQ-OPS-014: live X-Wing on an MLKEM768 + CURVE25519 pair — round trip with
+# one login for the scope set, implicit rejection, the low-order ct_X 406, the
+# key rules and — on OpenSSL >= 3.5 — the interop checks against crypto_ref's
+# X-Wing. Internal-linking (crypto_ref, the acquisition counter).
+add_executable(test_xwing_live test_xwing_live.c)
+target_link_libraries(test_xwing_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_xwing_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_xwing_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_xwing_live COMMAND test_xwing_live)
+set_tests_properties(test_xwing_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
 # REQ-AUTH-001/002/003: live authenticated token acquisition. Exception to the
 # public-API-only rule for integration tests — no public authenticated binding

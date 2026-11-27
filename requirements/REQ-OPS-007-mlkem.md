@@ -112,39 +112,76 @@ history).
       `test_mlkem_bad_ss_is_protocol` (the round trip's 4-byte `ct`
       becomes a 1088-byte one in STEP-M14-220, since rev 3 refuses other
       lengths locally).
-- [ ] Rev 3 (unit, STEP-M14-220): device 400 / 403 / 404 / 406 / 409 / 500
+- [x] Rev 3 (unit, STEP-M14-220): device 400 / 403 / 404 / 406 / 409 / 500
       → `EHEM_ERR_ARG` / `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` /
       `EHEM_ERR_DEVICE` / `EHEM_ERR_STATE` / `EHEM_ERR_DEVICE` for encaps
       and for decaps, each with the device status in http_status (the
       1.x `test_pqc_device_errors` 400 → DEVICE case is replaced).
-- [ ] Rev 3 (unit): decaps `ct_len` 0, 767, 1087, 1569 and a NULL `ct` →
+      — 2026-11-27 (STEP-M14-220): tests/unit/test_pqc.c
+      `test_pqc_device_errors` (encaps and decaps, every row with
+      http_status asserted; the decaps leg sends a 1088-byte ct; the 1.x
+      400 → DEVICE case gone).
+- [x] Rev 3 (unit): decaps `ct_len` 0, 767, 1087, 1569 and a NULL `ct` →
       `EHEM_ERR_ARG` with http_status 0 and zero transport calls; 768,
       1088 and 1568 are sent; NULL `ctx` / `kid` / `out` and a malformed
       `kid` stay `EHEM_ERR_ARG` with zero transport calls.
-- [ ] Rev 3: include/ehem/crypto.h documents the 1.3.1 key rules (imported
+      — 2026-11-27 (STEP-M14-220): test_pqc.c new
+      `test_mlkem_decaps_ct_len_guard` (0, 1, 767, 769, 1087, 1089, 1567,
+      1569 → ARG / 0 with the detail, `*out` NULL; NULL ct → ARG / 0 with
+      its own detail `kid, ct and out are required`; NULL ctx / kid / out
+      and a 31-hex kid → ARG; zero requests and no token acquisition;
+      then 768 / 1088 / 1568 each sent, body byte-exact),
+      `test_pqc_arg_guards` and new `test_pqc_null_args_reset_last_error`
+      (after a device 400 each NULL kid / ct / out → ARG, http_status 0,
+      no device payload, the call's own detail, no request); mutation
+      checks: with the 1.x 1..1568 guard the new ct-length test fails
+      (scratchpad step-m14-220/mut/mutation.log); with the bare early
+      return for a NULL ct (last error not reset) the ct-length test and
+      the NULL-args test fail (step-m14-220/fix/mutation.log).
+- [x] Rev 3: include/ehem/crypto.h documents the 1.3.1 key rules (imported
       and `HPKE`-mode keys for encaps; decaps refuses both), implicit
       rejection and the statuses — no "406 … mismatch", "not found …
       EHEM_ERR_DEVICE" or "fw v1.2.2 echoes an uninitialized buffer" text
       is left for ML-KEM; the `EHEM_PQC_ALG_SIZE` comment says the field
       is reliable on 1.3.x and also holds "X-Wing".
+      — 2026-11-27 (STEP-M14-220): the PQC section of crypto.h rewritten
+      (`ehem_mlkem_encaps` keys incl. imported 800 / 1184 / 1568 B and
+      `HPKE`-mode, the 400 / 403 / 404 / 406 / 409 / 500 table;
+      `ehem_mlkem_decaps` ATTESTED without `HPKE`, the 768 / 1088 / 1568
+      rule, IMPLICIT REJECTION, 406 = the KEM call only; the result types
+      shared with X-Wing); `EHEM_PQC_ALG_SIZE` "reliable in every reply …
+      and "X-Wing""; a grep of the section finds no 1.2.2 / mismatch /
+      uninitialised / unreliable text (406 appears only as the 1.3.1 "the
+      KEM call failed").
 - [ ] Rev 3 (docs sweep, STEP-M14-270): KNOWN-ISSUES.md entry 1 of "PQC
       endpoint response bugs" is closed as fixed in 1.3.1.
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM): an
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM): an
       `EHEMTEST` MLKEM768 key: encaps → `alg` "MLKEM768", 32-byte `ss`,
       1088-byte `ct`; decaps(`ct`) → the identical `ss` and `alg`
       "MLKEM768" (asserted — the 1.x probe becomes an assertion); MLKEM512
       round-trips with a 768-byte `ct` and MLKEM1024 with a 1568-byte
       `ct`; cleanup per REQ-TEST-003.
-- [ ] Live (rev 3): a 768-byte `ct` on the MLKEM768 key →
+      — 2026-11-27 (STEP-M14-220), `v1.3.1-sim`: test_pqc_live
+      `test_mlkem_roundtrips_and_rules` on the gcc / wolfSSL 5.6.6, the
+      OpenSSL 3.0.13 and the OpenSSL 3.5.9 builds — the three round trips
+      (1088 / 768 / 1568 B, decaps `alg` asserted equal to the set);
+      tracked cleanup.
+- [x] Live (rev 3): a 768-byte `ct` on the MLKEM768 key →
       `EHEM_ERR_ARG`, http_status 400 (device); a 1087-byte `ct` →
       `EHEM_ERR_ARG`, http_status 0 (local); the MLKEM768 `ct` with one
       byte changed → `EHEM_OK` with a different `ss` (implicit rejection).
-- [ ] Live (rev 3): an `EHEMTEST` MLKEM768 key created with mode `HPKE`:
+      — 2026-11-27 (STEP-M14-220), the same runs: 768 B → ARG / 400;
+      1087 B and the truncated 1072 B → ARG / 0; one changed byte → OK,
+      `ss` differs.
+- [x] Live (rev 3): an `EHEMTEST` MLKEM768 key created with mode `HPKE`:
       encaps → `EHEM_OK`, decaps of that `ct` → `EHEM_ERR_ARG`,
       http_status 400; encaps on an `EHEMTEST` MLDSA44 key →
       `EHEM_ERR_ARG`, http_status 400; an unknown kid →
       `EHEM_ERR_NOT_FOUND`, http_status 404.
-- [ ] Live, external cross-check (rev 3; a build on the OpenSSL backend,
+      — 2026-11-27 (STEP-M14-220), the same runs: HPKE-mode encaps OK,
+      decaps ARG / 400; MLDSA44 encaps ARG / 400; the unknown kid is the
+      MLKEM512 key deleted in the test (REQ-TEST-009) → NOT_FOUND / 404.
+- [x] Live, external cross-check (rev 3; a build on the OpenSSL backend,
       OpenSSL ≥ 3.5 — a wolfSSL or OpenSSL 3.0 build reports
       `CRYPTO_REF_UNSUPPORTED` and the case is recorded as skipped): a
       tests/support crypto_ref ML-KEM-768 key pair; its public
@@ -153,6 +190,13 @@ history).
       kid → `EHEM_ERR_ARG`, http_status 400; a local encapsulation to
       `ehem_key_get(kid).pubkey` of the device MLKEM768 key → device
       decaps yields the same `ss`.
+      — 2026-11-27 (STEP-M14-220): test_pqc_live
+      `test_mlkem_external_crosscheck` on a scratch build against the
+      repository's deps-openssl prefix (OpenSSL 3.5.9, static; crypto_ref
+      `ref_mlkem_*` on EVP ML-KEM-768): all three legs as stated (the
+      imported key 1184 B, the device pubkey 1184 B); on the wolfSSL and
+      OpenSSL 3.0.13 builds the leg printed "SKIP … CRYPTO_REF_UNSUPPORTED
+      (ML-KEM / ML-DSA need OpenSSL >= 3.5)".
 - [ ] Physical validation (STEP-M14-310): the MLKEM768 round trip and the
       768-byte-`ct` 400 repeat on the physical 1.3.1 device.
 

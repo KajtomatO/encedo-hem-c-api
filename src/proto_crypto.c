@@ -1,10 +1,11 @@
 /*
  * proto_crypto.c — bindings for the `crypto` API group: exdsa signing (M4),
  * exdsa verification, ECDH, HMAC, the AES / ChaCha20-Poly1305 cipher (M6;
- * firmware 1.3.1 form M14).
+ * firmware 1.3.1 form M14), ML-KEM, X-Wing and ML-DSA (M6; 1.3.1 form and
+ * X-Wing M14).
  *
  * implements: REQ-OPS-001, REQ-OPS-003, REQ-OPS-004, REQ-OPS-005, REQ-OPS-009,
- *             REQ-OPS-006
+ *             REQ-OPS-006, REQ-OPS-007, REQ-OPS-008, REQ-OPS-014
  *
  * Follows the proto_keymgmt.c template: pre-validate → build the JSON body →
  * send through the shared request path (proto_common — per-KID bearer,
@@ -1524,11 +1525,14 @@ void ehem_unwrapped_free(ehem_unwrapped *u)
     free(u);
 }
 
-/* implements: REQ-OPS-007, REQ-OPS-008 (PQC bindings below; the file header
- * tag block lists the whole group) */
+/* implements: REQ-OPS-007 (ML-KEM), REQ-OPS-014 (X-Wing), REQ-OPS-008
+ * (ML-DSA) — the PQC bindings below; the file header tag block lists the
+ * whole group */
 
-/* Copy an optional response `alg` name (best-effort, truncated; empty when
- * absent — on mlkem/decaps fw v1.2.2 echoes an unwritten buffer). */
+/* Copy the response `alg` name into a result (truncated to the buffer,
+ * never interpreted). Firmware 1.3.x writes it in every PQC reply ("MLKEM768",
+ * "MLDSA65", "X-Wing", ...); a reply without it leaves the field empty
+ * instead of failing — the tolerant parse costs nothing (REQ-OPS-007). */
 static void copy_alg(ehem_json *root, char out[EHEM_PQC_ALG_SIZE])
 {
     const char *alg;
@@ -1572,11 +1576,17 @@ ehem_rc ehem_mlkem_encaps(ehem_ctx *ctx, const char *kid,
     size_t n;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/mlkem/encaps: kid and out are required");
+    }
 
     if (!ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
@@ -1659,22 +1669,33 @@ ehem_rc ehem_mlkem_decaps(ehem_ctx *ctx, const char *kid,
     ehem_mlkem_secret *result;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || ct == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || ct == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/mlkem/decaps: kid, ct and out are "
+                             "required");
+    }
 
     if (!ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                              "crypto/mlkem/decaps: kid must be exactly 32 "
                              "hex chars");
     }
-    if (ct_len < 1 || ct_len > EHEM_MLKEM_CT_MAX) {
+    /* The device needs exactly the key's ciphertext size (OAS 12480-12484);
+     * a length that fits none of the three sets is a deterministic 400, so
+     * it is refused here (decision D8). Which of the three THIS key takes
+     * stays the device's check — the SDK does not know the key's set. */
+    if (ct_len != 768 && ct_len != 1088 && ct_len != EHEM_MLKEM_CT_MAX) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "crypto/mlkem/decaps: ct must be 1..%d bytes "
-                             "(the key's set demands its exact size)",
-                             EHEM_MLKEM_CT_MAX);
+                             "crypto/mlkem/decaps: ct must be 768, 1088 or "
+                             "%d bytes (the ciphertext size of an ML-KEM-512 "
+                             "/ -768 / -1024 key)", EHEM_MLKEM_CT_MAX);
     }
 
     body_obj = ehem_json_new_object();
@@ -1733,9 +1754,288 @@ void ehem_mlkem_secret_free(ehem_mlkem_secret *s)
     free(s);
 }
 
-/* Shared body builder for the two mldsa endpoints ({kid,msg[,sign][,ctx]}). */
+/* -------------------------------------------------------------------------- */
+/* X-Wing (ML-KEM-768 + X25519) — implements: REQ-OPS-014                     */
+/* -------------------------------------------------------------------------- */
+
+/* "keymgmt:use:" + 32 hex, twice, one space between, NUL. */
+#define XWING_SCOPE_SIZE (2 * (12 + EHEM_PROTO_KID_HEX_LEN) + 2)
+
+/* True iff the two 32-hex KIDs name the same key: equal ignoring the ASCII
+ * case (both were checked to be hex). */
+static bool kid_equal_nocase(const char *a, const char *b)
+{
+    size_t i;
+    for (i = 0; i < EHEM_PROTO_KID_HEX_LEN; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'F') {
+            x = (char)(x - 'A' + 'a');
+        }
+        if (y >= 'A' && y <= 'F') {
+            y = (char)(y - 'A' + 'a');
+        }
+        if (x != y) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * The shared X-Wing pre-checks and request parts: both KIDs exactly 32 hex
+ * and not the same key (equal ignoring case — no pair, and the device
+ * refuses a duplicate scope, OAS 266), then the body object {kid, ext_kid}
+ * with the KIDs as given and the two-value scope set "keymgmt:use:<kid>
+ * keymgmt:use:<ext_kid>" (kid first) built from the same strings — the
+ * device compares each scope case-sensitively with the KID in the body (OAS
+ * 286; xwing_kids, api_crypto.c:3962-3986), and REQ-AUTH-014's set path
+ * gets ONE bearer for both. On EHEM_OK *body_out is the body object (the
+ * caller adds `ct` for decaps); otherwise the context is failed (ARG /
+ * NOMEM) and *body_out NULL.
+ */
+static ehem_rc xwing_begin(ehem_ctx *ctx, const char *what,
+                           const char *kid, const char *ext_kid,
+                           char scope[XWING_SCOPE_SIZE],
+                           ehem_json **body_out)
+{
+    ehem_json *body_obj;
+
+    *body_out = NULL;
+    if (!ehem_proto_is_kid_hex(kid) || !ehem_proto_is_kid_hex(ext_kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid and ext_kid must be exactly 32 hex "
+                             "chars", what);
+    }
+    if (kid_equal_nocase(kid, ext_kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid and ext_kid name the same key (an "
+                             "X-Wing pair is an MLKEM768 key and a "
+                             "CURVE25519 key)", what);
+    }
+    body_obj = ehem_json_new_object();
+    if (body_obj == NULL ||
+        !ehem_json_add_string(body_obj, "kid", kid) ||
+        !ehem_json_add_string(body_obj, "ext_kid", ext_kid)) {
+        ehem_json_free(body_obj);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    snprintf(scope, XWING_SCOPE_SIZE, "keymgmt:use:%s keymgmt:use:%s", kid,
+             ext_kid);
+    *body_out = body_obj;
+    return EHEM_OK;
+}
+
+/* Print the body object (consumed), send it with the pair's scope set and
+ * hand back the parsed reply. Returns the request's rc. */
+static ehem_rc xwing_send(ehem_ctx *ctx, const char *path,
+                          ehem_json *body_obj, const char *scope,
+                          ehem_json **root_out)
+{
+    char *body = ehem_json_print(body_obj);
+    ehem_rc rc;
+
+    ehem_json_free(body_obj);
+    if (body == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, path, body, scope,
+                                 EHEM_TLS_REQ_DEFAULT, root_out);
+    ehem_json_string_free(body);
+    return rc;
+}
+
+/*
+ * implements: REQ-OPS-014 — pqc/xwing/encaps: body {kid, ext_kid}, one
+ * bearer for the two-value scope set; reply `ss` exactly 32 B and `ct`
+ * exactly EHEM_XWING_CT_LEN B (else PROTOCOL, nothing in *out); `alg`
+ * copied as for ML-KEM; the device statuses through the table. The ss is a
+ * secret response: STEP-M14-190 retrofits its wiping path (REQ-API-014).
+ */
+ehem_rc ehem_xwing_encaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
+                          ehem_mlkem_encaps_result **out)
+{
+    static const char what[] = "crypto/xwing/encaps";
+    char scope[XWING_SCOPE_SIZE];
+    ehem_json *body_obj;
+    ehem_json *root = NULL;
+    ehem_mlkem_encaps_result *result;
+    const char *ct_b64;
+    size_t b64_len;
+    size_t n;
+    ehem_rc rc;
+
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    if (out != NULL) {
+        *out = NULL;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (kid == NULL || ext_kid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, ext_kid and out are required", what);
+    }
+
+    rc = xwing_begin(ctx, what, kid, ext_kid, scope, &body_obj);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    rc = xwing_send(ctx, "/api/crypto/pqc/xwing/encaps", body_obj, scope,
+                    &root);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+
+    if (!ehem_json_get_string(root, "ct", &ct_b64) || ct_b64[0] == '\0') {
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response missing 'ct'", what);
+    }
+    result = calloc(1, sizeof *result);
+    b64_len = strlen(ct_b64);
+    if (result != NULL) {
+        result->ct = malloc(b64_len);   /* decoded <= encoded */
+    }
+    if (result == NULL || result->ct == NULL) {
+        ehem_mlkem_encaps_result_free(result);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    n = ehem_b64_std_decode(ct_b64, b64_len, result->ct, b64_len);
+    if (n != EHEM_XWING_CT_LEN) {
+        ehem_mlkem_encaps_result_free(result);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: 'ct' is not %d bytes of base64", what,
+                             EHEM_XWING_CT_LEN);
+    }
+    if (!decode_ss(root, result->ss)) {
+        ehem_mlkem_encaps_result_free(result);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response missing/bad 'ss' (32 bytes of "
+                             "base64)", what);
+    }
+    result->ct_len = n;
+    copy_alg(root, result->alg);
+    ehem_json_free(root);
+
+    *out = result;
+    return EHEM_OK;
+}
+
+/*
+ * implements: REQ-OPS-014 — pqc/xwing/decaps: ct exactly EHEM_XWING_CT_LEN
+ * B (else ARG, no I/O), body {kid, ext_kid, ct}, the same scope set; reply
+ * `ss` exactly 32 B (else PROTOCOL). A secret response (REQ-API-014,
+ * STEP-M14-190's retrofit list).
+ */
+ehem_rc ehem_xwing_decaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
+                          const uint8_t *ct, size_t ct_len,
+                          ehem_mlkem_secret **out)
+{
+    static const char what[] = "crypto/xwing/decaps";
+    char scope[XWING_SCOPE_SIZE];
+    char *field;
+    ehem_json *body_obj;
+    ehem_json *root = NULL;
+    ehem_mlkem_secret *result;
+    ehem_rc rc;
+
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    if (out != NULL) {
+        *out = NULL;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (kid == NULL || ext_kid == NULL || ct == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, ext_kid, ct and out are required",
+                             what);
+    }
+    if (ct_len != EHEM_XWING_CT_LEN) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: ct must be exactly %d bytes (ct_M || ct_X)",
+                             what, EHEM_XWING_CT_LEN);
+    }
+
+    rc = xwing_begin(ctx, what, kid, ext_kid, scope, &body_obj);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    field = b64_dup(ct, ct_len);
+    if (field == NULL || !ehem_json_add_string(body_obj, "ct", field)) {
+        free(field);
+        ehem_json_free(body_obj);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    free(field);
+    rc = xwing_send(ctx, "/api/crypto/pqc/xwing/decaps", body_obj, scope,
+                    &root);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+
+    result = calloc(1, sizeof *result);
+    if (result == NULL) {
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    if (!decode_ss(root, result->ss)) {
+        ehem_mlkem_secret_free(result);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response missing/bad 'ss' (32 bytes of "
+                             "base64)", what);
+    }
+    copy_alg(root, result->alg);
+    ehem_json_free(root);
+
+    *out = result;
+    return EHEM_OK;
+}
+
+/* -------------------------------------------------------------------------- */
+/* ML-DSA — implements: REQ-OPS-008                                           */
+/* -------------------------------------------------------------------------- */
+
+/* The `msg` length a known ML-DSA mode literal demands (OAS 7600-7612;
+ * firmware mldsa_mode_parse, api_crypto.c:83-125): the digest for
+ * HashML-DSA, mu for ML-DSA-mu; 0 = any length in 1..EHEM_SIGN_MSG_MAX
+ * (pure — NULL or "ML-DSA" — and a mode the SDK does not know, which the
+ * device judges). */
+static size_t mldsa_mode_msg_len(const char *mode)
+{
+    if (mode == NULL) {
+        return 0;
+    }
+    if (strcmp(mode, EHEM_MLDSA_MODE_HASH_SHA256) == 0) {
+        return 32;
+    }
+    if (strcmp(mode, EHEM_MLDSA_MODE_HASH_SHA384) == 0) {
+        return 48;
+    }
+    if (strcmp(mode, EHEM_MLDSA_MODE_HASH_SHA512) == 0) {
+        return 64;
+    }
+    if (strcmp(mode, EHEM_MLDSA_MODE_MU) == 0) {
+        return 64;
+    }
+    return 0;
+}
+
+/*
+ * Shared body builder for the two mldsa endpoints:
+ * {kid, msg[, sign][, ctx][, mode]} — `mode` last and only when non-NULL, so
+ * a NULL mode keeps the 1.x bytes. Pre-validation (EHEM_ERR_ARG, no I/O):
+ * the kid, an empty mode, msg 1..2048 and — for the known literals — the
+ * mode's exact msg length and mu's missing ctx, the signature length (verify)
+ * and the context. An unknown mode string is sent verbatim (the device's
+ * 400 is the authority, as with ehem_sign's alg).
+ */
 static char *mldsa_build(ehem_ctx *ctx, const char *what,
-                         const char *kid,
+                         const char *kid, const char *mode,
                          const uint8_t *msg, size_t msg_len,
                          const uint8_t *sig, size_t sig_len,
                          const uint8_t *sig_ctx, size_t sig_ctx_len,
@@ -1744,6 +2044,7 @@ static char *mldsa_build(ehem_ctx *ctx, const char *what,
     char *field = NULL;
     char *body;
     ehem_json *body_obj;
+    size_t mode_len;
 
     *rc_out = EHEM_ERR_ARG;
 
@@ -1752,9 +2053,24 @@ static char *mldsa_build(ehem_ctx *ctx, const char *what,
                       "%s: kid must be exactly 32 hex chars", what);
         return NULL;
     }
+    if (mode != NULL && mode[0] == '\0') {
+        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                      "%s: mode must be NULL (pure ML-DSA) or a mode name",
+                      what);
+        return NULL;
+    }
     if (msg_len < 1 || msg_len > EHEM_SIGN_MSG_MAX) {
         ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                       "%s: msg must be 1..%d bytes", what, EHEM_SIGN_MSG_MAX);
+        return NULL;
+    }
+    mode_len = mldsa_mode_msg_len(mode);
+    if (mode_len != 0 && msg_len != mode_len) {
+        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                      "%s: mode %s takes a msg of exactly %d bytes (%s)",
+                      what, mode, (int)mode_len,
+                      strcmp(mode, EHEM_MLDSA_MODE_MU) == 0
+                          ? "mu" : "the digest");
         return NULL;
     }
     if (sig != NULL && (sig_len < 1 || sig_len > EHEM_MLDSA_SIG_MAX)) {
@@ -1768,6 +2084,13 @@ static char *mldsa_build(ehem_ctx *ctx, const char *what,
         ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                       "%s: sig_ctx must be at most %d bytes", what,
                       EHEM_SIGN_SIG_CTX_MAX);
+        return NULL;
+    }
+    if (sig_ctx_len > 0 && mode != NULL &&
+        strcmp(mode, EHEM_MLDSA_MODE_MU) == 0) {
+        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                      "%s: mode " EHEM_MLDSA_MODE_MU " takes no sig_ctx (the "
+                      "context is inside mu)", what);
         return NULL;
     }
 
@@ -1802,6 +2125,9 @@ static char *mldsa_build(ehem_ctx *ctx, const char *what,
         free(field);
         field = NULL;
     }
+    if (mode != NULL && !ehem_json_add_string(body_obj, "mode", mode)) {
+        goto oom;
+    }
 
     body = ehem_json_print(body_obj);
     ehem_json_free(body_obj);
@@ -1819,7 +2145,13 @@ oom:
     return NULL;
 }
 
-ehem_rc ehem_mldsa_sign(ehem_ctx *ctx, const char *kid,
+/*
+ * implements: REQ-OPS-008 — pqc/mldsa/sign: `mode` after kid (NULL = pure,
+ * the 1.x body), the per-mode guards of mldsa_build; the 1.3.1 sign table
+ * (400 / 404 incl. the seed-load lock / 406 / 409 incl. the signing lock /
+ * 500) through the device table, no remap.
+ */
+ehem_rc ehem_mldsa_sign(ehem_ctx *ctx, const char *kid, const char *mode,
                         const uint8_t *msg, size_t msg_len,
                         const uint8_t *sig_ctx, size_t sig_ctx_len,
                         ehem_mldsa_signature **out)
@@ -1833,13 +2165,20 @@ ehem_rc ehem_mldsa_sign(ehem_ctx *ctx, const char *kid,
     size_t n;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || msg == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || msg == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/mldsa/sign: kid, msg and out are "
+                             "required");
+    }
 
-    body = mldsa_build(ctx, "crypto/mldsa/sign", kid, msg, msg_len,
+    body = mldsa_build(ctx, "crypto/mldsa/sign", kid, mode, msg, msg_len,
                        NULL, 0, sig_ctx, sig_ctx_len, &rc);
     if (body == NULL) {
         return rc;
@@ -1897,36 +2236,58 @@ void ehem_mldsa_signature_free(ehem_mldsa_signature *sig)
 }
 
 /*
- * implements: REQ-OPS-008 — pqc/mldsa/verify: EHEM_OK only for
- * {"verified": true}, EHEM_ERR_VERIFY_FAILED for false (also a signature of
- * another size than the key's, or a check the device could not run),
- * EHEM_ERR_PROTOCOL for any other 200 reply; 400 / 404 / 409 (incl. the
- * ML-DSA lock) / 500 through the device table — the fw-1.2.2 raw-status
- * branch is gone (1.3.1 sends real statuses, OAS 7773-7795).
+ * implements: REQ-OPS-008 — pqc/mldsa/verify: `mode` after kid as for sign;
+ * EHEM_OK only for {"verified": true}, EHEM_ERR_VERIFY_FAILED for false
+ * (also a signature of another size than the key's, or a check the device
+ * could not run), EHEM_ERR_PROTOCOL for any other 200 reply; 400 / 404 / 409
+ * (incl. the ML-DSA lock) / 500 through the device table — the fw-1.2.2
+ * raw-status branch is gone (1.3.1 sends real statuses, OAS 7773-7795). A
+ * body over the device's 7300 B (only a verify can get there: an ML-DSA-87
+ * signature with a long message) is refused here with the shared
+ * REQ-NET-007 detail plus the way out — the same rule ehem_proto_request_*
+ * applies to every device request, checked first so the hint reaches the
+ * caller.
  */
-ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
+ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid, const char *mode,
                           const uint8_t *msg, size_t msg_len,
                           const uint8_t *sig_ctx, size_t sig_ctx_len,
                           const uint8_t *sig, size_t sig_len)
 {
+    static const char path[] = "/api/crypto/pqc/mldsa/verify";
     char scope[64];
     char *body;
+    size_t body_len;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || msg == NULL || sig == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || msg == NULL || sig == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/mldsa/verify: kid, msg and sig are "
+                             "required");
+    }
 
-    body = mldsa_build(ctx, "crypto/mldsa/verify", kid, msg, msg_len,
+    body = mldsa_build(ctx, "crypto/mldsa/verify", kid, mode, msg, msg_len,
                        sig, sig_len, sig_ctx, sig_ctx_len, &rc);
     if (body == NULL) {
         return rc;
     }
+    body_len = strlen(body);
+    if (body_len > EHEM_DEVICE_JSON_BODY_MAX) {
+        ehem_json_string_free(body);
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: request body %lu B exceeds the device "
+                             "limit of %lu B (use HashML-DSA or ML-DSA-mu "
+                             "for long messages)", path,
+                             (unsigned long)body_len,
+                             (unsigned long)EHEM_DEVICE_JSON_BODY_MAX);
+    }
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    return verify_result(ctx, "/api/crypto/pqc/mldsa/verify", scope, body,
+    return verify_result(ctx, path, scope, body,
                          "signature not valid (or not the key's signature "
                          "size, or the device could not run the check)");
 }

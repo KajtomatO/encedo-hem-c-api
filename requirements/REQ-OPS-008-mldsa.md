@@ -188,17 +188,33 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       `test_mldsa_sign_and_verify_bodies` feeds `{"verified":true}`;
       `test_mldsa_verify_out_of_range_status` removed; against the
       pre-change binding `{"verified":false}` returns `EHEM_OK`.
-- [ ] Rev 3 (unit, STEP-M14-220): with `mode` NULL both bodies are
+- [x] Rev 3 (unit, STEP-M14-220): with `mode` NULL both bodies are
       byte-identical to the rev-2 ones, and a NULL `sig_ctx` leaves `ctx`
       out of both; with `EHEM_MLDSA_MODE_HASH_SHA256` and a 32-byte digest
       the body ends in `"mode":"HashML-DSA-SHA256"`;
       an unknown `"ML-DSA-X"` with a 100-byte `msg` is sent verbatim.
-- [ ] Rev 3 (unit): `HashML-DSA-SHA256` with `msg_len` 31 and 33,
+      — 2026-11-27 (STEP-M14-220): tests/unit/test_pqc.c
+      `test_mldsa_sign_and_verify_bodies` (NULL mode, with and without a
+      ctx: the four rev-2 bodies byte-exact, no `mode` member) and new
+      `test_mldsa_mode_bodies` (sign and verify bodies byte-exact, `mode`
+      the last member: HashML-DSA-SHA256 / 32 B, -SHA384 / 48 B with a ctx,
+      -SHA512 / 64 B, mu / 64 B, mu with a non-NULL 0-length sig_ctx (no
+      ctx), `EHEM_MLDSA_MODE_PURE` with a ctx, `"ML-DSA-X"` / 100 B; the
+      five literal values; one token). Mutation: with the `mode` member
+      dropped the test fails (scratchpad step-m14-220/mut/mutation.log).
+- [x] Rev 3 (unit): `HashML-DSA-SHA256` with `msg_len` 31 and 33,
       `-SHA384` with 47, `-SHA512` with 63, `ML-DSA-mu` with 63, `ML-DSA-mu`
       with a 1-byte `sig_ctx`, and `mode` `""` → `EHEM_ERR_ARG` with zero
       transport calls; `ML-DSA-mu` with 64 bytes and no context is sent;
       the rev-2 guards (malformed `kid`, `msg_len` 0 / 2049, `sig_ctx_len`
       256, `sig_len` 0 / 4628) still hold.
+      — 2026-11-27 (STEP-M14-220): test_pqc.c new `test_mldsa_mode_guards`
+      (each case on sign AND verify: ARG, http_status 0, the whole detail;
+      also mu 65 and an unknown mode with msg 0; the rev-2 guards with mode
+      NULL and `EHEM_MLDSA_MODE_PURE`; zero requests, no token
+      acquisition); mu with 64 B and no ctx sent in
+      `test_mldsa_mode_bodies`. Mutations: without the per-mode length
+      check, and without the mu ctx check, the test fails.
 - [x] Rev 3 (unit): sign 400 / 403 / 404 / 406 / 409 / 500 →
       `EHEM_ERR_ARG` / `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` /
       `EHEM_ERR_DEVICE` / `EHEM_ERR_STATE` / `EHEM_ERR_DEVICE`, and verify
@@ -210,17 +226,38 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       `test_mldsa_verify_device_statuses` (each row, http_status asserted;
       plus verify 100 → the table's PROTOCOL / 100 — the fw-1.2.2
       raw-status branch that made it DEVICE is gone).
-- [ ] Rev 3 (unit, with REQ-NET-007): a verify with a 4627-byte signature
+- [x] Rev 3 (unit, with REQ-NET-007): a verify with a 4627-byte signature
       and a 1000-byte message → `EHEM_ERR_ARG` with zero transport calls
       (no token request either); a 4627-byte signature with a 790-byte
       message is sent.
-- [ ] Rev 3: include/ehem/crypto.h documents the `verified` contract, the
+      — 2026-11-27 (STEP-M14-220): test_pqc.c new
+      `test_mldsa_verify_body_limit` on the final body builder: 1000 B →
+      ARG / 0, detail `request body 7569 B exceeds the device limit of
+      7300 B (use HashML-DSA or ML-DSA-mu for long messages)`, zero
+      requests and no acquisition; 790 B → sent (7289 B); with 786 B and
+      an 8 / 9 / 10-character unknown mode: 7299 B and 7300 B sent (the
+      `,"mode":"…"}` tail asserted), 7301 B refused; a mu verify fits;
+      test_status_map.c's 798 / 799-byte pin still green with the mode
+      argument.
+- [x] Rev 3: include/ehem/crypto.h documents the `verified` contract, the
       modes and their `msg` rules, imported-key verify, the 1.3.1 statuses
       (the seed-load 404 and the lock 409), the per-set verify message
       maxima and the 65 s timeout advice — no "empty-body 200", "FIRMWARE
       QUIRK" or "406" text is left for ML-DSA; docs/API-GUIDE.md has the
       five `EHEM_MLDSA_MODE_*` entries and the "Migrating from 1.x" lines
       for both signatures and the new verify meaning.
+      — 2026-11-27 (STEP-M14-220): the rest — crypto.h: the
+      `EHEM_MLDSA_MODE_*` block (what `msg` is per mode, mu's formula, no
+      ctx with mu, unknown strings verbatim), `ehem_mldsa_sign` (hedged,
+      keys, the sign table with the seed-load 404 and the signing-lock
+      409, "THE ML-DSA LOCK" with the ≥ 65 s `total_timeout_ms` advice)
+      and `ehem_mldsa_verify` (modes, imported keys 1312 / 1952 / 2592 B,
+      the per-set maxima 798 / 726 / 537 and 2048 / 2046 / 1857 B, "no
+      406"); the only 406 left for ML-DSA is the 1.3.1 sign row "the
+      signing call failed", which this REQ's table requires. API-GUIDE:
+      one row for the five macros, the sign / verify rows rewritten, the
+      ML-DSA lock paragraph under "Error model", "Migrating from 1.x" rows
+      for the two signatures and the ML-DSA statuses / keys.
       *(2026-11-27, STEP-M14-040 — partly: the `ehem_mldsa_verify` doc
       states the `verified` contract with the detail and the verify
       statuses (400 / 403 / 404 / 409 incl. the lock / 500), and its
@@ -249,22 +286,39 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       signature against the MLDSA65 key `EHEM_ERR_VERIFY_FAILED` http 200;
       tracked cleanup. (Pure = today's call without a `mode` argument —
       the NULL-mode body STEP-M14-220 keeps byte-identical.)
-- [ ] Live (rev 3): `HashML-DSA-SHA256` over SHA-256(msg) on the MLDSA65
+- [x] Live (rev 3): `HashML-DSA-SHA256` over SHA-256(msg) on the MLDSA65
       key: sign → verify in the same mode `EHEM_OK`; the same signature
       verified in pure mode over the digest → `EHEM_ERR_VERIFY_FAILED`.
-- [ ] Live (rev 3): `ML-DSA-mu` — mu computed host-side from
+      — 2026-11-27 (STEP-M14-220), `v1.3.1-sim`: test_pqc_live
+      `test_mldsa_modes_and_statuses` (gcc / wolfSSL 5.6.6, OpenSSL 3.0.13
+      and OpenSSL 3.5.9 builds): as stated (VERIFY_FAILED with http 200);
+      also -SHA384 with a ctx and -SHA512 round trips, the SHA-512
+      signature in mu mode → VERIFY_FAILED, and an unknown "ML-DSA-X" →
+      ARG / 400.
+- [x] Live (rev 3): `ML-DSA-mu` — mu computed host-side from
       `ehem_key_get(kid).pubkey`, a ctx and the message (tests/support
       crypto_ref SHAKE256, on both backends): sign in mode mu → a pure
       verify (`mode` NULL) of the message with that ctx → `EHEM_OK`; a
       verify in mode mu with the same mu → `EHEM_OK`.
-- [ ] Live (rev 3): an `EHEMTEST` MLDSA87 key: sign and verify a 798-byte
+      — 2026-11-27 (STEP-M14-220), the same runs (crypto_ref
+      `ref_shake256` on wolfSSL and OpenSSL; the pubkey 1952 B): both OK,
+      and the pure verify without the ctx → VERIFY_FAILED / 200.
+- [x] Live (rev 3): an `EHEMTEST` MLDSA87 key: sign and verify a 798-byte
       message (pure, no ctx) → `EHEM_OK` (the largest body that fits); the
       same verify with a 2048-byte message → `EHEM_ERR_ARG`, http_status 0,
       without contacting the device (REQ-NET-007).
-- [ ] Live (rev 3): sign with an `EHEMTEST` MLKEM768 kid →
+      — 2026-11-27 (STEP-M14-220), the same runs:
+      `test_mldsa87_long_verify_refused_locally` — 798 B signs (4627 B,
+      "MLDSA87") and verifies OK (a 7297-B body); the 2048-B verify → ARG
+      / 0 `request body 8965 B exceeds the device limit of 7300 B (use
+      HashML-DSA or ML-DSA-mu for long messages)` (refused before the
+      token lookup — test_pqc.c shows zero requests for the same path).
+- [x] Live (rev 3): sign with an `EHEMTEST` MLKEM768 kid →
       `EHEM_ERR_ARG`, http_status 400; sign and verify with an unknown kid
       → `EHEM_ERR_NOT_FOUND`, http_status 404.
-- [ ] Live, external cross-check (rev 3; a build on the OpenSSL backend,
+      — 2026-11-27 (STEP-M14-220), the same runs: as stated (the unknown
+      kid an MLDSA44 key deleted in the test).
+- [x] Live, external cross-check (rev 3; a build on the OpenSSL backend,
       OpenSSL ≥ 3.5 — a wolfSSL or OpenSSL 3.0 build reports
       `CRYPTO_REF_UNSUPPORTED` and the case is recorded as skipped): a
       tests/support crypto_ref ML-DSA-65 key pair; its raw
@@ -273,9 +327,19 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       → `EHEM_ERR_VERIFY_FAILED`; sign on the imported kid → `EHEM_ERR_ARG`,
       http_status 400; in the other direction a device MLDSA65 signature
       verifies locally against `ehem_key_get(kid).pubkey`.
-- [ ] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
+      — 2026-11-27 (STEP-M14-220): test_pqc_live
+      `test_mldsa_external_crosscheck` on the deps-openssl scratch build
+      (OpenSSL 3.5.9; `ref_mldsa_*` on EVP ML-DSA-65 with the context
+      string): every leg as stated (the imported key 1952 B, signature
+      3309 B); the wolfSSL and OpenSSL 3.0.13 builds printed "SKIP …
+      CRYPTO_REF_UNSUPPORTED".
+- [x] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
       implements the modes and the 7300-byte limit as the OAS describes
       (the limit probed with a raw HTTP client, not through the SDK).
+      — 2026-11-27 (STEP-M14-220): two rows — the modes, sign statuses
+      and imported-key verify as the OAS; the limit on this route probed
+      with raw `curl` without a bearer: 7299 / 7300 B → 401 (past the size
+      check), 7301 / 8965 B → 413.
 - [ ] Physical validation (STEP-M14-310): the MLDSA65 round trip, the
       flipped-bit `EHEM_ERR_VERIFY_FAILED` and the HashML-DSA round trip
       repeat on the physical 1.3.1 device.

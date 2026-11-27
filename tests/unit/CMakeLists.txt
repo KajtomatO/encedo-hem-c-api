@@ -83,8 +83,13 @@ ehem_add_unit_test(test_hmac SOURCES test_hmac.c)
 # REQ-OPS-006: cipher encrypt/decrypt bindings — bodies, shapes, bounds.
 ehem_add_unit_test(test_cipher SOURCES test_cipher.c)
 
-# REQ-OPS-007/008: ML-KEM + ML-DSA bindings incl. the raw-status quirk.
+# REQ-OPS-007/008: ML-KEM + ML-DSA bindings — bodies, the ML-DSA modes and
+# their guards, the 1.3.1 status tables, the 7300 B verify boundary.
 ehem_add_unit_test(test_pqc SOURCES test_pqc.c)
+
+# REQ-OPS-014: X-Wing encaps / decaps — bodies, the two-value scope set (one
+# acquisition, the 401 set re-acquisition), guards, replies, statuses.
+ehem_add_unit_test(test_xwing SOURCES test_xwing.c)
 
 # REQ-OPS-002: ehem_random encrypt-IV harvest — request count, concat, tail.
 ehem_add_unit_test(test_random SOURCES test_random.c)

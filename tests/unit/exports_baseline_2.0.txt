@@ -110,3 +110,5 @@ ehem_verify
 ehem_version
 ehem_wrap
 ehem_wrapped_free
+ehem_xwing_decaps
+ehem_xwing_encaps

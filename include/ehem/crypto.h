@@ -2,13 +2,15 @@
  * crypto.h — Encedo HEM C SDK, cryptographic-operation protocol bindings.
  *
  * implements: REQ-OPS-001, REQ-OPS-002, REQ-OPS-003, REQ-OPS-004,
- *             REQ-OPS-005, REQ-OPS-006, REQ-OPS-007, REQ-OPS-008
+ *             REQ-OPS-005, REQ-OPS-006, REQ-OPS-007, REQ-OPS-008,
+ *             REQ-OPS-014
  *
  * The `crypto` API group (ARCHITECTURE.md §6, §11 M4/M6): single-shot
  * operations against keys that never leave the device — the SDK sends the
  * inputs and receives the result. Every endpoint here authenticates with the
  * EXACT per-key scope "keymgmt:use:<kid>" (firmware strcmp; one cached token
- * per key serves get + every crypto op on that key).
+ * per key serves get + every crypto op on that key). The X-Wing calls need
+ * the values of both their keys in ONE token (a scope set, REQ-AUTH-014).
  */
 #ifndef EHEM_CRYPTO_H
 #define EHEM_CRYPTO_H
@@ -642,21 +644,32 @@ EHEM_API ehem_rc ehem_unwrap(ehem_ctx *ctx, const char *kid, const char *alg,
 /* Release (and zeroize) an unwrapped secret. NULL is a no-op. */
 EHEM_API void ehem_unwrapped_free(ehem_unwrapped *u);
 
-/* ML-KEM sizes (FIPS 203, fw v1.2.2): the shared secret is always 32; the
- * ciphertext is 768/1088/1568 by parameter set (the key decides the set). */
+/* ==========================================================================
+ * Post-quantum and hybrid KEMs and signatures (per-key scope
+ * "keymgmt:use:<kid>"): ML-KEM (FIPS 203), X-Wing (ML-KEM-768 + X25519,
+ * draft-connolly-cfrg-xwing-kem) and ML-DSA (FIPS 204).
+ * implements: REQ-OPS-007, REQ-OPS-014, REQ-OPS-008
+ * ========================================================================== */
+
+/* ML-KEM sizes (FIPS 203): the shared secret is always 32 bytes; the
+ * ciphertext is 768 / 1088 / 1568 bytes for ML-KEM-512 / -768 / -1024 (the
+ * key decides the set). */
 #define EHEM_MLKEM_SS_LEN 32
 #define EHEM_MLKEM_CT_MAX 1568
 
-/* Parameter-set name buffer for the PQC responses ("MLKEM768", "MLDSA65",
- * ...). May be EMPTY: the field is informational and, on mlkem/decaps, fw
- * v1.2.2 echoes an uninitialized buffer (REQ-OPS-007) — the SDK stores a
- * best-effort truncated copy and never interprets it. */
+/* Parameter-set name buffer of the PQC results: "MLKEM512" / "MLKEM768" /
+ * "MLKEM1024", "MLDSA44" / "MLDSA65" / "MLDSA87", and "X-Wing" from the
+ * ehem_xwing_* calls. Firmware 1.3.x reports the name reliably in every
+ * reply (encaps, decaps, sign); the SDK copies it without interpreting it,
+ * and a reply without it leaves the field empty (no failure). */
 #define EHEM_PQC_ALG_SIZE 16
 
 /*
- * ML-KEM encapsulation output: a fresh 32-byte shared secret (zeroized on
- * free) + the ciphertext for the peer + the key's parameter set. Caller-
- * owned; release with ehem_mlkem_encaps_result_free().
+ * KEM encapsulation output — shared by ehem_mlkem_encaps() and
+ * ehem_xwing_encaps(): a fresh 32-byte shared secret (zeroized on free), the
+ * ciphertext for the holder of the private key (ML-KEM 768 / 1088 / 1568 B,
+ * X-Wing EHEM_XWING_CT_LEN) and `alg` (the ML-KEM set, or "X-Wing").
+ * Caller-owned; release with ehem_mlkem_encaps_result_free().
  */
 typedef struct ehem_mlkem_encaps_result {
     char     alg[EHEM_PQC_ALG_SIZE];
@@ -665,45 +678,211 @@ typedef struct ehem_mlkem_encaps_result {
     size_t   ct_len;
 } ehem_mlkem_encaps_result;
 
-/* ML-KEM decapsulation output (ss zeroized on free). */
+/* KEM decapsulation output — shared by ehem_mlkem_decaps() and
+ * ehem_xwing_decaps(): the 32-byte shared secret and `alg` (as above).
+ * Caller-owned; ehem_mlkem_secret_free() zeroizes `ss`. */
 typedef struct ehem_mlkem_secret {
     char    alg[EHEM_PQC_ALG_SIZE];
     uint8_t ss[EHEM_MLKEM_SS_LEN];
 } ehem_mlkem_secret;
 
 /*
- * ML-KEM encapsulate against the device key `kid`:
+ * ML-KEM encapsulate to the device key `kid`:
  * POST /api/crypto/pqc/mlkem/encaps (REQ-OPS-007). The body is {kid} only —
- * the parameter set is fixed by the key. NOTE the shared secret crosses the
- * wire (inside TLS) by the endpoint's design; the SDK zeroizes its struct
- * copy on free. Scope: exact "keymgmt:use:<kid>". Errors: 403 →
- * EHEM_ERR_SCOPE_DENIED; 400/406 (not ML-KEM / not found / crypto failure)
- * → EHEM_ERR_DEVICE. EHEM_ERR_ARG (no I/O): NULL ctx/kid/out, malformed kid.
+ * the parameter set is fixed by the key.
+ *
+ * Keys: any ML-KEM key with a public part — a key pair made by
+ * ehem_key_create(), a public key imported with ehem_key_import() (800 /
+ * 1184 / 1568 B for MLKEM512 / 768 / 1024: encapsulating to someone else's
+ * key), or a key created with mode "HPKE" (only decapsulation refuses
+ * those).
+ *
+ * On success *out holds a fresh 32-byte `ss`, the ciphertext `ct` (768 /
+ * 1088 / 1568 B) and `alg` ("MLKEM512" / "MLKEM768" / "MLKEM1024"). The
+ * shared secret crosses the wire (inside TLS) by the endpoint's design; the
+ * SDK zeroizes its struct copy on free. A reply whose `ss` is not 32 bytes
+ * or whose `ct` is missing or not base64 is EHEM_ERR_PROTOCOL (nothing in
+ * *out).
+ *
+ * Scope: exact "keymgmt:use:<kid>" (the per-KID cached token shared with
+ * the key's other uses; role M refused); a cached scope-set entry that
+ * contains it — the X-Wing pair, say — serves as well. Device statuses
+ * (REQ-API-013): 400 (a malformed kid; not an ML-KEM key with a public part
+ * — ML-DSA, ECC, symmetric) → EHEM_ERR_ARG, http_status 400; 403 →
+ * EHEM_ERR_SCOPE_DENIED; 404 (kid not found, record unreadable) →
+ * EHEM_ERR_NOT_FOUND; 406 (the encapsulation itself failed) →
+ * EHEM_ERR_DEVICE; 409 (self-test failure, not initialised, busy,
+ * repository not ready) → EHEM_ERR_STATE; 500 → EHEM_ERR_DEVICE.
+ *
+ * EHEM_ERR_ARG with no network I/O on: NULL ctx/kid/out, a kid that is not
+ * exactly 32 hex chars; an http:// context (REQ-NET-007).
  */
 EHEM_API ehem_rc ehem_mlkem_encaps(ehem_ctx *ctx, const char *kid,
                                    ehem_mlkem_encaps_result **out);
 
-/* Release (ss zeroized) an encaps result. NULL is a no-op. */
+/* Release (ss zeroized) an encaps result of ehem_mlkem_encaps() or
+ * ehem_xwing_encaps(). NULL is a no-op. */
 EHEM_API void ehem_mlkem_encaps_result_free(ehem_mlkem_encaps_result *r);
 
 /*
  * ML-KEM decapsulate `ct` with the device key `kid`:
- * POST /api/crypto/pqc/mlkem/decaps (REQ-OPS-007). The device requires
- * ct_len to match the key's set EXACTLY (768/1088/1568 — a mismatch is its
- * 406); the SDK pre-validates only 1..EHEM_MLKEM_CT_MAX (it does not know
- * the key's set). The response `alg` is unreliable on fw v1.2.2 (see
- * EHEM_PQC_ALG_SIZE). On success writes *out (free with
- * ehem_mlkem_secret_free(), which zeroizes).
+ * POST /api/crypto/pqc/mlkem/decaps (REQ-OPS-007). Body {kid, ct}.
+ *
+ * Key: an ML-KEM private key generated in the HEM (ATTESTED) WITHOUT the
+ * HPKE flag. An imported public key, another family and an HPKE-mode key
+ * (its shared secret is reserved to HPKE open) are the device's 400 →
+ * EHEM_ERR_ARG.
+ *
+ * `ct_len` must be the ciphertext size of the key's set: 768 (MLKEM512),
+ * 1088 (MLKEM768) or 1568 (MLKEM1024). Any other length fits no key and is
+ * refused locally; one of the three sizes that is not THIS key's is the
+ * device's 400 (the SDK does not know the key's set).
+ *
+ * IMPLICIT REJECTION (FIPS 203): a correctly sized but wrong or tampered
+ * `ct` still decapsulates — EHEM_OK with an unrelated pseudorandom `ss`.
+ * EHEM_OK is no proof that the ciphertext is genuine: authenticate what you
+ * derive from `ss` (an AEAD tag, a MAC) downstream.
+ *
+ * On success *out holds `ss` and `alg` (the key's set). Statuses as
+ * ehem_mlkem_encaps(), with 400 also for a `ct` that is not the key's size
+ * and 406 = the decapsulation call itself failed.
+ *
+ * EHEM_ERR_ARG with no network I/O on: NULL ctx/kid/ct/out, a kid that is
+ * not exactly 32 hex chars, ct_len other than 768, 1088 or 1568; an http://
+ * context (REQ-NET-007). Free the result with ehem_mlkem_secret_free(),
+ * which zeroizes.
  */
 EHEM_API ehem_rc ehem_mlkem_decaps(ehem_ctx *ctx, const char *kid,
                                    const uint8_t *ct, size_t ct_len,
                                    ehem_mlkem_secret **out);
 
-/* Release (and zeroize) a decaps secret. NULL is a no-op. */
+/* Release (and zeroize) a decaps secret of ehem_mlkem_decaps() or
+ * ehem_xwing_decaps(). NULL is a no-op. */
 EHEM_API void ehem_mlkem_secret_free(ehem_mlkem_secret *s);
 
-/* ML-DSA signature sizes (FIPS 204): 2420/3309/4627 by set. */
+/* X-Wing sizes: the ciphertext is ct_M (ML-KEM-768, 1088 B) ‖ ct_X (the
+ * ephemeral X25519 public key, 32 B); the X-Wing public key is pk_M (the
+ * MLKEM768 key's 1184 B) ‖ pk_X (the CURVE25519 key's 32 B, little-endian)
+ * — the caller assembles it from the two ehem_key_get() pubkeys when it
+ * publishes the pair (the SDK has no helper for it). */
+#define EHEM_XWING_CT_LEN     1120
+#define EHEM_XWING_PUBKEY_LEN 1216
+
+/*
+ * X-Wing hybrid KEM encapsulation: POST /api/crypto/pqc/xwing/encaps
+ * (REQ-OPS-014). X-Wing stays secure while either ML-KEM-768 or X25519
+ * holds. There is no X-Wing key type — an X-Wing key is a PAIR of device
+ * keys:
+ *   kid     — an MLKEM768 key with a public part: a key pair, an imported
+ *             public key, or a key created with mode "HPKE";
+ *   ext_kid — a CURVE25519 key with the ECDH flag: created (the default
+ *             mode ECDH, or ECDH_RAW), derived or imported.
+ * Both may be public-only (imported): encapsulating to someone else's
+ * X-Wing key. Another ML-KEM size, an ED25519 key and an HPKE-mode
+ * CURVE25519 key (it has no ECDH flag) are the device's 400. The raw-ECDH
+ * policy does not apply: no X25519 secret leaves the device.
+ *
+ * The device computes ss_M, ct_M = ML-KEM-768.Encaps(pk_M); an ephemeral
+ * X25519 key e; ct_X = X25519(e, 9); ss_X = X25519(e, pk_X);
+ *     ss = SHA3-256(ss_M ‖ ss_X ‖ ct_X ‖ pk_X ‖ label)
+ * with the 6-byte label 5c 2e 2f 2f 5e 5c (the ASCII backslash, dot, slash,
+ * slash, caret, backslash of the draft); ct = ct_M ‖ ct_X. On success *out
+ * holds `ss` (32 B), `ct` (exactly EHEM_XWING_CT_LEN bytes) and `alg`
+ * "X-Wing" — the ML-KEM result type, released (ss zeroized) by
+ * ehem_mlkem_encaps_result_free(). A reply whose `ss` is not 32 bytes, whose
+ * `ct` is not EHEM_XWING_CT_LEN bytes, or with either missing or not base64
+ * is EHEM_ERR_PROTOCOL (nothing in *out).
+ *
+ * Authentication: the device wants ONE bearer whose scopes contain both
+ * "keymgmt:use:<kid>" and "keymgmt:use:<ext_kid>" (role M refused). The
+ * binding declares that scope set (REQ-AUTH-014): a cached entry whose set
+ * holds both values serves it; otherwise ONE acquisition — one passphrase
+ * login, or one phone confirmation in mobile mode — gets the pair, and that
+ * entry also serves later single-key calls on either key (ehem_key_get,
+ * ehem_mlkem_*, ehem_ecdh, ...). A token for one of the keys alone does not
+ * serve the pair. ehem_auth_prefetch(ctx, "keymgmt:use:<kid>
+ * keymgmt:use:<ext_kid>") acquires it ahead of time. The KIDs are sent as
+ * given: the device compares each scope case-sensitively with the KID in
+ * the body, and the SDK builds the set from the same strings.
+ *
+ * Device statuses (REQ-API-013): 400 (a malformed KID; a key of the wrong
+ * type or flags) → EHEM_ERR_ARG, http_status 400; 403 (a scope of either
+ * key missing, role M) → EHEM_ERR_SCOPE_DENIED; 404 (either key not found
+ * or unreadable) → EHEM_ERR_NOT_FOUND; 406 (the ML-KEM, X25519 or combiner
+ * step failed) → EHEM_ERR_DEVICE; 409 (self-test failure, not initialised,
+ * busy, repository not ready) → EHEM_ERR_STATE; 500 → EHEM_ERR_DEVICE.
+ *
+ * EHEM_ERR_ARG with no network I/O and no token request on: NULL ctx / kid
+ * / ext_kid / out; a kid or ext_kid that is not exactly 32 hex chars; kid
+ * equal to ext_kid ignoring case (they cannot form a pair, and the device
+ * refuses a duplicate scope); an http:// context (REQ-NET-007).
+ */
+EHEM_API ehem_rc ehem_xwing_encaps(ehem_ctx *ctx, const char *kid,
+                                   const char *ext_kid,
+                                   ehem_mlkem_encaps_result **out);
+
+/*
+ * X-Wing decapsulation: POST /api/crypto/pqc/xwing/decaps (REQ-OPS-014).
+ * `ct` is ct_M ‖ ct_X, exactly EHEM_XWING_CT_LEN bytes. The device
+ * computes ss_M = ML-KEM-768.Decaps(ct_M), ss_X = X25519(sk_X, ct_X) and
+ * the combiner of ehem_xwing_encaps().
+ *
+ * Keys: kid = an ATTESTED MLKEM768 private key (made by ehem_key_create)
+ * WITHOUT the HPKE flag; ext_kid = a CURVE25519 private key with the ECDH
+ * flag. Public-only (imported) keys, other types and HPKE-mode keys (HPKE
+ * key pairs open only through HPKE) are the device's 400.
+ *
+ * IMPLICIT REJECTION applies to ct_M as in ML-KEM: a correctly sized but
+ * altered ct_M yields EHEM_OK with an unrelated `ss` — authenticate what
+ * you derive from it downstream. An X25519 failure (ct_X a low-order point,
+ * all zero say) is the device's 406 → EHEM_ERR_DEVICE.
+ *
+ * On success *out holds `ss` and `alg` "X-Wing" (the ML-KEM secret type;
+ * ehem_mlkem_secret_free() zeroizes). Authentication and the statuses as
+ * ehem_xwing_encaps(), with 400 also for a public-only key, and 406 also
+ * for a key-load failure. EHEM_ERR_ARG with no network I/O and no token
+ * request on ehem_xwing_encaps()'s list plus a NULL ct or ct_len other than
+ * EHEM_XWING_CT_LEN.
+ */
+EHEM_API ehem_rc ehem_xwing_decaps(ehem_ctx *ctx, const char *kid,
+                                   const char *ext_kid,
+                                   const uint8_t *ct, size_t ct_len,
+                                   ehem_mlkem_secret **out);
+
+/* ML-DSA signature sizes (FIPS 204): 2420 / 3309 / 4627 B for ML-DSA-44 /
+ * -65 / -87. */
 #define EHEM_MLDSA_SIG_MAX 4627
+
+/*
+ * ML-DSA modes — the `mode` argument of ehem_mldsa_sign() and
+ * ehem_mldsa_verify(): the device's literals, sent verbatim as the request's
+ * last member; NULL sends no `mode` (pure ML-DSA, the device default — the
+ * body is then byte-identical to 1.x).
+ *   EHEM_MLDSA_MODE_PURE ("ML-DSA") — pure ML-DSA: `msg` is the message,
+ *     1..EHEM_SIGN_MSG_MAX bytes; optional sig_ctx.
+ *   EHEM_MLDSA_MODE_HASH_SHA256 / _SHA384 / _SHA512 — HashML-DSA (FIPS 204
+ *     §5.4, PKCS#11 CKM_HASH_ML_DSA): `msg` is the digest the host made,
+ *     exactly 32 / 48 / 64 bytes; optional sig_ctx. The signature covers
+ *     the hash OID and the context and verifies only as HashML-DSA with the
+ *     same hash — not in pure mode, not with another hash.
+ *   EHEM_MLDSA_MODE_MU ("ML-DSA-mu") — external mu (FIPS 204 Alg. 7 line
+ *     6): `msg` is mu = SHAKE256(SHAKE256(pk, 64) ‖ 0x00 ‖ len(ctx) ‖ ctx ‖
+ *     message, 64), exactly 64 bytes, computed by the host from the key's
+ *     public key (ehem_key_get) and the context; no sig_ctx (the context is
+ *     inside mu). The result is an ORDINARY pure ML-DSA signature of the
+ *     message: it verifies in pure mode with the message and that context,
+ *     and in mu mode with mu — the way to sign or verify messages longer
+ *     than EHEM_SIGN_MSG_MAX. The SDK has no mu helper.
+ * For these five literals the SDK checks the `msg` length (and mu's missing
+ * sig_ctx) before any I/O. Any other non-empty string is sent verbatim and
+ * the device's 400 decides, so a mode a later firmware adds needs no SDK
+ * change; an empty string is EHEM_ERR_ARG.
+ */
+#define EHEM_MLDSA_MODE_PURE        "ML-DSA"
+#define EHEM_MLDSA_MODE_HASH_SHA256 "HashML-DSA-SHA256"
+#define EHEM_MLDSA_MODE_HASH_SHA384 "HashML-DSA-SHA384"
+#define EHEM_MLDSA_MODE_HASH_SHA512 "HashML-DSA-SHA512"
+#define EHEM_MLDSA_MODE_MU          "ML-DSA-mu"
 
 /* An ML-DSA signature + the key's parameter set ("MLDSA44/65/87").
  * Caller-owned; release with ehem_mldsa_signature_free(). */
@@ -714,14 +893,54 @@ typedef struct ehem_mldsa_signature {
 } ehem_mldsa_signature;
 
 /*
- * ML-DSA sign: POST /api/crypto/pqc/mldsa/sign (REQ-OPS-008). `msg` is the
- * full message (1..EHEM_SIGN_MSG_MAX — the device hashes internally);
- * `sig_ctx` is the optional FIPS 204 context (≤ EHEM_SIGN_SIG_CTX_MAX
- * bytes, NULL omits) — a signature made with a ctx verifies only with the
- * same ctx. No client-side `alg` selector exists: the key's set decides and
- * the response reports it. Scope/errors as ehem_mlkem_encaps.
+ * ML-DSA sign: POST /api/crypto/pqc/mldsa/sign (REQ-OPS-008). Body {kid,
+ * msg[, ctx][, mode]}. `mode` is NULL (pure) or an EHEM_MLDSA_MODE_*
+ * literal, which decides what `msg` is (the message, a digest or mu — see
+ * the modes above). `sig_ctx` is the optional FIPS 204 context (1..
+ * EHEM_SIGN_SIG_CTX_MAX bytes, NULL / 0 omits; not with the mu mode) — a
+ * signature made with a context verifies only with the same context.
+ * There is no client-side `alg` selector: the key's set decides, the reply
+ * reports it ("MLDSA44" / "MLDSA65" / "MLDSA87") and the signature is 2420 /
+ * 3309 / 4627 bytes. Signatures are HEDGED: the device mixes in fresh
+ * randomness, so signing the same input twice gives two different valid
+ * signatures.
+ *
+ * Key: an ML-DSA private key generated in the HEM (ATTESTED); a public-only
+ * (imported) key and other families are the device's 400. Scope: exact
+ * "keymgmt:use:<kid>" (shared per-KID token, role M refused).
+ *
+ * Device statuses (REQ-API-013): 400 (`msg`, `ctx` or `mode` invalid, a
+ * `msg` length that does not fit the mode, a context with mu, a key that is
+ * not an ATTESTED ML-DSA private key) → EHEM_ERR_ARG, http_status 400; 403
+ * → EHEM_ERR_SCOPE_DENIED; 404 (kid not found, record unreadable — and,
+ * for a key stored in the seed format, the device-wide ML-DSA lock not
+ * obtained within 30 s to regenerate the key) → EHEM_ERR_NOT_FOUND; 406
+ * (the signing call failed) → EHEM_ERR_DEVICE; 409 (self-test failure, not
+ * initialised, busy, repository not ready, or the ML-DSA lock not obtained
+ * within 30 s at the signing step) → EHEM_ERR_STATE; 500 (DRBG / memory) →
+ * EHEM_ERR_DEVICE.
+ *
+ * THE ML-DSA LOCK and timeouts: the device serialises all ML-DSA work
+ * under one lock with a 30 s wait, and a seed-format key's load may wait up
+ * to another 30 s for it first. With the default total timeout
+ * (EHEM_DEFAULT_TOTAL_TIMEOUT_MS, 30 s) a contended lock surfaces as
+ * EHEM_ERR_NETWORK (the SDK's timeout) or as the device's 404 / 409,
+ * depending on the race. An application that runs ML-DSA from several
+ * sessions at once should set ehem_options.total_timeout_ms to at least
+ * 65000; the SDK does not extend the timeout per call.
+ *
+ * EHEM_ERR_ARG with no network I/O on: NULL ctx/kid/msg/out; a kid that is
+ * not exactly 32 hex chars; an empty `mode`; msg_len outside
+ * 1..EHEM_SIGN_MSG_MAX, and for the known literals msg_len other than 32 /
+ * 48 / 64 with the three HashML-DSA modes or other than 64 with the mu mode;
+ * sig_ctx_len > EHEM_SIGN_SIG_CTX_MAX, a NULL sig_ctx with a nonzero
+ * length, or a non-empty sig_ctx (sig_ctx_len > 0) with the mu mode; an
+ * http:// context (REQ-NET-007).
+ *
+ * On success writes *out (caller frees with ehem_mldsa_signature_free()).
  */
 EHEM_API ehem_rc ehem_mldsa_sign(ehem_ctx *ctx, const char *kid,
+                                 const char *mode,
                                  const uint8_t *msg, size_t msg_len,
                                  const uint8_t *sig_ctx, size_t sig_ctx_len,
                                  ehem_mldsa_signature **out);
@@ -730,8 +949,18 @@ EHEM_API ehem_rc ehem_mldsa_sign(ehem_ctx *ctx, const char *kid,
 EHEM_API void ehem_mldsa_signature_free(ehem_mldsa_signature *sig);
 
 /*
- * ML-DSA verify: POST /api/crypto/pqc/mldsa/verify (REQ-OPS-008). The
- * device answers every request it could check with 200 and a boolean
+ * ML-DSA verify: POST /api/crypto/pqc/mldsa/verify (REQ-OPS-008). Body
+ * {kid, msg, sign[, ctx][, mode]}; `mode`, `msg` and `sig_ctx` as in
+ * ehem_mldsa_sign() — the mode, the context (and for HashML-DSA the hash)
+ * must be the signing ones; the mu mode verifies an ordinary pure signature
+ * from mu.
+ *
+ * Key: any ML-DSA-44 / -65 / -87 key with a public part — a key pair, or a
+ * raw public key imported with ehem_key_import() (1312 / 1952 / 2592 B), so
+ * signatures made elsewhere (OpenSSL 3.5, a PKCS#11 peer) can be checked on
+ * the device; the request carries only the kid.
+ *
+ * The device answers every request it could check with 200 and a boolean
  * `verified`; the SDK reads it and fails closed:
  *   - EHEM_OK — {"verified": true}, the signature is valid; the only reply
  *     that yields EHEM_OK;
@@ -742,21 +971,30 @@ EHEM_API void ehem_mldsa_signature_free(ehem_mldsa_signature *sig);
  *   - EHEM_ERR_PROTOCOL — the 200 reply carries no JSON boolean `verified`
  *     (missing, null, "true", 1) or has it more than once, or is empty or
  *     not exactly one JSON object (trailing data after it included).
- * Device statuses (REQ-API-013, no remap): 400 (a malformed field, a key
- * that is not an ML-DSA key with a public part) → EHEM_ERR_ARG,
- * http_status 400; 403 → EHEM_ERR_SCOPE_DENIED; 404 (kid not found, record
- * unreadable) → EHEM_ERR_NOT_FOUND; 409 (self-test failure, not
- * initialised, busy, repository not ready, or the device-wide ML-DSA lock
- * not obtained within 30 s) → EHEM_ERR_STATE; 500 (only from the request
- * dispatcher) → EHEM_ERR_DEVICE.
+ * Device statuses (REQ-API-013, no remap): 400 (a malformed field, the mode
+ * rules, a key that is not an ML-DSA key with a public part) →
+ * EHEM_ERR_ARG, http_status 400; 403 → EHEM_ERR_SCOPE_DENIED; 404 (kid not
+ * found, record unreadable) → EHEM_ERR_NOT_FOUND; 409 (self-test failure,
+ * not initialised, busy, repository not ready, or the device-wide ML-DSA
+ * lock not obtained within 30 s — see "THE ML-DSA LOCK" at
+ * ehem_mldsa_sign() for the timeout advice) → EHEM_ERR_STATE; no 406; 500
+ * (only from the request dispatcher) → EHEM_ERR_DEVICE.
  *
  * Body limit (REQ-NET-007): the device accepts at most 7300 B of JSON per
- * request, and the SDK's maxima add up to more — with an ML-DSA-87
- * signature (4627 B) at most 798 B of message fit (fewer with a sig_ctx). A
- * longer request is refused locally: EHEM_ERR_ARG, http_status 0, nothing
- * sent and no login.
+ * request, and only a verify can exceed it. The largest pure `msg` that
+ * fits (mode NULL; EHEM_MLDSA_MODE_PURE spelled out costs 16 B of JSON,
+ * ML-DSA-87 then 786 B): ML-DSA-87 798 B without a context, 726 B with a
+ * 64-byte one, 537 B with 255; ML-DSA-65 2048 B (EHEM_SIGN_MSG_MAX) without
+ * a context, 2046 B with 64, 1857 B with 255; ML-DSA-44 and every
+ * HashML-DSA / mu request always fit. A longer request is refused locally:
+ * EHEM_ERR_ARG, http_status 0, nothing sent and no login, the detail
+ * pointing to HashML-DSA or ML-DSA-mu for long messages.
+ *
+ * EHEM_ERR_ARG with no network I/O on ehem_mldsa_sign()'s list (with a NULL
+ * sig instead of a NULL out) plus sig_len outside 1..EHEM_MLDSA_SIG_MAX.
  */
 EHEM_API ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
+                                   const char *mode,
                                    const uint8_t *msg, size_t msg_len,
                                    const uint8_t *sig_ctx, size_t sig_ctx_len,
                                    const uint8_t *sig, size_t sig_len);

@@ -516,8 +516,8 @@ static void test_mldsa87_verify_refused_before_login(void **state)
     assert_non_null(sig);
     assert_int_equal(EHEM_MLDSA_SIG_MAX, 4627);   /* the ML-DSA-87 size */
 
-    assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, msg, 2048, NULL, 0,
-                                       sig, EHEM_MLDSA_SIG_MAX),
+    assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, NULL, msg, 2048, NULL,
+                                       0, sig, EHEM_MLDSA_SIG_MAX),
                      EHEM_ERR_ARG);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
     assert_int_equal(ehem_last_error(ctx)->http_status, 0);
@@ -527,8 +527,8 @@ static void test_mldsa87_verify_refused_before_login(void **state)
     /* The boundary the crypto.h note states: 799 B of message → a 7301-B
      * body, refused; 798 B → 7297 B (base64 grows in 4-char steps), sent
      * (login + verify). */
-    assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, msg, 799, NULL, 0,
-                                       sig, EHEM_MLDSA_SIG_MAX),
+    assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, NULL, msg, 799, NULL,
+                                       0, sig, EHEM_MLDSA_SIG_MAX),
                      EHEM_ERR_ARG);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
     assert_non_null(strstr(ehem_last_error(ctx)->message,
@@ -537,8 +537,8 @@ static void test_mldsa87_verify_refused_before_login(void **state)
     /* fw 1.3.x verify reply (REQ-OPS-008; an empty 200 is PROTOCOL now). */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
                                                   "{\"verified\":true}"), 0);
-    assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, msg, 798, NULL, 0,
-                                       sig, EHEM_MLDSA_SIG_MAX), EHEM_OK);
+    assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, NULL, msg, 798, NULL,
+                                       0, sig, EHEM_MLDSA_SIG_MAX), EHEM_OK);
     assert_int_equal((int)fake_transport_request_count(fake), 3);
     assert_string_equal(fake_transport_request(fake, 2)->path,
                         "/api/crypto/pqc/mldsa/verify");

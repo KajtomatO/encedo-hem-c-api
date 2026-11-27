@@ -120,59 +120,107 @@ OpenSSL-backend build and report `CRYPTO_REF_UNSUPPORTED` elsewhere
 (decision D13, study design question 11).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-220, tests/unit/test_xwing.c or a
+- [x] Unit (fake transport, STEP-M14-220, tests/unit/test_xwing.c or a
       section of tests/unit/test_pqc.c): encaps sends exactly
       `{"kid":…,"ext_kid":…}`, decaps exactly `{kid, ext_kid, ct(b64)}`
       (body bytes asserted, KIDs in the caller's case); a reply with a
       32-byte `ss` and a 1120-byte `ct` fills `*out` and `alg` reads
       `"X-Wing"`.
-- [ ] Unit: the token acquisition of the first call carries the eJWT
+      — 2026-11-27 (STEP-M14-220): tests/unit/test_xwing.c
+      `test_xwing_bodies_and_one_login` (kid upper case, ext_kid lower
+      case, both bodies byte-exact; `ss` / 1120-B `ct` / `alg` "X-Wing"
+      filled; decaps `alg` "X-Wing").
+- [x] Unit: the token acquisition of the first call carries the eJWT
       `scope` claim `["keymgmt:use:<kid>","keymgmt:use:<ext_kid>"]`
       (captured auth/token body decoded); a following `ehem_xwing_decaps`
       with the same pair, an `ehem_mlkem_encaps(kid)` and an
       `ehem_key_get(ext_kid)` perform no further acquisition (request
       counts asserted); a context holding only a single-value
       `keymgmt:use:<kid>` entry acquires the pair once.
-- [ ] Unit: a 401 on the X-Wing request drops the pair's entry and the
+      — 2026-11-27 (STEP-M14-220): test_xwing.c
+      `test_xwing_bodies_and_one_login` (the decoded claim is the array;
+      decaps, `ehem_mlkem_encaps(kid)` and `ehem_key_get(ext_kid)` carry
+      the same bearer, 6 requests, one acquisition — the get record's
+      shape is not asserted, it is REQ-KEY-003's) and
+      `test_xwing_single_value_entry_acquires_pair` (an
+      `ehem_mlkem_encaps(kid)` first — string claim — then the pair
+      acquired once with the array claim and serving decaps; two
+      acquisitions). Mutation: with a one-value scope the three set tests
+      and the mobile case fail.
+- [x] Unit: a 401 on the X-Wing request drops the pair's entry and the
       single re-acquisition requests the two-value set.
-- [ ] Unit: NULL `ctx` / `kid` / `ext_kid` / `out` / `ct`, a malformed
+      — 2026-11-27 (STEP-M14-220): test_xwing.c
+      `test_xwing_401_reacquires_pair` (the re-login's claim is the array,
+      the retry on a fresh connection with the new bearer, which then
+      serves decaps; two acquisitions).
+- [x] Unit: NULL `ctx` / `kid` / `ext_kid` / `out` / `ct`, a malformed
       `kid` or `ext_kid`, `kid` equal to `ext_kid` (also when only the
       hex case differs), and decaps `ct_len` 0, 1119 and 1121 →
       `EHEM_ERR_ARG` with http_status 0 and zero transport calls (no token
       request either).
-- [ ] Unit: an encaps reply whose `ct` decodes to 1119 or 1121 bytes, an
+      — 2026-11-27 (STEP-M14-220): test_xwing.c `test_xwing_arg_guards`
+      (both calls; also 31 / 33-character and non-hex KIDs, ct_len 1 and
+      1088; `*out` NULL, the details asserted; zero requests, zero
+      acquisitions). Mutation: without the same-key check the test
+      fails.
+- [x] Unit: an encaps reply whose `ct` decodes to 1119 or 1121 bytes, an
       `ss` of 31 or 33 bytes, a missing `ss` / `ct`, or bad base64 →
       `EHEM_ERR_PROTOCOL`, `*out` NULL, no leak (ASan).
-- [ ] Unit: device 400 / 403 / 404 / 406 / 409 / 500 →
+      — 2026-11-27 (STEP-M14-220): test_xwing.c
+      `test_xwing_bad_replies_are_protocol` (nine encaps replies incl. a
+      non-string `ct`, and four decaps replies — PROTOCOL / 200, `*out`
+      NULL); `./dev test asan` 41/41 with no leak report. Mutation: a `ct`
+      of any length accepted → the test fails.
+- [x] Unit: device 400 / 403 / 404 / 406 / 409 / 500 →
       `EHEM_ERR_ARG` / `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` /
       `EHEM_ERR_DEVICE` / `EHEM_ERR_STATE` / `EHEM_ERR_DEVICE`, each with
       the device status in http_status, for both calls.
-- [ ] Unit (mobile mode, tests/unit/test_mobile.c): an `ehem_xwing_encaps`
+      — 2026-11-27 (STEP-M14-220): test_xwing.c
+      `test_xwing_device_statuses`.
+- [x] Unit (mobile mode, tests/unit/test_mobile.c): an `ehem_xwing_encaps`
       after `ehem_login_mobile` runs exactly one confirmation whose
       `ext/request` `scope` is the two-value JSON array.
-- [ ] Docs: include/ehem/crypto.h documents both calls (keys, the
+      — 2026-11-27 (STEP-M14-220): test_mobile.c new
+      `test_xwing_one_confirmation` (one ext/request with the body
+      `{"epk":…,"scope":["keymgmt:use:<kid>","keymgmt:use:<ext_kid>"]}`,
+      one event/new, one ext/token, then the X-Wing request with the
+      bearer; one acquisition).
+- [x] Docs: include/ehem/crypto.h documents both calls (keys, the
       combiner, the scope pair, implicit rejection, the shared result
       types with `alg` "X-Wing", `pk_M ‖ pk_X` for callers who publish the
       X-Wing public key); `EHEM_XWING_CT_LEN`, `EHEM_XWING_PUBKEY_LEN`,
       `ehem_xwing_encaps` and `ehem_xwing_decaps` have docs/API-GUIDE.md
       entries.
+      — 2026-11-27 (STEP-M14-220): crypto.h (the X-Wing block; the
+      combiner label written as its bytes so the header stays free of a
+      trailing backslash) and two API-GUIDE rows; the docs_coverage gate
+      green on every leg.
 - [ ] Docs (STEP-M14-270): docs/COVERAGE.md lists both routes as bound.
-- [ ] Live on the virtual HEM (STEP-M14-220): an `EHEMTEST` MLKEM768 key
+- [x] Live on the virtual HEM (STEP-M14-220): an `EHEMTEST` MLKEM768 key
       and an `EHEMTEST` CURVE25519 key (default mode `ECDH`):
       `ehem_xwing_encaps` → `alg` "X-Wing", 32-byte `ss`, 1120-byte `ct`;
       `ehem_xwing_decaps` of that `ct` → the same `ss`; cleanup per
       REQ-TEST-003.
-- [ ] Live: the same pair with one byte of `ct_M` changed → `EHEM_OK` with
+      — 2026-11-27, `v1.3.1-sim`: tests/integration/test_xwing_live.c
+      `test_xwing_roundtrip_one_login` on the gcc / wolfSSL 5.6.6, the
+      OpenSSL 3.0.13 and the OpenSSL 3.5.9 builds — as stated, one
+      acquisition (`ehem_auth_test_acquisitions`) for encaps, decaps and
+      an `ehem_key_get` of each key; tracked cleanup.
+- [x] Live: the same pair with one byte of `ct_M` changed → `EHEM_OK` with
       a different `ss` (implicit rejection); with `ct_X` replaced by 32
       zero bytes (a low-order point) → `EHEM_ERR_DEVICE`, http_status 406.
-- [ ] Live: `ext_kid` an `EHEMTEST` ED25519 key, `ext_kid` an
+      — 2026-11-27, the same runs: as stated.
+- [x] Live: `ext_kid` an `EHEMTEST` ED25519 key, `ext_kid` an
       `EHEMTEST` CURVE25519 key created with mode `HPKE`, and `kid` an
       `EHEMTEST` MLKEM512 key → `EHEM_ERR_ARG`, http_status 400; `kid` an
       `EHEMTEST` MLKEM768 key created with mode `HPKE` → encaps `EHEM_OK`,
       decaps `EHEM_ERR_ARG` with http_status 400 (HPKE pairs open only
       through `hpke/open`, OAS 7267-7270); an unknown `ext_kid` →
       `EHEM_ERR_NOT_FOUND`, http_status 404.
-- [ ] Live, external cross-check (a build on the OpenSSL backend, OpenSSL
+      — 2026-11-27, the same runs: `test_xwing_key_rules` — as stated (the
+      unknown ext_kid a CURVE25519 key deleted in the test), plus an
+      imported (public-only) MLKEM768 kid: encaps OK, decaps ARG / 400.
+- [x] Live, external cross-check (a build on the OpenSSL backend, OpenSSL
       ≥ 3.5; a wolfSSL or OpenSSL 3.0 build reports
       `CRYPTO_REF_UNSUPPORTED` and the case is recorded as skipped):
       tests/support crypto_ref generates an ML-KEM-768 and an
@@ -184,8 +232,17 @@ OpenSSL-backend build and report `CRYPTO_REF_UNSUPPORTED` elsewhere
       ehem_key_get(ext_kid).pubkey` of the device pair is decapsulated by
       `ehem_xwing_decaps` to the same `ss`; decaps on the imported pair →
       `EHEM_ERR_ARG`, http_status 400.
-- [ ] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
+      — 2026-11-27: `test_xwing_external_crosscheck` on the deps-openssl
+      scratch build (OpenSSL 3.5.9; tests/support/xwing_ref.c on
+      crypto_ref ML-KEM-768 / X25519 / SHA3-256, itself checked against
+      the SHA3-256 / SHAKE256 / RFC 7748 vectors and a local round trip,
+      scratchpad step-m14-220/refcheck): all three legs as stated; the
+      wolfSSL and OpenSSL 3.0.13 builds printed "SKIP …
+      CRYPTO_REF_UNSUPPORTED (ML-KEM needs OpenSSL >= 3.5)".
+- [x] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
       serves both routes as the OAS describes (scope array accepted,
       statuses above).
+      — 2026-11-27 (STEP-M14-220): the X-Wing row — both routes and the
+      scope array as the OAS; 403 / 409 not probed (noted).
 - [ ] Physical validation (STEP-M14-310): the encaps → decaps round trip
       and the low-order `ct_X` 406 repeat on the physical 1.3.1 device.

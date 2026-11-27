@@ -12,8 +12,15 @@
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/hmac.h>
 #include <wolfssl/wolfcrypt/kdf.h>
+#include <wolfssl/wolfcrypt/random.h>
 #if defined(HAVE_CHACHA) && defined(HAVE_POLY1305)
 #include <wolfssl/wolfcrypt/chacha20_poly1305.h>
+#endif
+#ifdef WOLFSSL_SHA3
+#include <wolfssl/wolfcrypt/sha3.h>
+#endif
+#ifdef HAVE_CURVE25519
+#include <wolfssl/wolfcrypt/curve25519.h>
 #endif
 
 const char *ref_backend(void)
@@ -182,4 +189,185 @@ int ref_aes_keywrap(const uint8_t *kek, size_t kek_len,
     (void)out_len;
     return CRYPTO_REF_UNSUPPORTED;
 #endif
+}
+
+int ref_random(uint8_t *out, size_t len)
+{
+    WC_RNG rng;
+    int ret;
+
+    if (wc_InitRng(&rng) != 0) {
+        return -1;
+    }
+    ret = wc_RNG_GenerateBlock(&rng, out, (word32)len);
+    wc_FreeRng(&rng);
+    return ret == 0 ? 0 : -1;
+}
+
+int ref_sha3_256(const ref_part *parts, size_t n_parts, uint8_t out[32])
+{
+#ifdef WOLFSSL_SHA3
+    wc_Sha3 sha3;
+    size_t i;
+    int ret = wc_InitSha3_256(&sha3, NULL, INVALID_DEVID);
+
+    for (i = 0; ret == 0 && i < n_parts; i++) {
+        if (parts[i].len > 0) {
+            ret = wc_Sha3_256_Update(&sha3, parts[i].data,
+                                     (word32)parts[i].len);
+        }
+    }
+    if (ret == 0) {
+        ret = wc_Sha3_256_Final(&sha3, out);
+    }
+    wc_Sha3_256_Free(&sha3);
+    return ret == 0 ? 0 : -1;
+#else
+    (void)parts;
+    (void)n_parts;
+    (void)out;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+int ref_shake256(const ref_part *parts, size_t n_parts,
+                 uint8_t *out, size_t out_len)
+{
+#if defined(WOLFSSL_SHA3) && defined(WOLFSSL_SHAKE256)
+    wc_Shake shake;
+    size_t i;
+    int ret;
+
+    if (out_len == 0) {
+        return -1;
+    }
+    ret = wc_InitShake256(&shake, NULL, INVALID_DEVID);
+    for (i = 0; ret == 0 && i < n_parts; i++) {
+        if (parts[i].len > 0) {
+            ret = wc_Shake256_Update(&shake, parts[i].data,
+                                     (word32)parts[i].len);
+        }
+    }
+    if (ret == 0) {
+        ret = wc_Shake256_Final(&shake, out, (word32)out_len);
+    }
+    wc_Shake256_Free(&shake);
+    return ret == 0 ? 0 : -1;
+#else
+    (void)parts;
+    (void)n_parts;
+    (void)out;
+    (void)out_len;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+#ifdef HAVE_CURVE25519
+/* out = X25519(priv, u) through the byte-buffer API (no curve25519_key
+ * struct crosses the library boundary — the shim's reason, crypto_shim_
+ * wolfssl.c); the scalar is clamped first, as RFC 7748 does. */
+static int x25519_mult(const uint8_t priv[32], const uint8_t u[32],
+                       uint8_t out[32])
+{
+    uint8_t k[32];
+    int ret;
+
+    memcpy(k, priv, 32);
+    k[0] &= 248;
+    k[31] &= 127;
+    k[31] |= 64;
+    ret = wc_curve25519_generic(32, out, 32, k, 32, u);
+    memset(k, 0, sizeof k);
+    return ret == 0 ? 0 : -1;
+}
+#endif
+
+int ref_x25519_keygen(uint8_t priv[32], uint8_t pub[32])
+{
+#ifdef HAVE_CURVE25519
+    static const uint8_t basepoint[32] = { 9 };
+
+    if (ref_random(priv, 32) != 0) {
+        return -1;
+    }
+    return x25519_mult(priv, basepoint, pub);
+#else
+    (void)priv;
+    (void)pub;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+int ref_x25519(const uint8_t priv[32], const uint8_t peer[32],
+               uint8_t out[32])
+{
+#ifdef HAVE_CURVE25519
+    /* wc_curve25519_generic computes a small-order peer's all-zero result
+     * without complaint (wolfSSL 5.6.6); refuse it as OpenSSL does. */
+    uint8_t acc = 0;
+    size_t i;
+
+    if (x25519_mult(priv, peer, out) != 0) {
+        return -1;
+    }
+    for (i = 0; i < 32; i++) {
+        acc |= out[i];
+    }
+    return acc != 0 ? 0 : -1;
+#else
+    (void)priv;
+    (void)peer;
+    (void)out;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+/* ML-KEM and ML-DSA: the deps wolfSSL (5.7.2) and the system ones are built
+ * without them — the external cross-checks run on an OpenSSL >= 3.5 build. */
+int ref_mlkem_keygen(int set, uint8_t *pub, size_t *pub_len,
+                     uint8_t *priv, size_t *priv_len)
+{
+    (void)set; (void)pub; (void)pub_len; (void)priv; (void)priv_len;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mlkem_encaps(int set, const uint8_t *pub, size_t pub_len,
+                     uint8_t *ct, size_t *ct_len, uint8_t ss[32])
+{
+    (void)set; (void)pub; (void)pub_len; (void)ct; (void)ct_len; (void)ss;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mlkem_decaps(int set, const uint8_t *priv, size_t priv_len,
+                     const uint8_t *ct, size_t ct_len, uint8_t ss[32])
+{
+    (void)set; (void)priv; (void)priv_len; (void)ct; (void)ct_len; (void)ss;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mldsa_keygen(int set, uint8_t *pub, size_t *pub_len,
+                     uint8_t *priv, size_t *priv_len)
+{
+    (void)set; (void)pub; (void)pub_len; (void)priv; (void)priv_len;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mldsa_sign(int set, const uint8_t *priv, size_t priv_len,
+                   const uint8_t *msg, size_t msg_len,
+                   const uint8_t *ctx, size_t ctx_len,
+                   uint8_t *sig, size_t *sig_len)
+{
+    (void)set; (void)priv; (void)priv_len; (void)msg; (void)msg_len;
+    (void)ctx; (void)ctx_len; (void)sig; (void)sig_len;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mldsa_verify(int set, const uint8_t *pub, size_t pub_len,
+                     const uint8_t *msg, size_t msg_len,
+                     const uint8_t *ctx, size_t ctx_len,
+                     const uint8_t *sig, size_t sig_len)
+{
+    (void)set; (void)pub; (void)pub_len; (void)msg; (void)msg_len;
+    (void)ctx; (void)ctx_len; (void)sig; (void)sig_len;
+    return CRYPTO_REF_UNSUPPORTED;
 }

@@ -10,7 +10,17 @@
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
+#include <openssl/opensslv.h>
 #include <openssl/params.h>
+#include <openssl/rand.h>
+
+/* ML-KEM and ML-DSA are in OpenSSL from 3.5 on; an older library (the dev
+ * host's 3.0.13) reports CRYPTO_REF_UNSUPPORTED for them. */
+#if OPENSSL_VERSION_NUMBER >= 0x30500000L
+#define REF_HAVE_PQC 1
+#else
+#define REF_HAVE_PQC 0
+#endif
 
 const char *ref_backend(void)
 {
@@ -235,3 +245,317 @@ int ref_aes_keywrap(const uint8_t *kek, size_t kek_len,
     EVP_CIPHER_CTX_free(ctx);
     return ret;
 }
+
+int ref_random(uint8_t *out, size_t len)
+{
+    if (len > INT_MAX) {
+        return -1;
+    }
+    return RAND_bytes(out, (int)len) == 1 ? 0 : -1;
+}
+
+/* One digest over the parts; `out_len` 0 = the fixed-size digest, else the
+ * XOF output length. */
+static int digest_parts(const EVP_MD *md, const ref_part *parts,
+                        size_t n_parts, uint8_t *out, size_t out_len)
+{
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    size_t i;
+    int ok = (md != NULL && ctx != NULL &&
+              EVP_DigestInit_ex(ctx, md, NULL) == 1);
+
+    for (i = 0; ok && i < n_parts; i++) {
+        if (parts[i].len > 0 &&
+            EVP_DigestUpdate(ctx, parts[i].data, parts[i].len) != 1) {
+            ok = 0;
+        }
+    }
+    if (ok) {
+        ok = (out_len == 0) ? (EVP_DigestFinal_ex(ctx, out, NULL) == 1)
+                            : (EVP_DigestFinalXOF(ctx, out, out_len) == 1);
+    }
+    EVP_MD_CTX_free(ctx);
+    return ok ? 0 : -1;
+}
+
+int ref_sha3_256(const ref_part *parts, size_t n_parts, uint8_t out[32])
+{
+    return digest_parts(EVP_sha3_256(), parts, n_parts, out, 0);
+}
+
+int ref_shake256(const ref_part *parts, size_t n_parts,
+                 uint8_t *out, size_t out_len)
+{
+    if (out_len == 0) {
+        return -1;
+    }
+    return digest_parts(EVP_shake256(), parts, n_parts, out, out_len);
+}
+
+int ref_x25519_keygen(uint8_t priv[32], uint8_t pub[32])
+{
+    EVP_PKEY *pk;
+    size_t len = 32;
+    int ret = -1;
+
+    if (ref_random(priv, 32) != 0) {
+        return -1;
+    }
+    pk = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL, priv, 32);
+    if (pk != NULL && EVP_PKEY_get_raw_public_key(pk, pub, &len) == 1 &&
+        len == 32) {
+        ret = 0;
+    }
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+int ref_x25519(const uint8_t priv[32], const uint8_t peer[32],
+               uint8_t out[32])
+{
+    EVP_PKEY *mine = EVP_PKEY_new_raw_private_key(EVP_PKEY_X25519, NULL,
+                                                  priv, 32);
+    EVP_PKEY *other = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL,
+                                                  peer, 32);
+    EVP_PKEY_CTX *ctx = (mine != NULL) ? EVP_PKEY_CTX_new(mine, NULL) : NULL;
+    size_t len = 32;
+    int ret = -1;
+
+    /* OpenSSL refuses an all-zero result (a small-order peer). */
+    if (ctx != NULL && other != NULL && EVP_PKEY_derive_init(ctx) == 1 &&
+        EVP_PKEY_derive_set_peer(ctx, other) == 1 &&
+        EVP_PKEY_derive(ctx, out, &len) == 1 && len == 32) {
+        ret = 0;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(other);
+    EVP_PKEY_free(mine);
+    return ret;
+}
+
+#if REF_HAVE_PQC
+
+static const char *mlkem_name(int set)
+{
+    switch (set) {
+    case 512:  return "ML-KEM-512";
+    case 768:  return "ML-KEM-768";
+    case 1024: return "ML-KEM-1024";
+    default:   return NULL;
+    }
+}
+
+static const char *mldsa_name(int set)
+{
+    switch (set) {
+    case 44: return "ML-DSA-44";
+    case 65: return "ML-DSA-65";
+    case 87: return "ML-DSA-87";
+    default: return NULL;
+    }
+}
+
+/* A fresh key pair of the named type; its raw public and private keys. */
+static int pqc_keygen(const char *name, uint8_t *pub, size_t pub_cap,
+                      size_t *pub_len, uint8_t *priv, size_t priv_cap,
+                      size_t *priv_len)
+{
+    EVP_PKEY *pk = (name != NULL) ? EVP_PKEY_Q_keygen(NULL, NULL, name)
+                                  : NULL;
+    size_t pl = pub_cap, sl = priv_cap;
+    int ret = -1;
+
+    if (pk != NULL && EVP_PKEY_get_raw_public_key(pk, pub, &pl) == 1 &&
+        EVP_PKEY_get_raw_private_key(pk, priv, &sl) == 1) {
+        *pub_len = pl;
+        *priv_len = sl;
+        ret = 0;
+    }
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+int ref_mlkem_keygen(int set, uint8_t *pub, size_t *pub_len,
+                     uint8_t *priv, size_t *priv_len)
+{
+    return pqc_keygen(mlkem_name(set), pub, REF_MLKEM_PUB_MAX, pub_len,
+                      priv, REF_MLKEM_PRIV_MAX, priv_len);
+}
+
+int ref_mlkem_encaps(int set, const uint8_t *pub, size_t pub_len,
+                     uint8_t *ct, size_t *ct_len, uint8_t ss[32])
+{
+    const char *name = mlkem_name(set);
+    EVP_PKEY *pk = (name != NULL)
+        ? EVP_PKEY_new_raw_public_key_ex(NULL, name, NULL, pub, pub_len)
+        : NULL;
+    EVP_PKEY_CTX *ctx = (pk != NULL) ? EVP_PKEY_CTX_new_from_pkey(NULL, pk,
+                                                                  NULL)
+                                     : NULL;
+    size_t cl = REF_MLKEM_CT_MAX, sl = 32;
+    int ret = -1;
+
+    if (ctx != NULL && EVP_PKEY_encapsulate_init(ctx, NULL) == 1 &&
+        EVP_PKEY_encapsulate(ctx, ct, &cl, ss, &sl) == 1 && sl == 32) {
+        *ct_len = cl;
+        ret = 0;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+int ref_mlkem_decaps(int set, const uint8_t *priv, size_t priv_len,
+                     const uint8_t *ct, size_t ct_len, uint8_t ss[32])
+{
+    const char *name = mlkem_name(set);
+    EVP_PKEY *pk = (name != NULL)
+        ? EVP_PKEY_new_raw_private_key_ex(NULL, name, NULL, priv, priv_len)
+        : NULL;
+    EVP_PKEY_CTX *ctx = (pk != NULL) ? EVP_PKEY_CTX_new_from_pkey(NULL, pk,
+                                                                  NULL)
+                                     : NULL;
+    size_t sl = 32;
+    int ret = -1;
+
+    if (ctx != NULL && EVP_PKEY_decapsulate_init(ctx, NULL) == 1 &&
+        EVP_PKEY_decapsulate(ctx, ss, &sl, ct, ct_len) == 1 && sl == 32) {
+        ret = 0;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+int ref_mldsa_keygen(int set, uint8_t *pub, size_t *pub_len,
+                     uint8_t *priv, size_t *priv_len)
+{
+    return pqc_keygen(mldsa_name(set), pub, REF_MLDSA_PUB_MAX, pub_len,
+                      priv, REF_MLDSA_PRIV_MAX, priv_len);
+}
+
+/* An ML-DSA sign / verify context of the pure message interface with the
+ * FIPS 204 context string (none when ctx_len is 0). */
+static EVP_PKEY_CTX *mldsa_ctx(const char *name, EVP_PKEY *pk, int sign,
+                               const uint8_t *ctx, size_t ctx_len)
+{
+    EVP_SIGNATURE *alg = EVP_SIGNATURE_fetch(NULL, name, NULL);
+    EVP_PKEY_CTX *c = (alg != NULL) ? EVP_PKEY_CTX_new_from_pkey(NULL, pk,
+                                                                 NULL)
+                                    : NULL;
+    OSSL_PARAM params[2];
+    int ok;
+
+    params[0] = OSSL_PARAM_construct_end();
+    if (ctx_len > 0) {
+        params[0] = OSSL_PARAM_construct_octet_string(
+            OSSL_SIGNATURE_PARAM_CONTEXT_STRING, (void *)ctx, ctx_len);
+        params[1] = OSSL_PARAM_construct_end();
+    }
+    ok = (c != NULL) &&
+         ((sign ? EVP_PKEY_sign_message_init(c, alg, params)
+                : EVP_PKEY_verify_message_init(c, alg, params)) == 1);
+    EVP_SIGNATURE_free(alg);
+    if (!ok) {
+        EVP_PKEY_CTX_free(c);
+        return NULL;
+    }
+    return c;
+}
+
+int ref_mldsa_sign(int set, const uint8_t *priv, size_t priv_len,
+                   const uint8_t *msg, size_t msg_len,
+                   const uint8_t *ctx, size_t ctx_len,
+                   uint8_t *sig, size_t *sig_len)
+{
+    const char *name = mldsa_name(set);
+    EVP_PKEY *pk = (name != NULL)
+        ? EVP_PKEY_new_raw_private_key_ex(NULL, name, NULL, priv, priv_len)
+        : NULL;
+    EVP_PKEY_CTX *c = (pk != NULL) ? mldsa_ctx(name, pk, 1, ctx, ctx_len)
+                                   : NULL;
+    size_t sl = REF_MLDSA_SIG_MAX;
+    int ret = -1;
+
+    if (c != NULL && EVP_PKEY_sign(c, sig, &sl, msg, msg_len) == 1) {
+        *sig_len = sl;
+        ret = 0;
+    }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+int ref_mldsa_verify(int set, const uint8_t *pub, size_t pub_len,
+                     const uint8_t *msg, size_t msg_len,
+                     const uint8_t *ctx, size_t ctx_len,
+                     const uint8_t *sig, size_t sig_len)
+{
+    const char *name = mldsa_name(set);
+    EVP_PKEY *pk = (name != NULL)
+        ? EVP_PKEY_new_raw_public_key_ex(NULL, name, NULL, pub, pub_len)
+        : NULL;
+    EVP_PKEY_CTX *c = (pk != NULL) ? mldsa_ctx(name, pk, 0, ctx, ctx_len)
+                                   : NULL;
+    int ret = -1;
+
+    if (c != NULL) {
+        int r = EVP_PKEY_verify(c, sig, sig_len, msg, msg_len);
+        ret = (r == 1) ? 0 : (r == 0) ? CRYPTO_REF_INVALID : -1;
+    }
+    EVP_PKEY_CTX_free(c);
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+#else /* OpenSSL < 3.5: no ML-KEM / ML-DSA */
+
+int ref_mlkem_keygen(int set, uint8_t *pub, size_t *pub_len,
+                     uint8_t *priv, size_t *priv_len)
+{
+    (void)set; (void)pub; (void)pub_len; (void)priv; (void)priv_len;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mlkem_encaps(int set, const uint8_t *pub, size_t pub_len,
+                     uint8_t *ct, size_t *ct_len, uint8_t ss[32])
+{
+    (void)set; (void)pub; (void)pub_len; (void)ct; (void)ct_len; (void)ss;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mlkem_decaps(int set, const uint8_t *priv, size_t priv_len,
+                     const uint8_t *ct, size_t ct_len, uint8_t ss[32])
+{
+    (void)set; (void)priv; (void)priv_len; (void)ct; (void)ct_len; (void)ss;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mldsa_keygen(int set, uint8_t *pub, size_t *pub_len,
+                     uint8_t *priv, size_t *priv_len)
+{
+    (void)set; (void)pub; (void)pub_len; (void)priv; (void)priv_len;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mldsa_sign(int set, const uint8_t *priv, size_t priv_len,
+                   const uint8_t *msg, size_t msg_len,
+                   const uint8_t *ctx, size_t ctx_len,
+                   uint8_t *sig, size_t *sig_len)
+{
+    (void)set; (void)priv; (void)priv_len; (void)msg; (void)msg_len;
+    (void)ctx; (void)ctx_len; (void)sig; (void)sig_len;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+int ref_mldsa_verify(int set, const uint8_t *pub, size_t pub_len,
+                     const uint8_t *msg, size_t msg_len,
+                     const uint8_t *ctx, size_t ctx_len,
+                     const uint8_t *sig, size_t sig_len)
+{
+    (void)set; (void)pub; (void)pub_len; (void)msg; (void)msg_len;
+    (void)ctx; (void)ctx_len; (void)sig; (void)sig_len;
+    return CRYPTO_REF_UNSUPPORTED;
+}
+
+#endif /* REF_HAVE_PQC */

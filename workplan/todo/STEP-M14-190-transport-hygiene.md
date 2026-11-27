@@ -95,7 +95,12 @@ body copies that body into `ehem_last_error()->device_payload`
   The bindings STEP-M14-200 … 230 add (random, kdf, otp, xwing, hpke) use the
   path from their first commit when this step is done first, and each adds
   its cases to the free-wrapper test below; otherwise this step retrofits
-  whichever exist. Out of scope: libcurl's and the TLS
+  whichever exist. **Retrofit list** (bindings that landed before this step,
+  each with its `test_secret_wire` cases — success, PROTOCOL, device error):
+  `ehem_xwing_encaps` and `ehem_xwing_decaps` (STEP-M14-220, 2026-11-27;
+  responses carrying the X-Wing shared secret `ss` — the reply body and its
+  JSON tree, `src/proto_crypto.c` `xwing_send` / the two bindings; the
+  decaps request carries only the public ciphertext). Out of scope: libcurl's and the TLS
   library's internal buffers, the fake transport's captured requests (test
   support).
 - `implements: REQ-API-014` at the json helpers and the proto_common flag.

@@ -17,7 +17,10 @@
  *           JSON-array scope, one notice with the set string, the simulated
  *           phone opening exactly the space-joined set from the relayed
  *           authreq — and a binding per member then needs no broker leg),
- *           REQ-AUTH-014 (the mobile set path)
+ *           REQ-AUTH-014 (the mobile set path),
+ *           REQ-OPS-014 (ehem_xwing_encaps after ehem_login_mobile: exactly
+ *           one confirmation, its ext/request `scope` the two-value JSON
+ *           array; the X-Wing request then carries that bearer)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -30,6 +33,7 @@
 
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
+#include "ehem/crypto.h"
 #include "ehem/system.h"
 #include "ejwt.h"
 #include "ext_sim.h"          /* the simulated device / phone of the set test */
@@ -225,6 +229,70 @@ static void test_401_retry_composes_with_mobile(void **state)
     /* 5 + 1 (401) + 5 + 1 (retry) = 12 — one retry, no multiplication. */
     assert_int_equal(fake_transport_request_count(fake), 12);
 
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+#define XW_KID_M "09bd0958e1499ecfd51ea62a3f49a84c"
+#define XW_KID_X "A1B2C3D4E5F60718293A4B5C6D7E8F90"
+
+/* Mobile mode: an X-Wing encapsulation on a cache miss runs exactly ONE
+ * confirmation for its two keys — one broker session, one ext/request
+ * whose `scope` is the JSON array of both keymgmt:use values (kid first,
+ * each as given), one event/new, one ext/token — and the X-Wing request
+ * then carries the confirmed bearer.
+ * verifies: REQ-OPS-014, REQ-AUTH-010, REQ-AUTH-014 */
+static void test_xwing_one_confirmation(void **state)
+{
+    static uint8_t ct[EHEM_XWING_CT_LEN];
+    char ct_b64[1600], reply[1700];
+    size_t i, n_request = 0, n_new = 0, n_token = 0;
+    ehem_mlkem_encaps_result *er = NULL;
+    (void)state;
+
+    assert_int_not_equal(ehem_b64_std_encode(ct, sizeof ct, ct_b64,
+                                             sizeof ct_b64), (size_t)-1);
+    snprintf(reply, sizeof reply,
+             "{\"alg\":\"X-Wing\",\"ss\":\"" B64_32 "\",\"ct\":\"%s\"}",
+             ct_b64);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_with_opts(fake, 0);
+    ehem_ext_test_set_poll_interval(1);
+    assert_int_equal(ehem_login_mobile(ctx), EHEM_OK);
+
+    push_acquisition(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, reply),
+                     0);
+    assert_int_equal(ehem_xwing_encaps(ctx, XW_KID_M, XW_KID_X, &er), EHEM_OK);
+    assert_non_null(er);
+    assert_string_equal(er->alg, "X-Wing");
+    assert_int_equal((int)er->ct_len, EHEM_XWING_CT_LEN);
+
+    /* 5 acquisition legs + the X-Wing request. */
+    assert_int_equal(fake_transport_request_count(fake), 6);
+    for (i = 0; i < fake_transport_request_count(fake); i++) {
+        const char *path = fake_transport_request(fake, i)->path;
+        size_t len = strlen(path);
+        n_request += (strcmp(path, "/api/auth/ext/request") == 0);
+        n_token += (strcmp(path, "/api/auth/ext/token") == 0);
+        n_new += (len >= 10 && strcmp(path + len - 10, "/event/new") == 0);
+    }
+    assert_int_equal((int)n_request, 1);
+    assert_int_equal((int)n_new, 1);
+    assert_int_equal((int)n_token, 1);
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/auth/ext/request");
+    assert_string_equal((const char *)fake_transport_request(fake, 1)->body,
+                        "{\"epk\":\"" B64_32 "\",\"scope\":[\"keymgmt:use:"
+                        XW_KID_M "\",\"keymgmt:use:" XW_KID_X "\"]}");
+    assert_string_equal(fake_transport_request(fake, 5)->path,
+                        "/api/crypto/pqc/xwing/encaps");
+    assert_non_null(fake_transport_request_header(fake, 5, "Authorization"));
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+
+    ehem_mlkem_encaps_result_free(er);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -674,6 +742,7 @@ int main(void)
         cmocka_unit_test(test_rejected_and_timeout_surface_from_binding),
         cmocka_unit_test(test_mode_switching_and_logout),
         cmocka_unit_test(test_401_retry_composes_with_mobile),
+        cmocka_unit_test(test_xwing_one_confirmation),
         cmocka_unit_test(test_prefetch_set_one_push),
         cmocka_unit_test(test_pairing_trio_fails_fast_in_mobile_mode),
     };
