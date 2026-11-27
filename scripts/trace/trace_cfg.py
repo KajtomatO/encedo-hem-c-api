@@ -8,20 +8,19 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-170 DONE — ECDH on firmware 1.3.1: raw Z comes back full length (P-256 32, "
-    "P-384 48, P-521 66, X448 56, X25519 / secp256k1 32 B); without alg the device needs the policy "
-    "raw_ecdh_enabled or a key with mode ECDH_RAW, else 403 → EHEM_ERR_SCOPE_DENIED with that hint (hashed algs "
-    "ungated); HKDF-* algs are refused by ehem_ecdh (no I/O) and go through the new ehem_ecdh_hkdf(ctx, kid, "
-    "ext_kid | pubkey, alg, items[1..8], &out) — hkdf_args, outputs in item order, zeroized by "
-    "ehem_hkdf_outputs_free; peer errors through the device table (400 → ARG, 404 → NOT_FOUND, 406 → DEVICE, 409 "
-    "→ STATE); both on the secret request path. Proof: ./dev ci gcc + clang 48/48 on both backends, ASan 48/48, "
-    "the gates, MinGW -fsyntax-only, 17 + 2 mutants killed; the virtual HEM (policy 0x7): test_ecdh_live 6/6 on "
-    "both backends — full-length symmetric Z, X25519 / SHA-256 / SHA-384 equal to local references, HKDF outputs "
-    "byte-equal to ref_hkdf, the policy leg of the raw rule. Status changes: REQ-OPS-004 and REQ-OPS-013 → "
-    "implemented (the policy-off 403 leg and the physical criteria carried by STEP-M14-310); REQ-API-013's ECDH "
-    "live leg passes. STEP-M14-180 is in doing (its own worktree). Same day, earlier: STEP-M14-140, 200, 210, "
-    "195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition "
-    "(below).)"
+    "Generated: 2026-11-27 (STEP-M14-180 DONE — logger and storage on firmware 1.3.1: the logger-key proof is an "
+    "Ed25519 signature over 'encedo-logger-key:v1:' || nonce, checked locally by the new ehem_logger_key_verify "
+    "(EHEM_OK / EHEM_ERR_VERIFY_FAILED, no I/O; a non-point key or S >= L is a clean mismatch on both backends); "
+    "ehem_logger_key_info holds nonce[64] + nonce_len (sizes checked → PROTOCOL); ehem_logger_list(ctx, offset, "
+    "limit, out) with the page statistics (offset / listed / oldest / newest / current); ehem_logger_get takes "
+    "exactly 8 hex digits, the open session file's 409 → EHEM_ERR_STATE; storage lock / unlock accept disks 0..1 "
+    "only, 403 / 409 / 404 through the device table; one shared ehem_proto_device_answered helper. Proof: ./dev "
+    "ci gcc + clang 48/48 on both backends, ASan 48/48, the gates, MinGW -fsyntax-only, RFC 8032 fixtures, "
+    "mutants killed; the virtual HEM: test_logger_live green on both backends and test_storage_live once with "
+    "EHEM_ALLOW_DISRUPTIVE=1. Status changes: REQ-SYS-009 / REQ-SYS-010 / REQ-SYS-021 → implemented (physical "
+    "criteria carried by STEP-M14-310). STEP-M14-280 (the hem-playground experiment) is in doing. Same day, "
+    "earlier: STEP-M14-170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, "
+    "030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

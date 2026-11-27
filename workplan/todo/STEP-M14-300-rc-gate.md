@@ -117,6 +117,14 @@ API-change list for them (it is the "Migrating from 1.x" section).
 
 *Size:* M.
 
+*Watch item (lead, 2026-11-27, from STEP-M14-180's run):* `test_ext_login_live`'s
+tampered-authreply leg (`tests/integration/test_ext_login_live.c:331`) failed
+once inside a full serialised wolfSSL `./dev test it --virtual` run and passed
+alone twice; the cause was not established. If it fails again in the RC-gate
+runs, investigate before the RC (timing of the token window vs the tamper
+check, or the sim's answer to a tampered signature) and record it in the
+difference log or KNOWN-ISSUES.
+
 **Definition of done**
 - [ ] All M14 steps 010 … 290 in `done/` (or cancelled with a reason); the
       local matrix green on the RC commit (both compilers, both backends,

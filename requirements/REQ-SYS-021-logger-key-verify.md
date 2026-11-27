@@ -1,9 +1,9 @@
 ---
 id: REQ-SYS-021
 title: Logger key proof verification (ehem_logger_key_verify)
-status: approved
+status: implemented
 priority: should
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-180 done): approved → implemented — every criterion but the physical one ticked (413dd6b: ehem_logger_key_verify over 'encedo-logger-key:v1:' || nonce through the crypto shim on both backends, RFC 8032 fixtures, VERIFY_FAILED on any mismatch incl. a non-point key / S >= L, no I/O; live on the virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D17 — `nonce_signed` over "encedo-logger-key:v1:" ‖ nonce (EHEM_LOGGER_KEY_PROOF_LABEL); new `ehem_logger_key_verify` with the shim's Ed25519, EHEM_ERR_VERIFY_FAILED on mismatch; decision D2 — EHEM_ERR_VERIFY_FAILED for a verification that ran and said "not valid", including a logger proof mismatch; decision D3 — the logger-key proof verifier is in the 2.0.0 scope, an offline audit-log v2 verifier is not); ARCHITECTURE.md §11 M14 phase 3 ("`logger/key` `nonce_signed` over a labelled nonce") and the decomposition decisions ("the logger-key proof check"); OAS 1.3.1 512-513 (DEV-519: `nonce_signed` signs the label followed by the nonce, was the raw nonce), 7994-8003 (`GET /api/logger/key`: the device log key; the signed message — the 21-byte ASCII label without a terminator, then the raw nonce; the label separates the proof from the log header certificate), 8071 (the challenge form signs the same label ‖ challenge), 12799-12807 (`LoggerKeyReply.nonce_signed`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_logger.c:333 (`LOGGER_KEY_PROOF_LABEL` "encedo-logger-key:v1:"), :441-443 (`wc_ed25519_sign_msg` over label ‖ nonce with `Session.EIDkeySign`) at tag 1.3.1; the M14 system study 2026-11-26 (item logger-key-label; design question 9); baseline run 2026-11-26 on the virtual HEM, finding N1 (the captured triple fails over the raw nonce and verifies over the label followed by the nonce — checked offline with python cryptography; tests/integration/test_logger_live.c:51 fails; include/ehem/logger.h:37-41 documents the raw-nonce proof)
 depends_on: ["REQ-SYS-009", "REQ-API-003", "REQ-API-004"]
 supersedes: null
