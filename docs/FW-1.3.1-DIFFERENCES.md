@@ -29,6 +29,10 @@ that acts on it.
 | 2026-11-27 | `GET /api/crypto/random[/{n}]` — access: no token, any token, an invalid token | 250-257, 392-393, 6886-6894 | HTTPS only (418 before the token); an uninitialised device needs no token; an initialised one any valid token — no scope check, every role; a sent but invalid token → 401 (dispatcher); check order 409 (FLS / busy — not "not initialised") → 418 → 401 (initialised, no token) → suffix → 500 / 200 | `v1.3.1-sim` (initialised): a request without `Authorization` → 401; a `keymgmt:search` bearer and a `keymgmt:use:<kid>` bearer of an `AES256` key → 200 (no scope check, as the OAS); a well-formed but invalid bearer → 401. The no-token 200 of an UNINITIALISED module was not run (no wipe grant in this session, lead decision L14) | pending (the no-token success: STEP-M14-310 between the attended wipe and `ehem_device_init`) | Matches the OAS for every case run. The any-token rule (REQ-OPS-010, D11): the newest cached bearer, else one `keymgmt:search` login for a session, else no header — the 401 then `EHEM_ERR_AUTH_FAILED` "device is initialised: log in first (ehem_login or ehem_login_mobile)"; a 401 to a sent bearer drops it and retries once with a fresh `keymgmt:search` bearer; a session without a retained credential cannot acquire one (`EHEM_ERR_AUTH_EXPIRED`, `http_status` 0, nothing resent); without a session the 401 stays `EHEM_ERR_AUTH_FAILED`. |
 | 2026-11-26 | `GET /api/system/version` `fwv` | 1666 | release image: `Encedo nGINE FW v1.3.1` (firmware `main.h` APP_NAME `"Encedo nGINE FW v" APP_VERSION`, build suffixes such as `-DIAG`) | `Encedo nGINE FW v1.3.1-sim` (`v1.3.1-sim`); the same module reported `… v1.3.2-sim` on 2026-11-15, and the audit-log file on it still starts `# Encedo nGINE FW v1.3.2-sim` (written by the earlier build) | pending | The live firmware gate accepts any `v1.3.<n>` with an optional `-suffix` (REQ-TEST-008, STEP-M14-010); no test pins the patch level or the suffix (REQ-TEST-009). `ehem_system_check_firmware` (STEP-M14-080) reads the same token. |
 | 2026-11-26 | `GET /api/logger/key` `nonce_signed` | 512-513 (8000-8003) | Ed25519 over the ASCII label `encedo-logger-key:v1:` followed by the nonce (DEV-519; before: the raw nonce) | `v1.3.1-sim`: the label form — a captured triple verifies over label ‖ nonce and fails over the raw nonce; `v1.3.2-sim` (2026-11-15): the raw-nonce check of `test_logger_live` passed | pending | The SDK follows the OAS: the labelled proof and `ehem_logger_key_verify` (STEP-M14-180, REQ-SYS-021). The sim build changed between the two dates; the 1.3.1 contract is the label. |
+| 2026-11-27 | `GET /api/logger/key` — the labelled proof through the SDK | 512-513, 7988-8046, 12779-12807 | `key` 32 B, `nonce` the 32-byte device nonce, `nonce_signed` 64 B: Ed25519 by the device log key over `encedo-logger-key:v1:` (21 B) ‖ nonce | `v1.3.1-sim` (`test_logger_live`, wolfSSL 5.6.6 and OpenSSL 3.0.13 builds): the triple decodes 32 / 32 / 64, `ehem_logger_key_verify` → `EHEM_OK`; the same triple with one nonce bit flipped → `EHEM_ERR_VERIFY_FAILED` "logger key proof does not verify" — as the OAS (the row above: the `v1.3.2-sim` raw-nonce pass stays history) | pending | Matches the OAS. `ehem_logger_key` sets `nonce_len` 32; `ehem_logger_key_verify` checks label ‖ nonce[0 .. nonce_len) locally through the shim's Ed25519 on both backends (REQ-SYS-021, STEP-M14-180). The OAS example triple (OAS 8031-8033) verifies neither over label ‖ nonce nor over the raw nonce (checked offline) — an illustrative example, not a fixture; the unit fixtures are RFC 8032 TEST 1 signatures. |
+| 2026-11-27 | `GET /api/logger/list/{offset}[/{limit}]` — the statistics and the limit | 8087-8227, 9064-9076, 12809-12844 | reply `{offset, total, listed, id[], oldest?, newest?, current?}`; `total` = downloadable `<8 hex>.log` files (no `log.tmp`, not the open session file, whose id is `current`); `limit` 1..999999999, capped at 128; an offset past the end → an empty `id` | `v1.3.1-sim` (`test_logger_live`): `list/0/1` → `offset` 0, `listed` 1, one id, `total` 4, `oldest` / `newest` / `current` present as 8 hex digits; `list/4/1` (offset = total) → `listed` 0, an empty `id`, `offset` echoed; the whole listing with the default page (`list/<offset>`) holds exactly `total` ids, none of them `current` — as the OAS | pending | Matches the OAS. `ehem_logger_list(ctx, offset, limit, out)`: limit 0 → `/list/<offset>`, else `/list/<offset>/<limit>`; offset / limit above 999999999 → `EHEM_ERR_ARG` before any I/O; `offset` / `listed` −1 and `oldest` / `newest` / `current` NULL when absent, a non-8-hex value → `EHEM_ERR_PROTOCOL` (REQ-SYS-009). The 128 cap (a limit over 128) was not probed live — the module holds fewer files; unit-tested as "sent as given". |
+| 2026-11-27 | `GET /api/logger/{file}` — the open session file; the format of a file written by an older sim build | 8229-8336 | the current session's file → 409 (DEV-438, was 406); a file id other than exactly 8 hex digits → 400; format v2: a `# <firmware name>` line, then `<seq>\|<ts>\|<type>\|<result>\|<subject>\|<data>\|<sig>` lines, the first a header (type 0, subject `v2`) | `v1.3.1-sim`: a GET of the `current` id → 409 → `EHEM_ERR_STATE`; the oldest downloadable file — written by the earlier `v1.3.2-sim` build — starts `# Encedo nGINE FW v1.3.2-sim` and its second line is a v2 header (`0\|…\|0\|0\|v2\|…`) | pending | Matches the OAS. `ehem_logger_get`: exactly 8 hex digits (either case) or `EHEM_ERR_ARG` with no I/O; the route's 409 → `EHEM_ERR_STATE` with the detail "log file in use by the current session, or the device is not initialised / busy" (a login 409 keeps the login's detail); the body is returned verbatim, not parsed (REQ-SYS-009). The physical device's v2 header is STEP-M14-310's criterion. |
+| 2026-11-27 | `GET /api/storage/unlock`, `GET /api/storage/lock` on the sim | 287, 7802-7917 | PPA only (EPA: 404); the disk and mode from the scope `storage:disk<N>[:ro\|:rw]`, N 0..1 on a release build; empty 200; 403 for a scope / role M / disk-digit refusal (was 406); 409: unlock in an FLS state, not initialised, busy — a lock is allowed in an FLS state; a locked disk reports no medium | `v1.3.1-sim` (`test_storage_live`, `EHEM_ALLOW_DISRUPTIVE=1`, once): the routes are present (PPA-like); unlock disk 0 read-only (`storage:disk0`) → empty 200 → `EHEM_OK`; `system/status` served mid-unlock; lock disk 0 → `EHEM_OK`; unlock disk 0 with `storage:disk0:rw` → `EHEM_OK`, then re-locked → `EHEM_OK`. The sim has no USB host, so the exposure itself, the no-medium answer and the automatic re-lock are not observable there; the 403 / 409 refusals were not provoked (no FLS state or role-M token on demand) | pending (attended: the disk appears to the USB host while unlocked — STEP-M14-310) | Matches the OAS for every case run. The SDK refuses disks other than 0 / 1 before any I/O; 403 → `EHEM_ERR_SCOPE_DENIED`, 409 → `EHEM_ERR_STATE`, 404 → `EHEM_ERR_NOT_FOUND` by the device table — unit-proven (REQ-SYS-010, STEP-M14-180). |
 | 2026-11-26 | `GET /api/system/status` `hostname` | 1565-1568 | omitted when the request's `Host` header starts with the configured host name, returned otherwise (access by IP, no `Host`) | `v1.3.1-sim`: no `hostname` field — consistent with the rule: on this module the configured host name equals the URL host, so `Host` starts with it | pending | Not a difference — recorded because it hides the name from status on this module. Live tests read the host name from `ehem_system_config` or `EHEM_TEST_HOSTNAME`, never from the URL (REQ-TEST-009); `hostname` stays optional in `ehem_status_info` (STEP-M14-080). |
 | 2026-11-26 | `GET /api/system/config/attestation` `crt` | 2573-2585 | PPA, chip provisioned: `crt` = the device certificate stored in the secure element (ATECC608), `genuine` signed by slot 0 | `hwv` `PPA rev 2.2`, provisioned shape (`crt`), but the certificate's issuer is `Encedo EPA Custody CA` — an EPA-custody issuer on a PPA identity (sim artefact) | pending | No SDK action: the SDK does not interpret the issuer; `test_config_live` asserts the shape only. STEP-M14-260 reworks attestation; the physical device records the real PPA issuer. |
 | 2026-11-26 / 27 | TLS on the HTTPS port | 46 | the device terminates TLS 1.3 itself (ChaCha20-Poly1305 / AES-256-GCM) with its own certificate, the keystore record `DNS:<hostname>` | the module is reached through the playground's TLS front end: on 2026-11-27 it presented a Let's Encrypt certificate (issuer `YE1`, CN `playground.ence.do`, SAN `*.playground.ence.do`, `playground.ence.do`) over TLS 1.3 / `TLS_AES_256_GCM_SHA384` — the TLS peer is the front end, not the module (on this module the configured host name equals the URL host; in general it need not) | pending | Live tests never derive the expected host name from `EHEM_TEST_URL` (REQ-TEST-009, `EHEM_TEST_HOSTNAME`). The device's own TLS (version, suites, keep-alive, the check-in `newcrt` install) is not observable through the front end: STEP-M14-190 probed the front end (the HTTP version / ALPN row below: `http/1.1` only); the physical validation covers the device. |
@@ -826,6 +830,63 @@ the policy.
   -310; the HKDF path "without the policy" likewise.
 - **Residue:** a read-only list (scratch program, 18:38Z — queued behind another step's suite on the lock, so it also covers that run) held the module's two system records and no `EHEMTEST` key (`deleted` 757, N8).
 - No disruptive binary ran; no wipe / init.
+
+## Run 2026-11-27 (STEP-M14-180, logger and storage 1.3.1)
+
+The same module (`Encedo nGINE FW v1.3.1-sim`, after the lead's 17:19Z
+wipe and re-initialisation), every run under the hem.lock with the
+VIRTUAL_* credentials mapped; raw logs in the developer's scratch space.
+The runs that prove the final tree (after the step's review fixes) come
+first; the earlier ones follow as history.
+
+- **Final tree, `test_logger_live` alone** — 2 / 2 on the gcc / wolfSSL
+  5.6.6 build (19:04:09Z) and on the OpenSSL 3.0.13 build (19:04:17Z),
+  the same observations as the runs below (total 4, the 575-byte oldest
+  file of the `v1.3.2-sim` build with its v2 header, `current` → 409).
+- **Final tree, `test_storage_live` once more** (`EHEM_ALLOW_DISRUPTIVE=1`,
+  gcc / wolfSSL, 19:04:25-19:04:32Z) — 2 / 2, as below.
+- **Final tree, `EHEM_TEST_REPEAT=1 ./dev test it --virtual`** (gcc /
+  wolfSSL, 19:04:48-19:16:25Z): **23 pass, 3 fail** — `test_logger_live`,
+  `test_ext_pair_live` and `test_sign_live` green; `test_wrap_live` and
+  `test_ecdh_live` at the lines below (other steps'); `test_ext_login_live`
+  `:331` — its tamper leg (one character of the authreply signature
+  flipped) got a token instead of 401: the tamper-leg flake already
+  recorded in the STEP-M14-210 run above. Alone twice right after
+  (19:18-19:19Z) it passed, the tampered reply → 401 both times. Not
+  counted as a device change.
+- **Before the review fixes, `test_logger_live` alone** — 2 / 2 on the
+  gcc / wolfSSL 5.6.6 build (18:02Z, before the full-listing check was
+  added; 18:14:35Z — both on a library built before the step's last
+  Ed25519 shim edit, rebuilt at 18:15:18Z) and on the
+  OpenSSL 3.0.13 build (18:14:42Z): the `logger/key` triple verifies with
+  `ehem_logger_key_verify` (label ‖ device nonce), a copy with one nonce
+  bit flipped → `EHEM_ERR_VERIFY_FAILED`; `list/0/1` → offset 0, listed 1,
+  total 4, oldest / newest / current present; the oldest file (575 B)
+  starts `# Encedo nGINE FW v1.3.2-sim` and its second line is a v2
+  header; `list/4/1` → an empty page; the full default-page listing holds
+  the 4 ids, not `current`; the `current` file → 409 → `EHEM_ERR_STATE`
+  (the rows above). Baseline N1 (`test_logger_live.c:52`) is closed.
+- **Before the review fixes, `test_storage_live`, once**
+  (`EHEM_ALLOW_DISRUPTIVE=1`, gcc / wolfSSL, 18:14:50-18:14:57Z; the
+  storage code was final, only the unrelated Ed25519 shim object older) —
+  2 / 2: unlock disk 0 read-only, status mid-unlock,
+  lock; the `:rw` variant and its re-lock (the storage row above). No other
+  disruptive binary ran in either pass.
+- **Before the review fixes, `EHEM_TEST_REPEAT=1 ./dev test it
+  --virtual`** (gcc / wolfSSL, 18:15:40-18:27:26Z — already the final
+  Ed25519 shim), 26 binaries: **24 pass, 2 fail** — `test_logger_live`
+  green; the failing binaries are other steps': `test_wrap_live:129/153/246`
+  (STEP-M14-070, as in every earlier run) and `test_ecdh_live:171/207`
+  (STEP-M14-170 — its lines moved from 124/161/195 since the module now
+  carries policy 0x7, the lead's re-initialisation; raw ECDH in progress in
+  that step). `test_sign_live` (it verifies Ed25519 device signatures with
+  the shim the step touched) green.
+- **Before the review fixes, `EHEM_TEST_REPEAT=1 ./dev test it --virtual --openssl`** (OpenSSL 3.0.13, 18:27:26-18:38:21Z): **24 pass, 2 fail** — the same two
+  binaries at the same lines; `test_logger_live` and `test_sign_live` green.
+  No binary that passed before fails now.
+- No wipe / init (lead decision L14). The 128-id cap of a limit over 128 and
+  the storage 403 / 409 refusals were not provoked (too few files; no FLS
+  state or role-M token on demand) — unit-proven only.
 
 ## Open probes
 

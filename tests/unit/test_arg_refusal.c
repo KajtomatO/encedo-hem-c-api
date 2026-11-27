@@ -319,17 +319,29 @@ static void test_logger_refusals(void **state)
 {
     ehem_transport *fake = fake_transport_new();
     ehem_ctx *ctx;
+    ehem_logger_page *page = NULL;
+    ehem_logger_key_info info;
     uint8_t *data = NULL;
     size_t len = 7;
 
     (void)state;
     assert_non_null(fake);
     ctx = ctx_with(fake);
+    memset(&info, 0, sizeof info);
 
     REFUSED(ehem_logger_key(ctx, NULL), "logger/key");
-    REFUSED(ehem_logger_list(ctx, 0, NULL), "logger/list");
+    REFUSED(ehem_logger_key_verify(ctx, NULL), "logger/key_verify");
+    info.nonce_len = 0;
+    REFUSED(ehem_logger_key_verify(ctx, &info), "logger/key_verify");
+    info.nonce_len = EHEM_LOGGER_NONCE_MAX + 1;
+    REFUSED(ehem_logger_key_verify(ctx, &info), "logger/key_verify");
+    REFUSED(ehem_logger_list(ctx, 0, 0, NULL), "logger/list");
+    REFUSED(ehem_logger_list(ctx, 1000000000, 0, &page), "logger/list");
+    REFUSED(ehem_logger_list(ctx, 0, 1000000000, &page), "logger/list");
+    assert_null(page);
     REFUSED(ehem_logger_get(ctx, NULL, &data, &len), "logger/get");
     REFUSED(ehem_logger_get(ctx, "00ab", NULL, &len), "logger/get");
+    REFUSED(ehem_logger_get(ctx, "00ab12c", &data, &len), "logger/get");
     assert_null(data);
     assert_int_equal(len, 0);
 
@@ -348,7 +360,9 @@ static void test_storage_refusals(void **state)
     ctx = ctx_with(fake);
 
     REFUSED(ehem_storage_unlock(ctx, 2, 0), "storage/unlock");
+    REFUSED(ehem_storage_unlock(ctx, -1, 1), "storage/unlock");
     REFUSED(ehem_storage_lock(ctx, -1), "storage/lock");
+    REFUSED(ehem_storage_lock(ctx, 2), "storage/lock");
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);

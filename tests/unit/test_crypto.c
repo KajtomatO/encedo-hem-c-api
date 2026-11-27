@@ -13,7 +13,9 @@
  *           than 2 x the curve size → EHEM_ERR_ARG; Ed25519 matches RFC 8032
  *           §7.1 TESTs 1-3 incl. the empty message; tampered
  *           signature/message and an out-of-range r or s → clean invalid,
- *           not an error)
+ *           not an error),
+ *           REQ-SYS-021 (Ed25519: a key that is not a curve point and an S
+ *           not below the group order → clean invalid on both backends)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -475,6 +477,24 @@ static void test_ed25519_verify(void **state)
     assert_int_equal(ehem_ed25519_verify(pub, NULL, 0, sig, 64, &valid),
                      EHEM_OK);
     assert_int_equal(valid, 1);
+
+    /* Malformed inputs are clean mismatches on both backends: TEST 1's key
+     * with bit 0 flipped does not decode to a curve point (no square root
+     * for x), and an S with its top bit set is above the group order.
+     * verifies: REQ-SYS-021 (the backends agree — a logger proof with a
+     * flipped key bit is EHEM_ERR_VERIFY_FAILED on wolfSSL and OpenSSL) */
+    pub[0] ^= 0x01;
+    valid = -1;
+    assert_int_equal(ehem_ed25519_verify(pub, NULL, 0, sig, 64, &valid),
+                     EHEM_OK);
+    assert_int_equal(valid, 0);
+    pub[0] ^= 0x01;
+    sig[63] ^= 0x80;
+    valid = -1;
+    assert_int_equal(ehem_ed25519_verify(pub, NULL, 0, sig, 64, &valid),
+                     EHEM_OK);
+    assert_int_equal(valid, 0);
+    sig[63] ^= 0x80;
 
     /* TEST 2: one-byte message 0x72. */
     unhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",

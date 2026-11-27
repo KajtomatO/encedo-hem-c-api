@@ -58,6 +58,7 @@ ehem_logger_file_free
 ehem_logger_get
 ehem_logger_key
 ehem_logger_key_free
+ehem_logger_key_verify
 ehem_logger_list
 ehem_logger_page_free
 ehem_login

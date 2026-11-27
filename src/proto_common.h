@@ -50,6 +50,18 @@ struct ehem_checkin_info;
 ehem_rc ehem_proto_map_device_status(const char *path, long status);
 ehem_rc ehem_proto_map_http_status(long status);
 
+/*
+ * True when the failure last recorded on `ctx` is the device's own answer
+ * `status` to `path`: a record of the shared request path, whose detail
+ * starts "<path>: HTTP <status>" — not a status met on the way there (the
+ * login of the bearer acquisition, a recovery check-in), whose detail names
+ * another path. A binding uses it to re-describe one route's status (the
+ * auth/ext pairing and token replies, the logger's open-file 409) and to
+ * leave the login's own record as it is. The record format is defined next
+ * to this function in proto_common.c, so the two cannot drift apart.
+ */
+bool ehem_proto_device_answered(ehem_ctx *ctx, const char *path, long status);
+
 /* The device's JSON body limit (firmware MAX_POST_JSON_BODY = 5 × MSS,
  * Firmware/src/api.h:78; OAS 104, 352): a device request whose body is longer
  * is refused locally with EHEM_ERR_ARG (REQ-NET-007). Internal — documented

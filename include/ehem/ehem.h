@@ -64,7 +64,10 @@ extern "C" {
  *     **out parameter and that its own ehem_*_free() releases, and the
  *     context-owned ehem_error) may grow in minors — callers never size
  *     it; the element struct of an array it points to (ehem_key_entry) is
- *     indexed by the caller, so it keeps its size;
+ *     indexed by the caller, so it keeps its size, and so does
+ *     ehem_logger_key_info, which ehem_logger_key() hands back but
+ *     ehem_logger_key_verify() also takes as a struct the caller filled
+ *     (its layout too);
  *   - ehem_build_info, a caller-allocated output struct, keeps its size
  *     for the whole 2.x line — a new fact takes a reserved slot;
  *   - every other caller-allocated public struct without abi_size, input

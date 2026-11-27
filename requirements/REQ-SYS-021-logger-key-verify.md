@@ -59,26 +59,80 @@ the code appended for verifications that ran and said "not valid" (D2),
 the same contract as `ehem_verify` (REQ-OPS-003).
 
 **Acceptance criteria:**
-- [ ] Unit (tests/unit/test_logger_storage.c, STEP-M14-180, both
+- [x] Unit (tests/unit/test_logger_storage.c, STEP-M14-180, both
       backends): fixed fixtures made offline with the RFC 8032 test-1
       key (Ed25519 signatures are deterministic) — a signature over
       label ‖ a 32-byte nonce and one over label ‖ a 64-byte challenge →
-      `EHEM_OK` for each; zero transport calls.
-- [ ] Unit: the same key's signature over the raw nonce (the 1.x proof)
+      `EHEM_OK` for each; zero transport calls. — 2026-11-27
+      (STEP-M14-180): `test_logger_key_verify_label` on the wolfSSL 5.6.6
+      and the OpenSSL 3.0.13 builds (`./dev ci`, `./dev ci --openssl`,
+      gcc and clang each) — the fixtures signed with `openssl pkeyutl
+      -sign -rawin` and cross-checked with python cryptography (recipe in
+      the test source): label ‖ the OAS example device nonce (OAS 8032)
+      and label ‖ bytes 0x00..0x3f (`nonce_len` 64) → OK with a clean
+      detail; zero requests on the context's fake transport.
+- [x] Unit: the same key's signature over the raw nonce (the 1.x proof)
       → `EHEM_ERR_VERIFY_FAILED` with the detail; one flipped bit in
       `key`, in `nonce` or in `nonce_signed` → `EHEM_ERR_VERIFY_FAILED`;
       `nonce_len` 31 with a proof over 32 bytes → `EHEM_ERR_VERIFY_FAILED`.
-- [ ] Unit: NULL `ctx`, NULL `info`, `nonce_len` 0 and 65 →
+      — 2026-11-27 (STEP-M14-180): `test_logger_key_verify_label` — each
+      case VERIFY_FAILED, http_status 0, message "logger key proof does
+      not verify", no payload: the raw-nonce signature; `key[0]` bit 1 (a
+      curve point) and bit 0 (not a curve point); `nonce[5]` bit 4;
+      `nonce_signed` bit 0 of R, bit 0 of S and the top bit of S (S above
+      the group order); `nonce_len` 31; the 64-byte proof read with
+      `nonce_len` 32. Both backends agree because the wolfSSL shim now
+      reads a non-point key (5.7.x: the import's key check) and an S not
+      below the order (the verify's refusal) as clean mismatches, as
+      OpenSSL does — test_crypto `test_ed25519_verify` asserts both on
+      each backend; probes on wolfSSL 5.6.6 and 5.7.2 (scratchpad
+      step-m14-180/probe/). Mutations (step-m14-180/mut/mut.log): a check
+      over the raw nonce, the S refusal kept as PROTOCOL, `nonce_len` 65
+      accepted — killed.
+- [x] Unit: NULL `ctx`, NULL `info`, `nonce_len` 0 and 65 →
       `EHEM_ERR_ARG`; `EHEM_LOGGER_KEY_PROOF_LABEL` is exactly the 21
-      bytes "encedo-logger-key:v1:".
-- [ ] include/ehem/logger.h and docs/API-GUIDE.md document the macro,
+      bytes "encedo-logger-key:v1:". — 2026-11-27 (STEP-M14-180):
+      `test_logger_key_verify_label` — NULL ctx (bare ARG), NULL info
+      (ARG / 0 "logger/key_verify: info is NULL"), `nonce_len` 0, 65 and
+      `SIZE_MAX` → ARG naming `nonce_len`; the macro is 21 bytes by
+      `sizeof` and `strlen` and equals the firmware string; test_arg_refusal
+      `test_logger_refusals` — the three refusals replace a stale device
+      500, nothing sent.
+- [x] include/ehem/logger.h and docs/API-GUIDE.md document the macro,
       the function, the message layout and what the proof shows
       (docs_coverage gate); the 1.x "signature over the raw nonce bytes"
-      text is gone.
-- [ ] Live on the virtual HEM (`./dev test it --virtual`):
+      text is gone. — 2026-11-27 (STEP-M14-180): logger.h
+      `EHEM_LOGGER_KEY_PROOF_LABEL` (21 ASCII bytes, no terminator, why the
+      label), the `ehem_logger_key_info` comment (label ‖ nonce[0 ..
+      nonce_len)) and `ehem_logger_key_verify` (results, guards, backend
+      failures, what it proves and does not prove — genuineness is
+      attestation, freshness needs a challenge); because a caller may
+      fill the struct itself, its size and layout are fixed for the
+      whole 2.x line — said at the struct, in the ehem.h ABI promise and
+      in the API-GUIDE "The 2.x ABI promise" list (review fix, the
+      REQ-API-012 rule for caller-allocated structs); API-GUIDE `<ehem/logger.h>`
+      rows for the function and the macro and the "Migrating from 1.x"
+      key-info / proof row; docs_coverage and export_symbols
+      (`ehem_logger_key_verify` added to tests/unit/exports_baseline_2.0.txt)
+      green.
+- [x] Live on the virtual HEM (`./dev test it --virtual`):
       tests/integration/test_logger_live.c `test_logger_key_signature`
       verifies the `ehem_logger_key` triple with `ehem_logger_key_verify`
       → `EHEM_OK` (replacing its own raw-nonce check), and the same
-      triple with one nonce bit flipped → `EHEM_ERR_VERIFY_FAILED`.
+      triple with one nonce bit flipped → `EHEM_ERR_VERIFY_FAILED`. —
+      2026-11-27 (STEP-M14-180): `Encedo nGINE FW v1.3.1-sim`, under the
+      hem.lock. The final tree (after the review fixes): the binary alone
+      on the wolfSSL 5.6.6 build (19:04:09-19:04:17Z) and the OpenSSL
+      3.0.13 build (19:04:17-19:04:25Z), and `EHEM_TEST_REPEAT=1 ./dev test
+      it --virtual` (wolfSSL, 19:04:48-19:16:25Z). Before the fixes, kept
+      as history: the suites on wolfSSL (18:15:40-18:27:26Z, already with
+      the final Ed25519 shim) and with `--openssl` (18:27:26-18:38:21Z),
+      and three runs of the binary alone (the wolfSSL ones at 18:02Z and
+      18:14:35Z on a library that predated the last shim edit).
+      `test_logger_key_signature` OK each time — the proof over
+      label ‖ the device nonce → `EHEM_OK`; a copy with `nonce[0]` bit 0
+      flipped → `EHEM_ERR_VERIFY_FAILED`, http_status 0, "logger key proof
+      does not verify". Baseline finding N1 (`test_logger_live.c:52`) is
+      closed.
 - [ ] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade.

@@ -1,18 +1,17 @@
 /*
  * test_storage_live.c — ATTENDED live probe of storage unlock/lock.
  *
- * verifies: REQ-SYS-010 (live: unlock disk 0 read-only → lock disk 0; the
- *           device stays responsive — resolving the uninitialized-`sub`
- *           firmware bug's practical behavior and the python OQ-24 "no-op"
- *           observation; rw-scope variant probed)
+ * verifies: REQ-SYS-010 (live: unlock disk 0 read-only → status still
+ *           served mid-unlock → lock disk 0; the rw-scope variant probed and
+ *           re-locked; an EPA build's 404 skips with a note)
  *
- * DISRUPTIVE-gated ON PURPOSE for the first runs (REQ-SYS-010): both
- * v1.2.2 storage handlers read an UNINITIALIZED pointer in their scope
- * check — a hard-fault would self-reset the device mid-call. Run attended.
- * Once proven stable, the REQ's open criterion decides whether this moves
- * to the plain `integration` label. Side effect while unlocked: the microSD
- * partition becomes visible to whatever host the device's USB is plugged
- * into (locked again before exit).
+ * DISRUPTIVE-labelled (REQ-SYS-010, decided 2026-07-18): a successful unlock
+ * exposes the microSD partition to whatever host the device's USB port is
+ * plugged into — not an unattended every-suite side effect (locked again
+ * before exit). The label's other 1.x reason, the uninitialised-`sub` read in
+ * the firmware 1.2.2 handlers, is history: firmware 1.3.x sets it before the
+ * check (DEV-463). On the virtual HEM there is no USB host, so a run there
+ * proves the API path only.
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -49,8 +48,8 @@ static void test_storage_unlock_lock_ro(void **state)
     }
     assert_int_equal(rc, EHEM_OK);
 
-    /* The device survived the uninitialized-`sub` scope check — confirm it
-     * is still serving requests, then withdraw the partition. */
+    /* Confirm the device still serves requests mid-unlock, then withdraw
+     * the partition. */
     assert_int_equal(ehem_system_status(ctx, &st), EHEM_OK);
     ehem_system_status_free(st);
 

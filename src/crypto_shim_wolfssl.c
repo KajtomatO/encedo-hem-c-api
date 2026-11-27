@@ -31,7 +31,8 @@
 #include <wolfssl/wolfcrypt/ed25519.h>      /* local Ed25519 verify */
 #include <wolfssl/wolfcrypt/ed448.h>        /* local Ed448 verify */
 #include <wolfssl/wolfcrypt/signature.h>    /* wc_SignatureVerify */
-#include <wolfssl/wolfcrypt/error-crypt.h>  /* SIG_VERIFY_E, ASN_PARSE_E */
+#include <wolfssl/wolfcrypt/error-crypt.h>  /* SIG_VERIFY_E, ASN_PARSE_E,
+                                             * PUBLIC_KEY_E */
 #include <wolfssl/wolfcrypt/aes.h>          /* AES-128-CBC (scheme A, M8) */
 #include <wolfssl/wolfcrypt/sha256.h>       /* wc_Sha256Hash (BIP39 checksum) */
 #include <wolfssl/wolfcrypt/random.h>       /* WC_RNG (mnemonic entropy, M10) */
@@ -385,16 +386,29 @@ ehem_rc ehem_ed25519_verify(const uint8_t pub[EHEM_ED25519_PUB_SIZE],
         return EHEM_ERR_PROTOCOL;
     }
 
+    /* Two refusals of malformed input are clean mismatches, as on OpenSSL
+     * (whose Ed25519 verify answers 0 for both): a public key that does not
+     * decode to a curve point — refused by the import's key check
+     * (PUBLIC_KEY_E, wolfSSL 5.7.x) or, where the import does not check
+     * (5.6.x), by the verify (BAD_FUNC_ARG) — and an S that is not below the
+     * group order (the verify's BAD_FUNC_ARG; every other argument it checks
+     * is valid here). No signature verifies under either, so the backends
+     * agree on "not valid" (REQ-SYS-021: a logger proof with a flipped key
+     * bit is EHEM_ERR_VERIFY_FAILED on both). */
     ehem_rc result = EHEM_ERR_PROTOCOL;
-    if (wc_ed25519_import_public(pub, EHEM_ED25519_PUB_SIZE, &key) == 0) {
+    int irc = wc_ed25519_import_public(pub, EHEM_ED25519_PUB_SIZE, &key);
+    if (irc == PUBLIC_KEY_E) {
+        result = EHEM_OK;               /* not a curve point: no match */
+    } else if (irc == 0) {
         int res = 0;
         int rc = wc_ed25519_verify_msg(sig, EHEM_ED25519_SIG_SIZE,
                                        msg, (word32)msg_len, &res, &key);
         if (rc == 0) {
             *valid_out = (res == 1);
             result = EHEM_OK;
-        } else if (rc == SIG_VERIFY_E) {
-            result = EHEM_OK;           /* well-formed, just not a match */
+        } else if (rc == SIG_VERIFY_E || rc == BAD_FUNC_ARG) {
+            result = EHEM_OK;           /* well-formed, just not a match —
+                                         * S not below the order included */
         }
     }
     wc_ed25519_free(&key);

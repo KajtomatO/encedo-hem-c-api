@@ -439,6 +439,9 @@ ehem_rc ehem_ed25519_verify(const uint8_t pub[EHEM_ED25519_PUB_SIZE],
         return EHEM_ERR_ARG;
     }
     *valid_out = 0;
+    /* A key that is not a curve point and an S not below the group order
+     * make EVP_DigestVerify answer 0 — the clean mismatch crypto_shim.h
+     * promises (the wolfSSL backend folds its refusals of both into it). */
     return eddsa_verify(EVP_PKEY_ED25519, pub, EHEM_ED25519_PUB_SIZE, msg,
                         msg_len, sig, sig_len, valid_out);
 }

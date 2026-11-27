@@ -10,7 +10,9 @@
  *           leg) → the generic 1.x table; a 403 on each of the four
  *           clock-checking auth endpoints → EHEM_ERR_DEVICE "device RTC not
  *           set", on ext/init / validate / mac → EHEM_ERR_SCOPE_DENIED; a 409
- *           under checkin_on_login → EHEM_ERR_STATE once, no loop),
+ *           under checkin_on_login → EHEM_ERR_STATE once, no loop; the
+ *           route's own record "<path>: HTTP <status>" told from a login's
+ *           by ehem_proto_device_answered),
  *           REQ-NET-007 (a 7301-byte device body → EHEM_ERR_ARG, http_status
  *           0, both numbers in the detail, zero transport calls — no login;
  *           7300 bytes are sent; an ML-DSA-87 verify with a 2048-byte message
@@ -437,6 +439,57 @@ static void test_checkin_on_login_409_state_once(void **state)
     fake_transport_free(fake);
 }
 
+/* ehem_proto_device_answered — how a binding tells the route's own status
+ * (a record "<path>: HTTP <status>…") from one met on the way there (the
+ * login's): the status, the path and the ": HTTP " separator must all match,
+ * so neither a path that is a prefix of the recorded one nor the login's
+ * record counts. The auth/ext and logger bindings re-describe a route's
+ * status through it (STEP-M14-180 moved it here from two private copies).
+ * verifies: REQ-API-013 */
+static void test_device_answered(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_at("https://hem.local", fake, NULL);
+    char *body = NULL;
+
+    /* The route's own answer (an unauthenticated device GET). */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(ehem_proto_request_raw(ctx, EHEM_HTTP_GET,
+                                            "/api/system/status", NULL, NULL,
+                                            EHEM_TLS_REQ_DEFAULT, &body),
+                     EHEM_ERR_STATE);
+    assert_true(ehem_proto_device_answered(ctx, "/api/system/status", 409));
+    assert_false(ehem_proto_device_answered(ctx, "/api/system/status", 404));
+    assert_false(ehem_proto_device_answered(ctx, "/api/system/statu", 409));
+    assert_false(ehem_proto_device_answered(ctx, "/api/system/status/x",
+                                            409));
+    assert_false(ehem_proto_device_answered(ctx, "/api/system/version", 409));
+
+    /* A 409 of the login (the challenge GET) on the way to DEV_PATH. */
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    ehem_json *root = NULL;
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_GET, DEV_PATH,
+                                             NULL, DEV_SCOPE,
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_ERR_STATE);
+    assert_null(root);
+    print_message("login 409: %s\n", ehem_last_error(ctx)->message);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_false(ehem_proto_device_answered(ctx, DEV_PATH, 409));
+    assert_true(ehem_proto_device_answered(ctx, "/api/auth/token", 409));
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/auth/token");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 /* -------------------------------------------------------------------------- */
 /* The device request limits (REQ-NET-007)                                    */
 /* -------------------------------------------------------------------------- */
@@ -649,6 +702,7 @@ int main(void)
         cmocka_unit_test(test_cloud_leg_generic_table),
         cmocka_unit_test(test_auth_403_rows),
         cmocka_unit_test(test_checkin_on_login_409_state_once),
+        cmocka_unit_test(test_device_answered),
         cmocka_unit_test(test_body_limit_7300),
         cmocka_unit_test(test_mldsa87_verify_refused_before_login),
         cmocka_unit_test(test_cloud_leg_body_not_limited),

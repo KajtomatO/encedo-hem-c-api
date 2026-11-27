@@ -8,10 +8,12 @@
  *
  * implements: REQ-SYS-010
  *
- * Firmware caution (REQ-SYS-010): both v1.2.2 handlers read an
- * UNINITIALIZED `sub` pointer in their scope check (api_storage.c:44-46 /
- * :132-134) — behavior beyond the scope-prefix match is formally undefined
- * device-side; the live probe runs attended first.
+ * Disks 0..1 only (disk 2 is a DEBUG-build volume whose scope a release
+ * device refuses at login). The device's refusals come through the device
+ * table: 403 (scope, role M, disk digit) → EHEM_ERR_SCOPE_DENIED, 409 (FLS
+ * state for unlock, not initialised, busy) → EHEM_ERR_STATE, EPA 404 →
+ * EHEM_ERR_NOT_FOUND (OAS 1.3.1 7802-7917). No reply carries secret
+ * material.
  */
 #include "ehem/storage.h"
 
@@ -40,7 +42,7 @@ static ehem_rc storage_call(ehem_ctx *ctx, const char *path, const char *scope,
     rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_GET, path, NULL, scope,
                                     EHEM_TLS_REQ_DEFAULT, &body, &status);
     if (rc != EHEM_OK) {
-        return rc;   /* 403/406/409/404(EPA)/transport/auth layer — mapped */
+        return rc;   /* 403/409/404(EPA)/transport/auth layer — mapped */
     }
     free(body);                     /* no body expected; tolerate one */
     ehem_ctx_clear_error(ctx);

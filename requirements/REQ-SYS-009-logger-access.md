@@ -109,31 +109,86 @@ are checked or mapped here (D8, D2). The audit log itself moved to format
 v2 with per-line signatures (DEV-500), which the header now describes.
 
 **Acceptance criteria:**
-- [ ] Rev 3 (unit, tests/unit/test_logger_storage.c): the key triple
+- [x] Rev 3 (unit, tests/unit/test_logger_storage.c): the key triple
       decodes with `nonce_len` 32 and the 32 / 32 / 64 length enforcement
       (`EHEM_ERR_PROTOCOL` on deviation); `EHEM_LOGGER_KEY_PROOF_LABEL`,
       `EHEM_LOGGER_NONCE_MAX` and the `nonce_len` member exist in the
-      public header.
-- [ ] Rev 3 (unit): `ehem_logger_list(ctx, 0, 0, …)` requests
+      public header. — 2026-11-27 (STEP-M14-180): `test_logger_key_ok` —
+      key / nonce / signature bytes decoded, `nonce_len` 32,
+      `sizeof nonce` == `EHEM_LOGGER_NONCE_MAX` == 64, request
+      `/api/logger/key` with scope `logger:get`; `test_logger_key_bad_size`
+      — a 3-byte key, a 64-, a 33- and a 16-byte nonce, no nonce, a 32-
+      and a 63-byte `nonce_signed` → PROTOCOL / 200 "…32/32/64 bytes",
+      `*out` NULL (set before the call), one request each (the size gap
+      found in review, 2026-11-27: mutations that accept a 1..64-, a
+      32..64- or a 16..32-byte nonce or a 32..64-byte signature are
+      killed, scratchpad step-m14-180/mut/mut2.log); `test_logger_key_then_verify`
+      — a 1.3.1 reply (RFC 8032 TEST 1 key, the OAS example nonce, the
+      labelled proof) decodes and verifies; the label macro's 21 bytes in
+      `test_logger_key_verify_label`.
+- [x] Rev 3 (unit): `ehem_logger_list(ctx, 0, 0, …)` requests
       `/api/logger/list/0`, `(5, 10)` requests `/api/logger/list/5/10`;
       the OAS example (OAS 8130-8136) parses into `offset` 0, `total` 3,
       `listed` 3, `oldest` / `newest` / `current` and three ids; a reply
       without the optional members → −1 / NULL; an empty `id` page is OK;
       offset or limit 1000000000 → `EHEM_ERR_ARG` with zero transport
-      calls.
-- [ ] Rev 3 (unit): `ehem_logger_get` with "62324f10" and "62324F10"
+      calls. — 2026-11-27 (STEP-M14-180): `test_logger_list_page_and_empty`
+      — the OAS example through `(0, 0)` → `/api/logger/list/0`, offset 0,
+      total 3, listed 3, the three ids, oldest `62310b2b`, newest
+      `62324f10`, current `6232a1d0`; `(5, 10)` → `/api/logger/list/5/10`
+      on a reply without offset / listed / oldest / newest / current → −1,
+      −1, NULL × 3; `(20, 200)` → `/api/logger/list/20/200` (sent as
+      given), the empty page total 0, listed 0, ids NULL, current kept;
+      `(999999999, 999999999)` sent; offset or limit 1000000000 → ARG,
+      http_status 0, nothing sent (6 requests in all);
+      `test_logger_list_bad_file_ids` — an `oldest` of 7 digits, a non-hex
+      `newest`, a 9-digit and a numeric `current` → PROTOCOL / 200 naming
+      the member, no page; test_arg_refusal `test_logger_refusals` (the
+      guards replace a stale device 500).
+- [x] Rev 3 (unit): `ehem_logger_get` with "62324f10" and "62324F10"
       requests `/api/logger/<id>` and returns the OAS v2 sample (OAS
       8321-8324) verbatim with its length; ids of 7 and 9 hex digits, a
       non-hex character and NULL → `EHEM_ERR_ARG` with zero transport calls.
-- [ ] Rev 3 (unit): get 409 → `EHEM_ERR_STATE` with the "in use" detail;
+      — 2026-11-27 (STEP-M14-180): `test_logger_get_raw_and_guards` — both
+      ids sent as given, the CRLF v2 sample returned byte for byte with
+      its length; `62324f1`, `62324f100`, `62324g10`, `62324f1 `, `list`,
+      `../cfg`, `""` → ARG "logger/get: id must be exactly 8 hex digits",
+      http_status 0, `*data` NULL, `*len` 0; NULL id / data / len → ARG;
+      4 requests in all (2 login + 2 downloads).
+- [x] Rev 3 (unit): get 409 → `EHEM_ERR_STATE` with the "in use" detail;
       list 409 → `EHEM_ERR_STATE`; list / get 404 → `EHEM_ERR_NOT_FOUND`;
-      key 409 / 403 → `EHEM_ERR_STATE` / `EHEM_ERR_SCOPE_DENIED`.
-- [ ] Rev 3: `include/ehem/logger.h` is rewritten for 1.3.x — the labelled
+      key 409 / 403 → `EHEM_ERR_STATE` / `EHEM_ERR_SCOPE_DENIED`. —
+      2026-11-27 (STEP-M14-180): `test_logger_get_statuses` — the route's
+      409 → STATE / 409 "/api/logger/6232a1d0: HTTP 409 (log file in use
+      by the current session, or the device is not initialised / busy)",
+      404 → NOT_FOUND / 404; a 409 of the login's challenge stays the
+      login's STATE without "in use" (1 request); `test_logger_list_404` —
+      404 → NOT_FOUND, 409 → STATE, 400 → ARG, each with its status;
+      `test_logger_key_statuses` — 403 → SCOPE_DENIED / 403, 409 → STATE /
+      409. Mutations on a copy of the tree (scratchpad
+      step-m14-180/mut/mut.log): the 1.x id check, a list that ignores
+      `limit`, no 999999999 guard, unchecked file ids, the 409 detail
+      dropped or applied to the login's 409 — each killed.
+- [x] Rev 3: `include/ehem/logger.h` is rewritten for 1.3.x — the labelled
       proof, the device log key = `eid_sign`, the replayable device nonce,
       the `limit` argument and page members, `total` semantics, the 8-hex
       id, the 409, format v2 without the HMAC chain, exact `logger:get`;
-      docs/API-GUIDE.md lists the changes in "Migrating from 1.x".
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      docs/API-GUIDE.md lists the changes in "Migrating from 1.x". —
+      2026-11-27 (STEP-M14-180): logger.h — file comment (format v2,
+      per-file keys certified by the device log key = `eid_sign`, exact
+      `logger:get`, 409 / 403, DELETE still unrouted), the proof label and
+      `EHEM_LOGGER_NONCE_MAX`, the struct comment (label ‖ nonce, the
+      replayable device nonce, the key derivation), `ehem_logger_list`
+      (limit 0 / 1..999999999, the device cap, 400 / 404 / 409), the page
+      (`total` = downloadable files, `current` never listed, −1 / NULL),
+      `ehem_logger_get` (exactly 8 hex, the v2 line format, no HMAC chain,
+      409 → STATE "in use"); the 1.x "signature over the raw nonce
+      bytes", "pipe-delimited … chain" and "406" texts are gone. API-GUIDE:
+      the `<ehem/logger.h>` section (heading: the key on all builds, list
+      / get on PPA) and four "Migrating from 1.x" rows (list signature,
+      page members and `total`, key info + proof, get ids / open file /
+      format); docs_coverage green.
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
       tests/integration/test_logger_live.c — `ehem_logger_key` then
       `ehem_logger_key_verify` → `EHEM_OK` (the test's own raw-nonce check
       is replaced); `ehem_logger_list(ctx, 0, 1, …)` → `count` ≤ 1 and
@@ -142,6 +197,27 @@ v2 with per-line signatures (DEV-500), which the header now describes.
       "# Encedo nGINE FW"; an EPA-like module skips list / get with the
       404 noted; differences (for example the format of a file written by
       an older simulator build) are logged in docs/FW-1.3.1-DIFFERENCES.md.
+      — 2026-11-27 (STEP-M14-180): `Encedo nGINE FW v1.3.1-sim`, under the
+      hem.lock. The final tree (after the review fixes): alone on the
+      wolfSSL 5.6.6 build (19:04:09Z) and the OpenSSL 3.0.13 build
+      (19:04:17Z), and inside `EHEM_TEST_REPEAT=1 ./dev test it --virtual`
+      (wolfSSL, 19:04:48-19:16:25Z). Before the fixes, kept as history:
+      alone at 18:02Z and 18:14:35Z (wolfSSL — that library predated the
+      last Ed25519 shim edit) and 18:14:42Z (OpenSSL), and inside both
+      suites (18:15-18:38Z). 2 / 2 every time —
+      the triple 32 / 32 / 64, `nonce_len` 32, `ehem_logger_key_verify` →
+      `EHEM_OK`; `ehem_logger_list(ctx, 0, 1, …)` → `count` 1, `offset` 0,
+      `listed` 1, `total` 4, `oldest` / `newest` / `current` printed; the
+      first id downloads 575 B whose first line is "# Encedo nGINE FW
+      v1.3.2-sim" (a file the earlier sim build wrote — already a v2 header
+      on line 2); `list(4, 1)` empty; the full limit-0 listing (checked
+      from the 18:14Z runs on) holds the 4 ids, never `current`;
+      `ehem_logger_get(current)` → `EHEM_ERR_STATE` /
+      409 "log file in use by the current session, …". The module is
+      PPA-like, so the EPA skip did not apply. Difference-log rows: the
+      labelled proof, the list statistics and limit, the open-file 409 and
+      the older build's file format (the public API only — the test is
+      declared with ehem_add_integration_test now).
 - [ ] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade; the downloaded file's
       second line is a v2 header (type 0, subject `v2`).

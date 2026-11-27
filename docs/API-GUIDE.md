@@ -327,7 +327,10 @@ targets HEM firmware 1.3.x only. Within 2.x:
   `**out` parameter and that its own `ehem_*_free()` releases, and the
   context-owned `ehem_error`) may grow in minors — callers never size it;
   the element struct of an array it points to (`ehem_key_entry`) is
-  indexed by the caller, so it keeps its size;
+  indexed by the caller, so it keeps its size, and so does
+  `ehem_logger_key_info`, which `ehem_logger_key()` hands back but
+  `ehem_logger_key_verify()` also takes as a struct the caller filled
+  (its layout too);
 - `ehem_build_info`, a caller-allocated output struct, keeps its size for
   the whole 2.x line; a new fact takes a `reserved` slot;
 - every other caller-allocated public struct without `abi_size`, input
@@ -678,6 +681,11 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_ext_token()` with an authreply whose `ctx` differs from the request's (another value, missing, added) | accepted by firmware 1.2.2 (`ctx` was only copied) | 401 → `EHEM_ERR_AUTH_FAILED`, the detail naming the `ctx` mismatch; the nonce is not consumed, so the right authreply still redeems | An authenticator echoes the request's `ctx` exactly (none when none was requested) |
 | `ehem_ext_token()` bearer lifetime and failures | the authreply's `exp` verbatim (1.2.2); a token build failure was a 200 without `token` → `EHEM_ERR_PROTOCOL` | `exp` = the authreply's, capped at now + 12 h; absent (or -1) → now + 5 min; any other value ≤ 0 → 401; 406 also for an approved scope that breaks the scope rules (still `EHEM_ERR_AUTH_FAILED`); 500 → `EHEM_ERR_DEVICE` | Nothing for the confirm engine (the cache reads the bearer's own `exp`); an authenticator that wants more than 12 h confirms again |
 | `ehem_storage_unlock()` / `ehem_storage_lock()` disk 2 | accepted (disks 0..2); sent with scope `storage:disk2` | `EHEM_ERR_ARG`, nothing sent: disk 2 exists only on DEBUG firmware builds, whose scope the grammar refuses | Use disk 0 (plaintext) or 1 (encrypted) |
+| `ehem_storage_unlock()` / `ehem_storage_lock()` refusals | firmware 1.2.2: a disk or mode the build does not support → 406 → `EHEM_ERR_DEVICE`; 409 (FLS state, not initialised, formatting) → `EHEM_ERR_DEVICE`; documented as lasting until a lock | firmware 1.3.x: 403 → `EHEM_ERR_SCOPE_DENIED` (no `storage:disk` scope value, role M, a disk digit the build lacks); 409 → `EHEM_ERR_STATE` — unlock: FLS state, not initialised, busy; lock: not initialised, busy (a lock in an FLS state is allowed); an unlock is not lasting — an FLS state, a USB bus reset or a new USB configuration locks disk 1 again | Read `EHEM_ERR_SCOPE_DENIED` from these calls as "this disk / mode is not available"; unlock again after a USB reset or re-plug |
+| `ehem_logger_list()` signature | `ehem_logger_list(ctx, offset, out)` — the device's page of up to 128 ids | `ehem_logger_list(ctx, offset, limit, out)`: `limit` 0 = the device default (sent as `/api/logger/list/<offset>`), else `/api/logger/list/<offset>/<limit>` (the device caps it at 128); an offset or limit above 999999999 → `EHEM_ERR_ARG`, nothing sent | Pass 0 as `limit` for the 1.x behaviour (encedo-hem-tool's `logs` command included) |
+| `ehem_logger_page` members and `total` | `total`, `count`, `ids`; `total` counted every file in the log directory (firmware 1.2.2); a malformed offset was 406 → `EHEM_ERR_DEVICE` | new members `offset`, `listed` (-1 when absent) and `oldest` / `newest` / `current` (8-hex ids, NULL when absent, freed by `ehem_logger_page_free()`; one that is not 8 hex → `EHEM_ERR_PROTOCOL`) after the 1.x ones (a library-allocated struct — never size it); `total` counts the downloadable files only — `log.tmp` and the open file of the current session are never listed, the current id is `current`; a bad offset or limit is the device's 400 → `EHEM_ERR_ARG` | Page until `offset` reaches `total`; take the current session's id from `current` |
+| `ehem_logger_key_info` and the key proof | `uint8_t nonce[EHEM_LOGGER_NONCE_SIZE]` (32 B); `nonce_signed` documented as the Ed25519 signature over the raw nonce; no check in the SDK | `uint8_t nonce[EHEM_LOGGER_NONCE_MAX]` (64 B) followed by `size_t nonce_len` (32 from `ehem_logger_key()`), then `nonce_signed` — the layout changed; firmware 1.3.1 signs `EHEM_LOGGER_KEY_PROOF_LABEL` (`"encedo-logger-key:v1:"`, 21 bytes) followed by the nonce, so a check over the raw nonce always fails; new `ehem_logger_key_verify()` (local: `EHEM_OK`, or `EHEM_ERR_VERIFY_FAILED` "logger key proof does not verify") | Recompile; use `nonce_len` bytes of `nonce`; replace your own raw-nonce Ed25519 check by `ehem_logger_key_verify()` |
+| `ehem_logger_get()` ids, the open file and the format | ids of 1..31 hex digits sent (the device answered 404 for the others); the open file of the current session (FR_LOCKED) → 406 → `EHEM_ERR_DEVICE`; files documented as pipe-delimited records with a per-record signature and an HMAC chain link | exactly 8 hex digits (either case), anything else `EHEM_ERR_ARG`, nothing sent (the device's 400); the open file → 409 → `EHEM_ERR_STATE`, detail "log file in use by the current session"; the body is the v2 format — a `# <firmware name>` line, then lines signed by a per-file key that each header line certifies with the device log key, no HMAC chain | Pass the ids `ehem_logger_list()` returns; read `EHEM_ERR_STATE` from get as "the current session's file" (download it after the next power-up); update log parsers for format v2 |
 | A seeded bearer whose `exp` cannot be read (mobile confirm, `ehem_device_init`) | cached for 3600 s (served past its real expiry until a 401 retry) | cached for 300 s, the firmware's default lifetime; any bearer's `exp` is now read from payloads of any size up to 2048 characters (1.x gave up past 1024 and fell back) | Nothing — fewer stale-bearer 401 retries |
 | Login 401 on a device whose clock is its uptime (RTC not set, `trusted_ts` off) | read as clock drift: one check-in and a second login before `EHEM_ERR_AUTH_FAILED` | `EHEM_ERR_AUTH_FAILED` at once, no check-in (a challenge `exp` below 1631050000 is no drift evidence) | Nothing — a wrong passphrase on such a device costs one login, not two plus a check-in |
 | `ehem_config_info.devid` | `char *devid`, a required field: on a firmware 1.3.x device every `ehem_system_config()` failed `EHEM_ERR_PROTOCOL` "missing required field 'devid'" | **removed** — firmware 1.3.0 dropped `devid` (the full HKDF of the MCU UID, low entropy); the required core is `hostname` + `user`; a `devid` in a reply is ignored | Use `instanceid` (present on an initialised device) as the device identity; code that reads `devid` no longer compiles |
@@ -849,21 +857,26 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_system_attestation`, `ehem_attestation_info`, `ehem_attestation_free` | ATECC attestation material (PPA builds) |
 | `ehem_system_shutdown` | stop network/USB — recovery is a PHYSICAL power-cycle |
 
-### `<ehem/logger.h>` — audit log (PPA builds)
+### `<ehem/logger.h>` — audit log (the key on all builds; list / get on PPA builds)
+
+Every call needs `logger:get` (exact match, any role, TLS not required);
+409 (not initialised / busy) → `EHEM_ERR_STATE`, 403 →
+`EHEM_ERR_SCOPE_DENIED`. No reply of this group carries secret material.
 
 | Symbol | What it is |
 |---|---|
-| `ehem_logger_key`, `ehem_logger_key_info`, `ehem_logger_key_free` | Ed25519 log-signing key + signed nonce |
-| `ehem_logger_list`, `ehem_logger_page`, `ehem_logger_page_free` | log-file id listing |
-| `ehem_logger_get`, `ehem_logger_file_free` | raw log-file download (pipe-delimited records) |
-| `EHEM_LOGGER_KEY_SIZE`, `EHEM_LOGGER_NONCE_SIZE`, `EHEM_LOGGER_SIG_SIZE` | fixed field sizes |
+| `ehem_logger_key`, `ehem_logger_key_info`, `ehem_logger_key_free` | the device log key (Ed25519; the same key as `ehem_config_info.eid_sign`; it certifies the per-file keys of the v2 log) with a device nonce (`nonce_len` 32) signed over `EHEM_LOGGER_KEY_PROOF_LABEL` followed by the nonce — not checked by this call; the device chooses the nonce, so the proof is replayable; a key / nonce / signature that is not 32 / 32 / 64 bytes → `EHEM_ERR_PROTOCOL` |
+| `ehem_logger_key_verify`, `EHEM_LOGGER_KEY_PROOF_LABEL` | local check of the proof (no I/O, no token; both crypto backends): Ed25519 by `key` over the 21-byte ASCII label `"encedo-logger-key:v1:"` (no terminator) followed by `nonce[0 .. nonce_len)` — `EHEM_OK` when valid, else `EHEM_ERR_VERIFY_FAILED`, `http_status` 0, "logger key proof does not verify" (a proof over the raw nonce — firmware 1.2.2 — included); NULL, `nonce_len` 0 or above 64 → `EHEM_ERR_ARG`. It proves that the holder of the private half of `key` signed the nonce under the label — not that `key` belongs to a genuine device (attestation) |
+| `ehem_logger_list`, `ehem_logger_page`, `ehem_logger_page_free` | log-file id listing (PPA): `limit` 0 = the device default (up to 128 ids, `/list/<offset>`), else `/list/<offset>/<limit>` (the device caps it at 128); offset or limit above 999999999 → `EHEM_ERR_ARG`, nothing sent; `total` counts the downloadable files (never `log.tmp` nor the open file of the current session); `offset` / `listed` (-1 when absent), `oldest` / `newest` / `current` (8-hex ids, NULL when absent; not 8 hex → `EHEM_ERR_PROTOCOL`); 400 → ARG, 404 (EPA, listing failure) → NOT_FOUND, 409 → STATE |
+| `ehem_logger_get`, `ehem_logger_file_free` | raw log-file download (PPA): the id is exactly 8 hex digits (either case), else `EHEM_ERR_ARG`, nothing sent; the body verbatim, format v2 — a `# <firmware name>` line, then `<seq>\|<ts>\|<type>\|<result>\|<subject>\|<data>\|<sig>` CRLF lines, each signed by a per-file Ed25519 key that the header line (type 0, subject `v2`) certifies with the device log key; no HMAC chain; the SDK ships no verifier for it; the open file of the current session → 409 → `EHEM_ERR_STATE` ("log file in use by the current session"); 404 → NOT_FOUND |
+| `EHEM_LOGGER_KEY_SIZE`, `EHEM_LOGGER_NONCE_SIZE`, `EHEM_LOGGER_NONCE_MAX`, `EHEM_LOGGER_SIG_SIZE` | field sizes: key 32, the device nonce 32, the nonce capacity 64 (a caller challenge is 32..64 bytes), signature 64 |
 
 ### `<ehem/storage.h>` — USB mass-storage visibility
 
 | Symbol | What it is |
 |---|---|
-| `ehem_storage_unlock` | expose disk N over USB-MSC (the SCOPE carries disk + rw) |
-| `ehem_storage_lock` | hide disk N again |
+| `ehem_storage_unlock` | expose disk 0 (plaintext) or 1 (encrypted) over USB-MSC — the SCOPE carries disk + rw (`storage:disk<N>[:rw]`); any other disk, 2 (DEBUG builds) included → `EHEM_ERR_ARG`, nothing sent; NOT lasting: an FLS state, a USB bus reset or a new USB configuration locks disk 1 again; 403 (no `storage:disk` scope value, role M, a disk digit the build lacks) → `EHEM_ERR_SCOPE_DENIED`, 409 (FLS state, not initialised, busy) → `EHEM_ERR_STATE`, EPA 404 → `EHEM_ERR_NOT_FOUND` |
+| `ehem_storage_lock` | hide disk 0 or 1 again (a locked disk reports no medium, raw `READ(10)` included); allowed in an FLS state; 403 → `EHEM_ERR_SCOPE_DENIED`, 409 (not initialised, busy) → `EHEM_ERR_STATE`, EPA 404 → `EHEM_ERR_NOT_FOUND` |
 
 ## Examples and hem-tool
 

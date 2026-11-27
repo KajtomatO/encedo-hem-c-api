@@ -198,6 +198,19 @@ static ehem_rc fail_http_status(ehem_ctx *ctx, const char *path,
                          path, resp->status, cls);
 }
 
+/* Every record above (and fail_any_401's) starts "<path>: HTTP "; a binding
+ * recognises the route's own answer by that prefix (proto_common.h). */
+#define DEVICE_RECORD_SEP ": HTTP "
+
+bool ehem_proto_device_answered(ehem_ctx *ctx, const char *path, long status)
+{
+    const ehem_error *e = ehem_last_error(ctx);
+    size_t n = strlen(path);
+    return e->http_status == status && strncmp(e->message, path, n) == 0 &&
+           strncmp(e->message + n, DEVICE_RECORD_SEP,
+                   sizeof DEVICE_RECORD_SEP - 1u) == 0;
+}
+
 /*
  * The device request limits (firmware 1.3.x), checked before a token is
  * acquired or anything is sent: a JSON body over MAX_POST_JSON_BODY is

@@ -7,10 +7,10 @@
 # encedo-hem-tool with the tool — M13, 2026-10-28. This directory is added
 # unconditionally since then (tests/CMakeLists.txt).
 
-# REQ-SYS-010: ATTENDED storage unlock/lock probe. Disruptive-gated for its
-# first runs because the v1.2.2 handlers read an uninitialized pointer in
-# their scope check (a hard-fault would self-reset the device); public API +
-# cmocka, declared directly.
+# REQ-SYS-010: storage unlock/lock probe. Disruptive-labelled because a
+# successful unlock exposes the microSD to the host on the device's USB port
+# (the 1.2.2 handlers' uninitialised-pointer read is fixed in 1.3.x); public
+# API + cmocka, declared directly.
 add_executable(test_storage_live test_storage_live.c)
 target_link_libraries(test_storage_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_storage_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)

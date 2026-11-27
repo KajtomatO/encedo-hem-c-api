@@ -2,16 +2,25 @@
  * test_logger_live.c — live audit-log access against the configured live
  * HEM (EHEM_TEST_URL).
  *
- * verifies: REQ-SYS-009 (live: logger key triple fetched AND the nonce
- *           signature VERIFIED locally with the crypto shim's Ed25519 —
- *           proof the device holds the log-signing private key; list page 0
- *           → download the first file → non-empty line-oriented text;
- *           PPA/EPA routing recorded — read from the device's answer, never
- *           presumed: list/get are PPA-only routes, an EPA build answers 404
- *           and the leg skips (OAS 1.3.1 /api/logger/list, x-build PPA))
+ * verifies: REQ-SYS-009 (live: the logger key triple fetched, nonce_len 32;
+ *           list with limit 1 → at most one id, offset / listed / total /
+ *           oldest / newest / current printed; when a downloadable file
+ *           exists the first listed id downloads to a non-empty text body
+ *           starting "# Encedo nGINE FW"; an offset at the end gives an
+ *           empty page; the full listing with the default page (limit 0)
+ *           holds exactly `total` 8-character ids, never the `current`
+ *           one; when the module reports a `current` id, its
+ *           download — the open file of this session — is 409 →
+ *           EHEM_ERR_STATE. PPA/EPA routing is read from the device's
+ *           answer, never presumed: list/get are PPA-only routes, an EPA
+ *           build answers 404 and the leg skips (OAS 1.3.1 /api/logger/list,
+ *           x-build PPA)),
+ *           REQ-SYS-021 (live: the triple verifies with
+ *           ehem_logger_key_verify — the labelled proof of firmware 1.3.1 —
+ *           and a copy with one nonce bit flipped is EHEM_ERR_VERIFY_FAILED)
  *
- * Links the STATIC lib + internal headers (ehem_test_support) for the shim
- * Ed25519 verify — the same exception as test_ecdh_live.
+ * Public API only. The module's log holds whatever its sessions wrote: no
+ * assumption about older files (a short log after a wipe / re-init is fine).
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -24,7 +33,6 @@
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
 #include "ehem/logger.h"
-#include "crypto_shim.h"
 #include "integration_env.h"
 
 static void test_logger_key_signature(void **state)
@@ -32,7 +40,7 @@ static void test_logger_key_signature(void **state)
     (void)state;
     ehem_ctx *ctx = NULL;
     ehem_logger_key_info *info = NULL;
-    int valid = 0;
+    ehem_logger_key_info copy;
     ehem_rc rc;
 
     assert_int_equal(ehem_test_ctx(&ctx), EHEM_OK);
@@ -43,18 +51,39 @@ static void test_logger_key_signature(void **state)
         fail_msg("ehem_logger_key failed: %s (%s)", ehem_rc_str(rc),
                  ehem_last_error(ctx)->message);
     }
+    assert_int_equal((int)info->nonce_len, EHEM_LOGGER_NONCE_SIZE);
 
-    /* The device must prove it holds the log-signing private key: verify
-     * nonce_signed over nonce with the returned public key (shim Ed25519). */
-    rc = ehem_ed25519_verify(info->key, info->nonce, EHEM_LOGGER_NONCE_SIZE,
-                             info->nonce_signed, EHEM_LOGGER_SIG_SIZE, &valid);
-    assert_int_equal(rc, EHEM_OK);
-    assert_true(valid);
-    printf("[test_logger_live] log-signing key Ed25519 nonce proof VERIFIED\n");
+    /* The device must prove it holds the log key: Ed25519 by `key` over
+     * "encedo-logger-key:v1:" followed by the nonce (firmware 1.3.1). */
+    rc = ehem_logger_key_verify(ctx, info);
+    if (rc != EHEM_OK) {
+        fail_msg("ehem_logger_key_verify failed: %s (%s)", ehem_rc_str(rc),
+                 ehem_last_error(ctx)->message);
+    }
+    printf("[test_logger_live] device log key proof (label + device nonce) "
+           "VERIFIED\n");
+
+    /* The same triple with one nonce bit flipped must not verify. */
+    memcpy(&copy, info, sizeof copy);
+    copy.nonce[0] ^= 0x01;
+    rc = ehem_logger_key_verify(ctx, &copy);
+    assert_int_equal(rc, EHEM_ERR_VERIFY_FAILED);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    printf("[test_logger_live] flipped-nonce copy -> %s (%s)\n",
+           ehem_rc_str(rc), ehem_last_error(ctx)->message);
 
     ehem_logger_key_free(info);
     ehem_logout(ctx);
     ehem_ctx_destroy(ctx);
+}
+
+/* The length of the first line of `data` (up to CR / LF or the end). */
+static size_t first_line_len(const uint8_t *data, size_t len)
+{
+    size_t i;
+    for (i = 0; i < len && data[i] != '\r' && data[i] != '\n'; i++) {
+    }
+    return i;
 }
 
 static void test_logger_list_and_get(void **state)
@@ -62,6 +91,7 @@ static void test_logger_list_and_get(void **state)
     (void)state;
     ehem_ctx *ctx = NULL;
     ehem_logger_page *page = NULL;
+    ehem_logger_page *end = NULL;
     uint8_t *data = NULL;
     size_t len = 0;
     ehem_rc rc;
@@ -69,12 +99,12 @@ static void test_logger_list_and_get(void **state)
     assert_int_equal(ehem_test_ctx(&ctx), EHEM_OK);
     assert_int_equal(ehem_login(ctx, ehem_test_passphrase()), EHEM_OK);
 
-    rc = ehem_logger_list(ctx, 0, &page);
+    rc = ehem_logger_list(ctx, 0, 1, &page);
     if (rc == EHEM_ERR_NOT_FOUND) {
-        /* EPA build (or zero logs): recorded, skipped — the build is read
-         * from this answer, not presumed (REQ-TEST-009). */
-        printf("[test_logger_live] list → NOT_FOUND (EPA build or no logs) — "
-               "recorded for REQ-SYS-009\n");
+        /* EPA build: recorded, skipped — the build is read from this
+         * answer, not presumed (REQ-TEST-009). */
+        printf("[test_logger_live] list -> NOT_FOUND (EPA build: no "
+               "listing) - recorded for REQ-SYS-009\n");
         ehem_logout(ctx);
         ehem_ctx_destroy(ctx);
         skip();
@@ -84,38 +114,112 @@ static void test_logger_list_and_get(void **state)
         fail_msg("ehem_logger_list failed: %s (%s)", ehem_rc_str(rc),
                  ehem_last_error(ctx)->message);
     }
-    printf("[test_logger_live] list: total=%lld page_count=%u first=%s\n",
-           (long long)page->total, (unsigned)page->count,
-           page->count > 0 ? page->ids[0] : "(none)");
-    assert_true(page->total >= 1);   /* the suite's own audit events exist */
-    assert_true(page->count >= 1);
+    printf("[test_logger_live] list(0, 1): offset=%ld listed=%ld total=%ld "
+           "count=%u first=%s oldest=%s newest=%s current=%s\n",
+           (long)page->offset, (long)page->listed, (long)page->total,
+           (unsigned)page->count, page->count > 0 ? page->ids[0] : "(none)",
+           page->oldest != NULL ? page->oldest : "(absent)",
+           page->newest != NULL ? page->newest : "(absent)",
+           page->current != NULL ? page->current : "(absent)");
+    /* limit 1: at most one id; the statistics agree with the page (the
+     * OAS requires offset / listed — an absent one reads -1 and fails). */
+    assert_true(page->count <= 1);
+    assert_true(page->offset == 0);
+    assert_true(page->listed == (int64_t)page->count);
+    assert_true(page->total >= (int64_t)page->count);
 
-    rc = ehem_logger_get(ctx, page->ids[0], &data, &len);
-    if (rc == EHEM_ERR_DEVICE &&
-        ehem_last_error(ctx)->http_status == 406) {
-        /* FR_LOCKED: the newest file is the currently-open log — recorded;
-         * try the next one when available. */
-        printf("[test_logger_live] get %s → 406 FR_LOCKED (current log)\n",
-               page->ids[0]);
-        if (page->count > 1) {
-            rc = ehem_logger_get(ctx, page->ids[1], &data, &len);
+    if (page->total > 0) {
+        assert_int_equal((int)page->count, 1);
+        assert_non_null(page->oldest);
+        assert_non_null(page->newest);
+        rc = ehem_logger_get(ctx, page->ids[0], &data, &len);
+        if (rc != EHEM_OK) {
+            fail_msg("ehem_logger_get(%s) failed: %s (%s)", page->ids[0],
+                     ehem_rc_str(rc), ehem_last_error(ctx)->message);
         }
+        assert_true(len >= 17);
+        assert_memory_equal(data, "# Encedo nGINE FW", 17);
+        assert_non_null(memchr(data, '|', len));
+        {
+            size_t l1 = first_line_len(data, len);
+            const uint8_t *second = data + l1;
+            size_t rest = len - l1;
+            while (rest > 0 && (*second == '\r' || *second == '\n')) {
+                second++;
+                rest--;
+            }
+            printf("[test_logger_live] get %s: %u bytes; first line: %.*s; "
+                   "second line starts: %.*s\n", page->ids[0], (unsigned)len,
+                   (int)l1, (const char *)data,
+                   (int)(first_line_len(second, rest) < 24
+                             ? first_line_len(second, rest) : 24),
+                   (const char *)second);
+        }
+        ehem_logger_file_free(data);
+        data = NULL;
+    } else {
+        printf("[test_logger_live] no downloadable file (total 0) - the "
+               "download leg has nothing to fetch\n");
     }
-    if (rc != EHEM_OK) {
-        fail_msg("ehem_logger_get failed: %s (%s)", ehem_rc_str(rc),
-                 ehem_last_error(ctx)->message);
-    }
-    assert_true(len > 0);
-    /* FINDING (2026-07-18, device > doc): records are PIPE-DELIMITED lines
-     * ("seq|ts|type|result|…|sig|chain", base64url fields) under a
-     * "# Encedo nGINE FW …" header — NOT the doc's "JSON-like record per
-     * line". Recorded in REQ-SYS-009; assert the real shape. */
-    assert_non_null(memchr(data, '|', len));
-    assert_memory_equal(data, "# Encedo", 8);
-    printf("[test_logger_live] get: %u bytes; first line: %.60s...\n",
-           (unsigned)len, (const char *)data);
 
-    ehem_logger_file_free(data);
+    /* An offset at the end is an empty page. */
+    rc = ehem_logger_list(ctx, (size_t)page->total, 1, &end);
+    if (rc != EHEM_OK) {
+        fail_msg("ehem_logger_list(total, 1) failed: %s (%s)",
+                 ehem_rc_str(rc), ehem_last_error(ctx)->message);
+    }
+    assert_int_equal((int)end->count, 0);
+    assert_true(end->offset == page->total);
+    printf("[test_logger_live] list(%ld, 1): count=%u listed=%ld\n",
+           (long)page->total, (unsigned)end->count, (long)end->listed);
+    ehem_logger_page_free(end);
+    end = NULL;
+
+    /* The whole listing with the device's default page (limit 0): `total`
+     * ids in all, none of them the open file of this session. */
+    {
+        size_t offset = 0, pages = 0, i;
+        while (offset < (size_t)page->total && pages < 100) {
+            rc = ehem_logger_list(ctx, offset, 0, &end);
+            if (rc != EHEM_OK) {
+                fail_msg("ehem_logger_list(%u, 0) failed: %s (%s)",
+                         (unsigned)offset, ehem_rc_str(rc),
+                         ehem_last_error(ctx)->message);
+            }
+            assert_true(end->count > 0);
+            assert_true(end->count <= 128);
+            for (i = 0; i < end->count; i++) {
+                assert_int_equal((int)strlen(end->ids[i]), 8);
+                if (page->current != NULL) {
+                    assert_string_not_equal(end->ids[i], page->current);
+                }
+            }
+            offset += end->count;
+            pages++;
+            ehem_logger_page_free(end);
+            end = NULL;
+        }
+        assert_true(offset == (size_t)page->total);
+        printf("[test_logger_live] full listing (limit 0): %u ids in %u "
+               "page(s), the current id not among them\n",
+               (unsigned)offset, (unsigned)pages);
+    }
+
+    /* The current session's file is open for writing: 409 → STATE. */
+    if (page->current != NULL) {
+        rc = ehem_logger_get(ctx, page->current, &data, &len);
+        printf("[test_logger_live] get current %s -> %s http=%ld (%s)\n",
+               page->current, ehem_rc_str(rc),
+               ehem_last_error(ctx)->http_status,
+               ehem_last_error(ctx)->message);
+        assert_int_equal(rc, EHEM_ERR_STATE);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+        assert_null(data);
+    } else {
+        printf("[test_logger_live] no `current` id (this session's file has "
+               "no time name yet) - the open-file 409 is not probed\n");
+    }
+
     ehem_logger_page_free(page);
     ehem_logout(ctx);
     ehem_ctx_destroy(ctx);

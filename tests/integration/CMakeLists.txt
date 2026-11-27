@@ -94,14 +94,12 @@ target_compile_options(test_ext_login_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_ext_login_live COMMAND test_ext_login_live)
 set_tests_properties(test_ext_login_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
-# REQ-SYS-009: live logger — key triple + shim Ed25519 nonce verification,
-# list → get round-trip. Internal-linking (crypto shim verify).
-add_executable(test_logger_live test_logger_live.c)
-target_link_libraries(test_logger_live PRIVATE ehem_test_support cmocka::cmocka)
-target_include_directories(test_logger_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
-target_compile_options(test_logger_live PRIVATE ${EHEM_WARNING_FLAGS})
-add_test(NAME test_logger_live COMMAND test_logger_live)
-set_tests_properties(test_logger_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+# REQ-SYS-009, REQ-SYS-021: live logger — the key triple checked with
+# ehem_logger_key_verify (the labelled proof; a flipped copy fails), list with
+# limit 1 and its statistics → get of the first file, the open current file's
+# 409. Public API only (the 1.x test linked the internal shim for its own
+# raw-nonce check).
+ehem_add_integration_test(test_logger_live SOURCES test_logger_live.c)
 
 # REQ-KEY-009: live derive — the firmware 1.3.x HKDF-SHA512 pipeline
 # reproduced byte for byte (ECDH and HMAC parents, salt, ext_kid peer,

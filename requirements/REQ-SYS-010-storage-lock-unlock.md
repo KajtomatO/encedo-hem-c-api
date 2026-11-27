@@ -80,7 +80,7 @@ successful unlock exposes the card to whatever host holds the USB port
 only).
 
 **Acceptance criteria:**
-- [ ] Rev 3 (unit, tests/unit/test_logger_storage.c): unlock(0,false)
+- [x] Rev 3 (unit, tests/unit/test_logger_storage.c): unlock(0,false)
       requests scope `storage:disk0`, unlock(1,true) → `storage:disk1:rw`,
       lock(1) → `storage:disk1` (scope asserted via the recorded
       challenge/eJWT or the auth seam); plain paths; empty-200 → OK;
@@ -93,16 +93,56 @@ only).
       route's empty 200 and an empty 204 → `EHEM_OK` (plain paths, scopes
       `storage:disk0` / `storage:disk1`); a token-less login 200 or an
       empty challenge → the login's `EHEM_ERR_PROTOCOL` / 200, the route
-      never sent.
-- [ ] Rev 3: include/ehem/storage.h documents disk 0..1, the 403
+      never sent. — 2026-11-27 (STEP-M14-180, the rest):
+      `test_storage_scope_composition` (unchanged, green — the three
+      scopes, plain paths, one token per scope);
+      `test_storage_errors_and_guards` — disks 2, 3 and −1 through
+      unlock (read-only and `:rw`) and lock → ARG / 0 "storage/unlock:
+      disk must be 0..1" / "storage/lock: …", zero requests; then unlock
+      403 → SCOPE_DENIED / 403 naming `storage:disk0`, 409 → STATE / 409,
+      404 → NOT_FOUND / 404 on one token (5 requests; the 1.x 406 case
+      removed); `test_storage_lock_statuses` — lock(1) 403 →
+      SCOPE_DENIED, 409 → STATE, path `/api/storage/lock`, scope
+      `storage:disk1`; test_arg_refusal `test_storage_refusals` (disk 2 /
+      −1 for both calls). Mutation: disk 2 accepted → killed
+      (step-m14-180/mut/mut.log).
+- [x] Rev 3: include/ehem/storage.h documents disk 0..1, the 403
       refusals, the FLS rules (lock allowed, unlock refused), "not
       lasting" and the READ(10) fix; the uninitialised-`sub` caution and
       the "406" text are gone; tests/disruptive/test_storage_live.c
-      comments follow.
-- [ ] Live (disruptive, on the virtual HEM — re-prove on fw 1.3.1,
+      comments follow. — 2026-11-27 (STEP-M14-180): storage.h — file
+      comment (no medium for a locked disk, raw READ(10) included; the
+      first `storage:disk` value, role M; disks 0 / 1, disk 2 DEBUG-only
+      and refused before I/O), unlock (not lasting: FLS, USB reset, new
+      configuration; 403 → SCOPE_DENIED for scope / role M / disk digit;
+      409 → STATE incl. FLS), lock (allowed in FLS; 409 only not
+      initialised / busy); no "406" left in storage.h (the 1.x → 2.0
+      change is the API-GUIDE "Migrating from 1.x" storage-refusals row);
+      src/proto_storage.c header — the uninitialised-`sub` caution
+      replaced by the 1.3.1 refusal table; test_storage_live.c and
+      tests/disruptive/CMakeLists.txt — the label kept for the USB
+      exposure only, the 1.2.2 bug recorded as history.
+- [x] Live (disruptive, on the virtual HEM — re-prove on fw 1.3.1,
       virtual HEM): unlock disk 0 read-only → `EHEM_OK`; status green
       mid-unlock; lock → `EHEM_OK`; on an EPA-like module both skip with
-      the 404 noted.
+      the 404 noted. — 2026-11-27 (STEP-M14-180): two runs on the virtual
+      HEM (`Encedo nGINE FW v1.3.1-sim`), each under the hem.lock,
+      `EHEM_ALLOW_DISRUPTIVE=1 ctest -R '^test_storage_live$'` on the gcc /
+      wolfSSL build with the VIRTUAL_* credentials mapped: 19:04:25-19:04:32Z
+      on the final tree after the review fixes (scratchpad
+      step-m14-180/live/final/storage_disruptive.log — the proof of the
+      final tree), and 18:14:50-18:14:57Z before them
+      (step-m14-180/live/storage_disruptive.log; the storage code was
+      already final, only the unrelated Ed25519 shim object of that
+      library predated its last edit). Both 2 / 2:
+      `test_storage_unlock_lock_ro` unlock disk 0 read-only →
+      `EHEM_OK` / 0, `ehem_system_status` OK mid-unlock, lock disk 0 →
+      `EHEM_OK`; `test_storage_rw_scope_variant` unlock with
+      `storage:disk0:rw` → `EHEM_OK`, re-lock → `EHEM_OK`. The routes are
+      present (PPA-like), so the EPA skip did not apply; the sim has no USB
+      host — the run proves the API path only (the attended USB check is
+      STEP-M14-310's); docs/FW-1.3.1-DIFFERENCES.md row "storage/unlock,
+      storage/lock on the sim".
 - [x] ~~OPEN~~ **DECIDED (2026-07-18):** the live test STAYS
       `disruptive`-labeled, two reasons recorded: (1) the handler UB
       remains UB — clean runs today do not make it safe against firmware

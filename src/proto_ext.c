@@ -94,17 +94,6 @@ static ehem_rc ctx_note_check(ehem_ctx *ctx, const char *what,
     return EHEM_OK;
 }
 
-/* True when the last failure is the device's own answer `status` to `path`
- * (a device-table record, "<path>: HTTP <status>...") — not a status met on
- * the way there (the login of the ensure-token path, a recovery check-in). */
-static bool device_answered(ehem_ctx *ctx, const char *path, long status)
-{
-    const ehem_error *e = ehem_last_error(ctx);
-    size_t n = strlen(path);
-    return e->http_status == status && strncmp(e->message, path, n) == 0 &&
-           strncmp(e->message + n, ": HTTP ", 7) == 0;
-}
-
 /* Copy REQUIRED string field `key` of `root` into *dst; on a missing field
  * records PROTOCOL detail, on alloc failure NOMEM. Returns EHEM_OK or the
  * failure rc (caller cleans up). */
@@ -294,7 +283,7 @@ ehem_rc ehem_ext_validate(ehem_ctx *ctx, const char *pid_b64,
          * implements: REQ-AUTH-006 (the validate 401 / 409 / 406 / 400 /
          *             500) */
         static const char path[] = "/api/auth/ext/validate";
-        if (device_answered(ctx, path, 401)) {
+        if (ehem_proto_device_answered(ctx, path, 401)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_AUTH_FAILED, 401, NULL,
                                  "%s: HTTP 401 (reply rejected - its JWT "
                                  "(signature, alg, exp, nbf) or its jti "
@@ -302,27 +291,27 @@ ehem_rc ehem_ext_validate(ehem_ctx *ctx, const char *pid_b64,
                                  "again with ehem_ext_init); refused again "
                                  "after one re-login and resend)", path);
         }
-        if (device_answered(ctx, path, 409)) {
+        if (ehem_proto_device_answered(ctx, path, 409)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_STATE, 409, NULL,
                                  "%s: HTTP 409 (authenticator key already "
                                  "paired, key storage full or not ready, or "
                                  "the device is busy / not initialised / in "
                                  "a self-test failure state)", path);
         }
-        if (device_answered(ctx, path, 406)) {
+        if (ehem_proto_device_answered(ctx, path, 406)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_DEVICE, 406, NULL,
                                  "%s: HTTP 406 (storing the authenticator "
                                  "key failed (flash write or repository "
                                  "read))", path);
         }
-        if (device_answered(ctx, path, 400)) {
+        if (ehem_proto_device_answered(ctx, path, 400)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 400, NULL,
                                  "%s: HTTP 400 (reply rejected (pid, label, "
                                  "epk claim or authenticator key); a bad epk "
                                  "claim is detected after the key was "
                                  "stored - check the EXTAID keys)", path);
         }
-        if (device_answered(ctx, path, 500)) {
+        if (ehem_proto_device_answered(ctx, path, 500)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_DEVICE, 500, NULL,
                                  "%s: HTTP 500 (device failure during the "
                                  "import or the reply; the authenticator key "
@@ -665,7 +654,7 @@ ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
          * the table's EHEM_ERR_DEVICE.
          * implements: REQ-AUTH-007 (the ext/token 401 / 406 / 500) */
         static const char path[] = "/api/auth/ext/token";
-        if (device_answered(ctx, path, 401)) {
+        if (ehem_proto_device_answered(ctx, path, 401)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_AUTH_FAILED, 401, NULL,
                                  "auth/ext/token: reply JWT rejected (401 - "
                                  "bad signature, expired, replayed nonce, or "
@@ -673,7 +662,7 @@ ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
                                  "request's (the reply nonce is not consumed "
                                  "then))");
         }
-        if (device_answered(ctx, path, 406)) {
+        if (ehem_proto_device_answered(ctx, path, 406)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_AUTH_FAILED, 406, NULL,
                                  "auth/ext/token: reply not acceptable (406 - "
                                  "unknown authenticator, unsupported scheme, "
@@ -681,7 +670,7 @@ ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
                                  "or the approved scope breaks the scope "
                                  "rules)");
         }
-        if (device_answered(ctx, path, 500)) {
+        if (ehem_proto_device_answered(ctx, path, 500)) {
             return ehem_ctx_fail(ctx, EHEM_ERR_DEVICE, 500, NULL,
                                  "%s: HTTP 500 (the device could not issue "
                                  "the token)", path);

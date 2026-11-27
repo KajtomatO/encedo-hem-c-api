@@ -165,8 +165,10 @@ void ehem_serial_hex(const uint8_t *serial, size_t len, char *out, size_t cap);
  *
  * Every function distinguishes "the crypto ran and the signature does not
  * match" (EHEM_OK with *valid_out = 0 — also an ECDSA r or s of 0 or not
- * below the group order) from "the inputs could not be processed"
- * (EHEM_ERR_PROTOCOL: unparseable point, engine failure). EHEM_ERR_ARG on
+ * below the group order, and the Ed25519 inputs named at
+ * ehem_ed25519_verify) from "the inputs could not be processed"
+ * (EHEM_ERR_PROTOCOL: an unparseable ECDSA point, Ed448's malformed inputs
+ * on wolfSSL — see ehem_ed448_verify — an engine failure). EHEM_ERR_ARG on
  * NULL buffers (msg may be NULL only when msg_len is 0), an ECDSA sig_len
  * other than 2 x the curve size (a DER signature included) or, for
  * Ed25519 / Ed448, a sig_len other than 64 / 114.
@@ -192,15 +194,25 @@ ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
                           const uint8_t *sig, size_t sig_len,
                           int *valid_out);
 
+/* Ed25519 pure RFC 8032. A `pub` that does not decode to a curve point and an
+ * S (the signature's second half) not below the group order are clean
+ * mismatches (EHEM_OK, *valid_out 0) on both backends — no signature
+ * verifies under either; EHEM_ERR_PROTOCOL is an engine failure only. The
+ * library's own caller is ehem_logger_key_verify (REQ-SYS-021). */
 ehem_rc ehem_ed25519_verify(const uint8_t pub[EHEM_ED25519_PUB_SIZE],
                             const uint8_t *msg, size_t msg_len,
                             const uint8_t *sig, size_t sig_len,
                             int *valid_out);
 
-/* Ed448 pure RFC 8032 (public 57 bytes, signature 114 bytes). Same tri-state
- * contract as ehem_ed25519_verify; a wolfSSL build without HAVE_ED448 reports
- * EHEM_ERR_UNSUPPORTED (NOT_COMPILED_IN). Both the Debian and MSYS2 builds
- * ship HAVE_ED448, so that path is a guard for exotic builds only. */
+/* Ed448 pure RFC 8032 (public 57 bytes, signature 114 bytes). The same
+ * argument and size contract as ehem_ed25519_verify, but malformed input is
+ * NOT folded: a `pub` that is not a curve point or an S not below the group
+ * order is EHEM_ERR_PROTOCOL on wolfSSL and a clean mismatch (EHEM_OK,
+ * *valid_out 0) on OpenSSL — the backends disagree there (no library caller
+ * today; fold it as ehem_ed25519_verify does before one relies on it). A
+ * wolfSSL build without HAVE_ED448 reports EHEM_ERR_UNSUPPORTED
+ * (NOT_COMPILED_IN). Both the Debian and MSYS2 builds ship HAVE_ED448, so
+ * that path is a guard for exotic builds only. */
 ehem_rc ehem_ed448_verify(const uint8_t pub[EHEM_ED448_PUB_SIZE],
                           const uint8_t *msg, size_t msg_len,
                           const uint8_t *sig, size_t sig_len,
