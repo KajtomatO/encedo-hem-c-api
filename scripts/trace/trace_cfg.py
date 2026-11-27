@@ -8,18 +8,18 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-110 DONE — ehem_key_update field by field. ehem_key_update(ctx, kid, label, "
-    "descr_op, descr, descr_len): label NULL keeps the label, ehem_key_descr_op KEEP / SET / REMOVE (REMOVE sends "
-    "descr \"\"), nothing to change → EHEM_ERR_ARG before any I/O; success is the update route's own 2xx; 404 → "
-    "NOT_FOUND, 409 (a system record, a descr on a pairing record) → STATE. Proof: ./dev ci gcc + clang 42/42 on "
-    "both backends, ASan 42/42, the gates, MinGW -fsyntax-only, mutants killed; the virtual HEM: "
-    "test_update_import_live 5/5 and the pairing-record leg of test_ext_pair_live, the live suite 20 pass / 3 "
-    "fail. One simulator difference logged: an updated record keeps its list position on the virtual HEM (the OAS "
-    "and the firmware source move it to the end) — STEP-M14-310 settles it. Found in review: ehem_key_delete, "
-    "ehem_system_reboot / shutdown and the storage calls read a token-less login 200 as success — fixed in the "
-    "inserted STEP-M14-195. Status change: REQ-KEY-007 → verified. STEP-M14-210 is in doing (its own worktree). "
-    "Same day, earlier: STEP-M14-190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and "
-    "the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-195 DONE — an inserted chore fixing a 1.x defect found in the STEP-M14-110 "
+    "review: ehem_key_delete, ehem_system_reboot, ehem_system_shutdown and the storage lock / unlock calls read "
+    "EHEM_ERR_PROTOCOL with http_status 200 as success, so a login whose token POST answered 200 without a token "
+    "returned EHEM_OK and the operation was never sent. All four now read the route's own reply status "
+    "(ehem_proto_request_any_2xx): a 2xx from the route, with or without a body, is success; reboot / shutdown "
+    "drop the token cache only then. Proof: ./dev ci gcc + clang 44/44 on both backends, ASan 44/44, the gates, "
+    "MinGW -fsyntax-only, nine mutants killed (the 1.x sources fail the new cases); the virtual HEM: "
+    "test_keymgmt_mutate_live 4/4 and test_hmac_live 5/5 (cleanup through the new delete path). No status change; "
+    "REQ-SYS-008 rev bump (its success bullet, record only) and REQ-SYS-005 criterion 1 ticked (a records gap "
+    "since M7; criteria 2 and 3 carried by STEP-M14-300). STEP-M14-210 is in doing (its own worktree). Same day, "
+    "earlier: STEP-M14-110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the "
+    "decomposition (below).)"
 )
 
 TOTALS_NOTE = (

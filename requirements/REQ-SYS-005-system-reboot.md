@@ -3,7 +3,7 @@ id: REQ-SYS-005
 title: Binding for /api/system/reboot (pulled forward from M7 for cert install)
 status: verified
 priority: should
-revision: 2   # 2026-11-26 (M14): record only — the firmware 1.3.1 facts (409 also during the post-init disk format, checked before the token; exact scopes; DEV-517 reset-counter fix; a renewed certificate still applies only after a reboot) and the 2.0 status mapping (REQ-API-013: 409 → EHEM_ERR_STATE) are recorded; editorial: the statement's two SHALLs are joined into one sentence and the scope paragraph says "requests" (same obligations), and the "pulled forward" paragraph carries the **Rationale** heading; no meaning change, status kept
+revision: 3   # 2026-11-27 (STEP-M14-195 done, lead): record only — criterion 1 ticked on STEP-M14-195's unit evidence (the box had stayed open since M7 although the status was verified — a records gap); criteria 2 and 3 are carried to the RC gate STEP-M14-300; status unchanged. Rev 2:2026-11-26 (M14): record only — the firmware 1.3.1 facts (409 also during the post-init disk format, checked before the token; exact scopes; DEV-517 reset-counter fix; a renewed certificate still applies only after a reboot) and the 2.0 status mapping (REQ-API-013: 409 → EHEM_ERR_STATE) are recorded; editorial: the statement's two SHALLs are joined into one sentence and the scope paragraph says "requests" (same obligations), and the "pulled forward" paragraph carries the **Rationale** heading; no meaning change, status kept
 source: user decision 2026-07-16 (cert-install needs reboot-to-apply); encedo-hem-api-doc system/reboot.md; encedo-hem-python-api system.py (token invalidation semantics); rev 2 2026-11-26 (M14, record only — §6.2 approved by the user: 'I accept all of them'): the M14 system study 2026-11-26 (item reboot: SDK src/proto_system.c:736-764 unchanged); OAS 1.3.1 216-221 (tokens die with the per-boot session key), 544-547 (DEV-517: API reboots clear the bootloader reset counter), 1949 and 2298-2299 (a renewed / installed certificate is used after a reboot), 3858-3895 (`GET /api/system/reboot`: busy 409 first incl. the disk format 3869-3871, exact `system:config` / `system:upgrade` / `system:shutdown`, any role, no token on an uninitialised device, 200 + `Connection: close`, restart ~2 s, DEV-517 3879-3886) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:3398 (`api_get_system_reboot`), Firmware/src/httpsd.c:680-686 (an initialised device loads its TLS certificate from the key storage at start) at tag 1.3.1; REQ-API-013 (decision D2)
 depends_on: ["REQ-AUTH-003"]
 supersedes: null
@@ -52,10 +52,11 @@ upgrade, diag, selftest) stays in M7.
 cert-install works with a single scope acquisition.
 
 **Acceptance criteria:**
-- [ ] Sends authenticated GET with scope `system:config`; drops the token
+- [x] Sends authenticated GET with scope `system:config`; drops the token
       cache on success (fake-transport unit test: a subsequent
       authenticated call re-acquires). — 2026-11-27 (STEP-M14-195, a
-      chore: evidence appended, the box left for the lead):
+      chore: evidence appended; ticked by the lead at the done commit —
+      a records gap since the M7 status `verified` with no box ticked):
       test_config `test_reboot_empty_200_drops_cache` (GET
       `/api/system/reboot` with a bearer; the next `system:config`
       acquisition logs in again — 5 requests) and
