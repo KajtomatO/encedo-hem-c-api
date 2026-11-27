@@ -2,7 +2,7 @@
 id: STEP-M14-310
 title: "Physical validation (attended) — the physical HEM upgraded to 1.3.1, wiped over http:// and initialised again, TLS re-provisioned, the full live and disruptive suites and the attended init / wipe runs on it, the cloud paths; fixes as STEP-M14-311, 312, … and further rcs as needed"
 milestone: M14
-implements: ["REQ-SYS-013", "REQ-NET-005", "REQ-TEST-008", "REQ-TEST-009", "REQ-API-013", "REQ-NET-007", "REQ-SYS-001", "REQ-SYS-002", "REQ-SYS-004", "REQ-SYS-015", "REQ-OPS-003", "REQ-OPS-005", "REQ-OPS-008", "REQ-AUTH-009", "REQ-OPS-006", "REQ-OPS-001", "REQ-AUTH-014", "REQ-AUTH-010", "REQ-TEST-004", "REQ-OPS-007", "REQ-OPS-014", "REQ-SYS-016", "REQ-SYS-017", "REQ-SYS-014", "REQ-SYS-022", "REQ-OPS-011", "REQ-OPS-012", "REQ-OPS-010", "REQ-AUTH-011"]
+implements: ["REQ-SYS-013", "REQ-NET-005", "REQ-TEST-008", "REQ-TEST-009", "REQ-API-013", "REQ-NET-007", "REQ-SYS-001", "REQ-SYS-002", "REQ-SYS-004", "REQ-SYS-015", "REQ-OPS-003", "REQ-OPS-005", "REQ-OPS-008", "REQ-AUTH-009", "REQ-OPS-006", "REQ-OPS-001", "REQ-AUTH-014", "REQ-AUTH-010", "REQ-TEST-004", "REQ-OPS-007", "REQ-OPS-014", "REQ-SYS-016", "REQ-SYS-017", "REQ-SYS-014", "REQ-SYS-022", "REQ-OPS-011", "REQ-OPS-012", "REQ-OPS-010", "REQ-AUTH-011", "REQ-OPS-004", "REQ-OPS-013"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#9-testing-policy"]
 depends_on: ["STEP-M14-300"]
@@ -135,3 +135,4 @@ procedure (the user tags), and the affected suites re-run on the unit.
 - [ ] REQ-OPS-011 / REQ-OPS-012 (carried from STEP-M14-210): kdf and otp on the upgraded unit, incl. the firmware's integer printing of a step above 2^31 (cJSON PRINT_ONLY_INTEGERS — the SDK refuses a step that does not match the request; the difference-log row).
 - [ ] REQ-OPS-010 (carried from STEP-M14-200): 8193 bytes from ehem_random on the upgraded unit (two requests), and the no-token draw on the freshly wiped unit (the attended-runs item).
 - [ ] REQ-AUTH-011 (carried from STEP-M14-140): the attended init of the upgraded unit with a policy, the PPA disk format watched through ehem_system_status until `format` is `done`, a second init → STATE (the REQ's physical criterion).
+- [ ] REQ-OPS-004 / REQ-OPS-013 (carried from STEP-M14-170): test_ecdh_live's policy-off branch — a plain mode-ECDH key without alg → EHEM_ERR_SCOPE_DENIED with the raw_ecdh_enabled / ECDH_RAW hint — on a module initialised WITHOUT raw_ecdh_enabled (the local hem-playground module of STEP-M14-280 with policy [] is acceptable; the test reads the policy and takes the branch by itself); ehem_ecdh_hkdf working there without the policy; then the physical criteria (X25519 cross-check, full-length Z, HKDF on the upgraded unit).

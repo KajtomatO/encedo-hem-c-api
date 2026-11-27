@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-060", "STEP-M14-080"]
 evidence:
-  commits: []
+  commits: ["23acda2", "f2819a5"]   # start; the implementation (ECDH on 1.3.1 and ehem_ecdh_hkdf; cherry-picked from m14/170); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, unit (fake transport), ehem_ecdh (`verifies: REQ-OPS-004`, REQ-API-013): tests/unit/test_ecdh.c 6/6 — test_ecdh_ext_kid_body / test_ecdh_pubkey_and_alg_body (the 1.x bodies byte-exact), test_ecdh_arg_guards (the 1.x guards plus pubkey_len 68 asserted, `HKDF-SHA2-256` (ext_kid), `HKDF-SHA2-512` (pubkey), \"HKDF-SHA3-256\" → ARG / 0 with zero transport calls, the detail naming ehem_ecdh_hkdf), test_ecdh_device_errors (400 → ARG, 404 → NOT_FOUND, 406 → DEVICE, 409 → STATE, 500 → DEVICE, each with its http_status, no device_payload and no hint; a 403 to alg NULL → SCOPE_DENIED / 403 whose detail is the table's plus \"; raw ECDH needs device policy raw_ecdh_enabled or a key created with mode ECDH_RAW\"; a 403 to alg SHA2-256 → SCOPE_DENIED / 403 without raw_ecdh_enabled / ECDH_RAW), new test_ecdh_full_length_decode (66 / 48 / 56 / 32-byte raw replies decode intact), test_ecdh_protocol_errors (unchanged)."
     - "2026-11-27, unit (fake transport), ehem_ecdh_hkdf (`verifies: REQ-OPS-013`, REQ-API-013): new tests/unit/test_ecdh_hkdf.c 9/9 (registered with ehem_add_unit_test) — test_hkdf_pubkey_two_items_body (`{\"kid\":…,\"pubkey\":\"AQID\",\"alg\":\"HKDF-SHA2-256\",\"hkdf_args\":[{\"hkdf_salt\":\"AQID\",\"hkdf_ctx\":\"CgsM\",\"hkdf_len\":40},{}]}`, the 40 + 32 B reply decoded in order, count 2, slots 2..7 NULL / 0; ehem_hkdf_outputs_free(NULL)), test_hkdf_ext_kid_one_item_body (`{…,\"ext_kid\":…,\"alg\":\"HKDF-SHA2-384\",\"hkdf_args\":[{\"hkdf_ctx\":\"ZW5jZWRv\"}]}` — \"encedo\" sent, the 48-byte default), test_hkdf_eight_items_body (eight items with every member omitted at length 0, non-NULL pointers of length 0 included; the whole body asserted; 64 / 64 / 16 / 128 / 64 / 64 / 64 / 17 B in order), test_hkdf_eight_full_items (8 × 128-byte salt and info, len 128 → a 3.0-3.5 KB body sent; 8 × 128 B back), test_hkdf_arg_guards (NULL ctx / kid / items / out, malformed kid / ext_kid, both / neither peer, pubkey_len 0 / 68, a NULL pubkey with a length, alg NULL / SHA2-256 / HKDF-SHA3-256 / \"\" / hkdf-sha2-256, 0 and 9 items, per item len 15 / 129, salt / info 129, NULL salt / info with a length, info \"encedo-x\" / \"encedo-\" — each as the third of three items, the detail naming items[2] —, an http:// context → ARG / 0, *out reset to NULL, zero requests), test_hkdf_reply_protocol (1 / 3 outputs and [] for 2 items, the second output 31 / 33 B, unpadded base64, a numeric entry, a string or missing hkdf, ecdh instead of and beside hkdf → PROTOCOL / 200; malformed and non-object → PROTOCOL / 0; *out NULL, no payload), test_hkdf_default_lengths (len 0 → 32 / 48 / 64 accepted, 64 / 32 / 48 refused), test_hkdf_device_statuses (400 / 403 / 404 / 406 / 409 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / DEVICE / STATE / DEVICE, http_status, no payload, no raw hint), test_hkdf_after_get_no_second_token (4 requests, the same Authorization)."
@@ -253,7 +253,7 @@ in help text (`c/src/keytypes.c:54,60`). Record for their pin bumps.
       0 warning lines; MinGW 10/10 clean (the two sources plus crypto.h
       alone, the changed tests and crypto_ref files); evidence.tests 5;
       the same results after the review fix (crypto.h comment), evidence.tests 7.
-- [ ] `./dev test it --virtual` (serialised: no `-j`, no concurrent run on the
+- [x] `./dev test it --virtual` (serialised: no `-j`, no concurrent run on the
       module), wolfSSL and `--openssl` builds: `test_ecdh_live` green — raw Z
       of `ECDH_RAW` keys full length and symmetric (P-256 32, P-384 48, P-521
       66, X448 56), X25519 raw equal to the local value, family mismatch →
@@ -272,12 +272,17 @@ in help text (`c/src/keytypes.c:54,60`). Record for their pin bumps.
       runs on a module without the policy — carried by the lead to
       STEP-M14-280 / -310 (lead note (c)); the hint itself is
       unit-proven.
+      — Ticked by the lead 2026-11-27 with that leg CARRIED to STEP-M14-310
+      (its DoD line; the run may use the local hem-playground module of
+      STEP-M14-280 initialised with policy `[]`, where the test's 403
+      branch runs by itself); after the cherry-pick (f2819a5) ./dev ci,
+      ci --openssl and asan green.
 - [x] API-GUIDE rows for every new symbol, the `ehem_ecdh` row corrected, the
       "Migrating from 1.x" rows written.
       — 2026-11-27: three new rows, the ehem_ecdh row rewritten, four
       Migrating rows, Memory and ownership updated; docs_coverage "all 278
       public symbols indexed".
-- [ ] REQ-OPS-004 / REQ-OPS-013 criteria ticked with evidence (their
+- [x] REQ-OPS-004 / REQ-OPS-013 criteria ticked with evidence (their
       "Physical validation (STEP-M14-310)" criteria stay open for
       STEP-M14-310);
       difference-log rows added; TRACE regenerated

@@ -8,20 +8,20 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-140 DONE — ehem_device_init on firmware 1.3.1: ehem_init_params gains "
-    "`policy` (EHEM_POLICY_* bits sent once as cfg.policy, a JSON array of names in a fixed order; unknown bits → "
-    "ARG; cc_mode never sent); user / email ≤ 63, hostname ≤ 55, origin ≤ 127 bytes and the storage_mode enum "
-    "refused locally; an init 409 → one unauthenticated status probe naming the cause (initialised / formatting / "
-    "FLS), EHEM_ERR_STATE; 406 → retry with a new challenge, 403 → device RTC not set, the error texts read per "
-    "leg (L17); a 200 without `token` is success with no cache seed. Proof: ./dev ci gcc + clang 47/47 on both "
-    "backends, ASan 47/47, the gates, MinGW -fsyntax-only, test_init 8/8, 20 mutants killed; the lead's attended "
-    "run (the user's grant): classic wipe → check-in → a never-logged-in ehem_random → ehem_device_init with "
-    "policy raw_ecdh_enabled | pubkey_in_search | pubkey_in_list (0x7) → format done ~4 s → login, policy read "
-    "back, a second init → STATE; the live suite afterwards 23/26 with only the open steps' known failures. "
-    "Status change: REQ-AUTH-011 → implemented (physical criterion carried by STEP-M14-310); REQ-SYS-014's "
-    "attended classic-wipe criterion ticked (virtual HEM). STEP-M14-170 is in doing (its own worktree). Same day, "
-    "earlier: STEP-M14-200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, "
-    "010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-170 DONE — ECDH on firmware 1.3.1: raw Z comes back full length (P-256 32, "
+    "P-384 48, P-521 66, X448 56, X25519 / secp256k1 32 B); without alg the device needs the policy "
+    "raw_ecdh_enabled or a key with mode ECDH_RAW, else 403 → EHEM_ERR_SCOPE_DENIED with that hint (hashed algs "
+    "ungated); HKDF-* algs are refused by ehem_ecdh (no I/O) and go through the new ehem_ecdh_hkdf(ctx, kid, "
+    "ext_kid | pubkey, alg, items[1..8], &out) — hkdf_args, outputs in item order, zeroized by "
+    "ehem_hkdf_outputs_free; peer errors through the device table (400 → ARG, 404 → NOT_FOUND, 406 → DEVICE, 409 "
+    "→ STATE); both on the secret request path. Proof: ./dev ci gcc + clang 48/48 on both backends, ASan 48/48, "
+    "the gates, MinGW -fsyntax-only, 17 + 2 mutants killed; the virtual HEM (policy 0x7): test_ecdh_live 6/6 on "
+    "both backends — full-length symmetric Z, X25519 / SHA-256 / SHA-384 equal to local references, HKDF outputs "
+    "byte-equal to ref_hkdf, the policy leg of the raw rule. Status changes: REQ-OPS-004 and REQ-OPS-013 → "
+    "implemented (the policy-off 403 leg and the physical criteria carried by STEP-M14-310); REQ-API-013's ECDH "
+    "live leg passes. STEP-M14-180 is in doing (its own worktree). Same day, earlier: STEP-M14-140, 200, 210, "
+    "195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition "
+    "(below).)"
 )
 
 TOTALS_NOTE = (
