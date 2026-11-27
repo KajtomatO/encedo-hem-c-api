@@ -8,19 +8,20 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-200 DONE — ehem_random(ctx, buf, len): the kid parameter and the IV harvest "
-    "are gone; device DRBG output from GET /api/crypto/random/<n>, at most EHEM_RANDOM_MAX_PER_REQUEST (8192) "
-    "bytes per request, each reply exactly n bytes, the whole buffer zeroized on any failure, on the secret "
-    "request path. The any-token posture lives in the auth/request layer (EHEM_PROTO_SCOPE_ANY): the newest "
-    "unexpired cached bearer, else one keymgmt:search acquisition, else no Authorization header (a "
-    "never-logged-in context on an initialised device → 401 → EHEM_ERR_AUTH_FAILED 'log in first'); a 401 retry "
-    "acquires keymgmt:search. Proof: ./dev ci gcc + clang 47/47 on both backends, ASan 47/47, the gates, MinGW "
-    "-fsyntax-only, 19 mutants killed; the virtual HEM: test_random_live 3/3 on both backends, and the lead's "
-    "attended run drew 32 bytes twice from a never-logged-in context between the classic wipe and the re-init. "
-    "Status change: REQ-OPS-010 → implemented (physical criterion carried by STEP-M14-310); REQ-OPS-002 stays "
-    "superseded; REQ-API-014 stays approved until STEP-M14-230. STEP-M14-140 is in doing (its attended init done "
-    "828e297; the live suite after the re-init is running). Same day, earlier: STEP-M14-210, 195, 110, 190, 250, "
-    "120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-140 DONE — ehem_device_init on firmware 1.3.1: ehem_init_params gains "
+    "`policy` (EHEM_POLICY_* bits sent once as cfg.policy, a JSON array of names in a fixed order; unknown bits → "
+    "ARG; cc_mode never sent); user / email ≤ 63, hostname ≤ 55, origin ≤ 127 bytes and the storage_mode enum "
+    "refused locally; an init 409 → one unauthenticated status probe naming the cause (initialised / formatting / "
+    "FLS), EHEM_ERR_STATE; 406 → retry with a new challenge, 403 → device RTC not set, the error texts read per "
+    "leg (L17); a 200 without `token` is success with no cache seed. Proof: ./dev ci gcc + clang 47/47 on both "
+    "backends, ASan 47/47, the gates, MinGW -fsyntax-only, test_init 8/8, 20 mutants killed; the lead's attended "
+    "run (the user's grant): classic wipe → check-in → a never-logged-in ehem_random → ehem_device_init with "
+    "policy raw_ecdh_enabled | pubkey_in_search | pubkey_in_list (0x7) → format done ~4 s → login, policy read "
+    "back, a second init → STATE; the live suite afterwards 23/26 with only the open steps' known failures. "
+    "Status change: REQ-AUTH-011 → implemented (physical criterion carried by STEP-M14-310); REQ-SYS-014's "
+    "attended classic-wipe criterion ticked (virtual HEM). STEP-M14-170 is in doing (its own worktree). Same day, "
+    "earlier: STEP-M14-200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, "
+    "010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

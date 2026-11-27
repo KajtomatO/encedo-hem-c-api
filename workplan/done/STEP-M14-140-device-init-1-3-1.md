@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-130", "STEP-M14-080"]
 evidence:
-  commits: []
+  commits: ["8c7b47f", "1350e8d", "828e297"]   # start; the implementation (ehem_device_init on 1.3.1; cherry-picked from m14/140); the lead's attended wipe and re-init of the virtual HEM; the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, unit, device init on firmware 1.3.1 (`verifies: REQ-AUTH-011`): tests/unit/test_init.c 8/8 — test_init_full (the csr fixture is now the OAS 1.3.1 example, OAS 1000: base64 of a 384-byte DER SEQUENCE, returned byte-exact; the cfg has no `policy` and no `cc_mode`), test_init_defaults_and_optional (+ no `policy` / `cc_mode`), test_init_device_errors (challenge 403 → DEVICE / 403 'device RTC not set - run a check-in first'; challenge 500 → DEVICE 'the challenge could not be built - retry'; a 1.2.2-style challenge 406 → DEVICE with the table's detail, no 'already initialised', no 'wipe'; the challenge's dispatcher 400 → ARG / 400 and 401 → AUTH_FAILED / 401 with the table's detail ('HTTP 400 (rejected input)', 'HTTP 401 (authentication)'; not the commit's 'cfg rejected' / 'init JWT' texts; no re-login); commit 406 → DEVICE 'writing the configuration failed; the device stays uninitialised - retry with a new challenge'; commit 500 → DEVICE 'the device may already be initialised - check ehem_system_status before retrying'; commit 400 → ARG / 400; commit 403 → DEVICE; commit 401 → AUTH_FAILED; no probe on any of them, 18 requests; a 200 with token + csr but no instanceid → PROTOCOL 'init reply lacks instanceid'; no session left), new test_init_409_status_probe (challenge and commit leg × 7 status replies — no `inited` with `format:status3` → 'device already initialised; its disks are still being formatted - poll ehem_system_status until format is done' (no 'busy formatting'), no `inited` with `format:done` or no `format` → the plain 'device already initialised', `inited:false` + `format:status3` → 'busy formatting the disks' (the REQ's fixture, not produced by firmware 1.3.1), `inited:false` + `fls_state:4` → 'self-test failure state (fls_state 0x04)', `inited:false` + `format:done` + `fls_state:0` and a probe 500 → the three-way text — plus a probe transport failure: STATE / 409, device_payload NULL, the request after the 409 the only GET /api/system/status of the call, no body, no Authorization header, nothing sent after it), test_init_arg_validation (+ user / email 64, hostname 56, origin 128, storage_mode 0 / -1 / 1 / 82 / 84 / 96 / 162 / 164 / 255, storage_disk0size 0 / -1, policy 0x8 / 0x9 / 0xF / 0x10 / 0x80000000 → ARG / 0 with the field named; zero requests), new test_init_accepted_bounds (63 / 63 / 55 / 127 bytes and storage_mode 80 / 81 / 83 / 160 / 161 / 163 accepted and sent as given), new test_init_policy (0x7 → the three names in bit order, 0x2 → [pubkey_in_search] as an array and the printed cfg contains `\"policy\":[\"pubkey_in_search\"]`, 0x1, 0x5 → [raw_ecdh_enabled, pubkey_in_list], 0 → no member; `cc_mode` never in cfg; a caller whose abi_size is offsetof(ehem_init_params, policy) with 0x7 or 0x8 beyond it → OK, 2 requests, no `policy` member), new test_init_reply_without_token ({instanceid:u} and an empty token → EHEM_OK, instanceid u, 0 acquisitions; the next ensure_token(system:config) sends GET + POST /api/auth/token, 1 acquisition). test_secret_wire 21/21 unchanged (test_wire_init's device-409 variant now also sends the status probe; same rc, no secret in a released block) and test_arg_refusal 8/8."
     - "2026-11-27, mutation check (scratchpad step-m14-140/mut.py, logs/mut.log; a scratch copy of the tree, test_init rebuilt per mutant; re-run after the review fixes): 25 mutants of src/proto_auth.c, each reverting one behaviour — no status probe, `format` checked before `inited`, the running format not named for an initialised device, the format named also when `done`, the fls_state branch dropped, the probe sent with a scope, the 1.x 406 text, an unexplained commit 500, a generic commit 403, the token required again, an empty token seeded, the policy never sent, the policy order reversed, one policy name as a JSON string, `cc_mode` 0 sent, unknown policy bits accepted, the hostname / user / origin limits 56 / 62 / 128, email unchecked, storage_mode 82 accepted, 161 refused, abi_size ignored (the whole struct read — the reviewer's surviving mutant), the commit's texts on the challenge's 400 / 401 / 406, the commit's 500 text on the challenge: 25 of 25 killed (each by the case the REQ criterion names); the restored source passes 8/8."
@@ -147,7 +147,7 @@ new ARG cases. Cross-repo: encedo-hem-tool `init-device` (polls `format`).
       *(47/47 on gcc, clang, gcc-openssl, clang-openssl and ASan; the seven
       gates Passed on every leg; MinGW clean for proto_auth.c, json.c,
       test_init.c, test_arg_refusal.c, auth.h and json.h — evidence.tests.)*
-- [ ] Attended proof recorded: an init of the virtual HEM under the user's
+- [x] Attended proof recorded: an init of the virtual HEM under the user's
       grant (the record above, `format` reached `done`, login and policy
       read back, the second init → STATE, live suite green afterwards) or a
       deferral note naming STEP-M14-310 (L14). *(Open 2026-11-27: no live
@@ -155,12 +155,24 @@ new ARG cases. Cross-repo: encedo-hem-tool `init-device` (polls `format`).
       (L14), unit tests only. Per the lead the attended run is the lead's —
       scratchpad step-m14-250/attended_wipe.sh after this step, with the
       user's consent — otherwise STEP-M14-310 carries it; the REQ-AUTH-011
-      attended criterion records the same.)*
+      attended criterion records the same.)* *(Done 2026-11-27 by the lead,
+      attended under the user's grant: classic wipe 17:19:35Z → check-in →
+      `ehem_device_init` 17:19:43Z with policy 0x7 → OK, `format` `done` ~4 s
+      later, login + `system/config` policy 0x7 read back, a second init →
+      STATE "device already initialised" — the REQ-AUTH-011 record and the
+      difference-log section "Run 2026-11-27 (lead, attended classic wipe and
+      re-initialisation)". The full `./dev test it --virtual` afterwards:
+      23 / 26 binaries pass; the three failures are the open steps' known
+      baseline — test_wrap_live:129/153/246 (STEP-M14-070),
+      test_logger_live:52 (STEP-M14-180), test_ecdh_live:171/207 (STEP-M14-170:
+      the 1.2.2 truncation / 406 expectations; its third baseline failure,
+      test_x25519_local_crosscheck, now passes under the raw_ecdh_enabled
+      policy) — no binary that passed before fails.)*
 - [x] auth.h docs, the API-GUIDE row and the "Migrating from 1.x" rows
       written. *(include/ehem/auth.h ehem_init_params / ehem_init_info /
       ehem_device_init; docs/API-GUIDE.md remap row, five Migrating rows,
       module-index row; docs_coverage Passed.)*
-- [ ] REQ-AUTH-011 criteria this step meets ticked with evidence;
+- [x] REQ-AUTH-011 criteria this step meets ticked with evidence;
       difference-log rows added (or "none: attended init deferred");
       TRACE regenerated. *(Criteria: the five rev 4 unit criteria and the
       rev 4 docs criterion ticked 2026-11-27; the two attended criteria
