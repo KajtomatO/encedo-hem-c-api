@@ -56,6 +56,11 @@ that acts on it.
 | 2026-11-27 | `POST /api/auth/ext/token` reply padding | 1440-1444 | every reply after the JSON parse (401, 406, 500, 200) is delayed to ≥ 500 ms; after more than 3 remote failures ≥ 1500 ms until a success more than 15 s after the last failure (device-wide, separate from `auth/token`) | `v1.3.1-sim`, client pace 150 ms: the first three 401s and the following 200 took 805-831 ms; after the fourth failure (the replay) every reply — the 401 of an added `ctx`, the 406 and both 200s — took 1809-1827 ms (the escalation; the successes came within 15 s of a failure) — as the OAS | pending | No SDK action (timeouts are far above 1.5 s). The 1.2.2 finding that the delay was dead code (KNOWN-ISSUES M8 item 2) is fixed in 1.3.x — closed by STEP-M14-270's sweep. |
 | 2026-11-27 | `POST /api/auth/ext/request` with a scope ARRAY, `ctx`, `note`; the authreq JWT | 1077, 1318-1344, 1361 | `scope` may be an array of 1..8 values; the values are sealed joined by single spaces; `ctx` 1..64 / `note` 1..128 bytes copied into the authreq; JWT header `{"ecdh":"x25519","typ":"JWT","alg":"HS256"}` | `v1.3.1-sim`, a raw request (the internal path) with `["keymgmt:list","system:config"]`, a `ctx` and a `note`: 200, the entry decrypts to `keymgmt:list system:config`, `ctx` / `note` present, `exp − iat` = 3600 — as the OAS; the header's key ORDER is `{"alg","typ","ecdh"}` (the 1.2.2 device sent `{"ecdh","typ","alg"}`) and the claims come as iss, aud, iat, exp, jti, scope, ctx, note | pending | No SDK dependency (JSON key order carries no meaning; the verifier never rebuilds the header). The capture is frozen as `EXT_FX131_*` in tests/support/fixtures/ext_authreq_fixture.h (REQ-TEST-006). The SDK's array body is STEP-M14-160's. |
 | 2026-11-27 | the notification broker (cloud) for the virtual module | — (cloud, not the device contract) | — | `api.encedo.com` answers both session forms for the virtual module: the credential-free GET and the POST with the module's `eid` (taken from an authreq's `iss`) — `test_notify_session_live` passes; every session `epk` (5 GETs, 3 POSTs) was 44 characters, canonical, padded | — | No SDK action: the confirm engine passes the broker's `epk` to `ehem_ext_request`, whose strict 32-byte check it meets (REQ-AUTH-008, REQ-AUTH-006 / -007). |
+| 2026-11-27 | `POST /api/crypto/exdsa/sign` ECDSA output | 436, 5743-5744, 11949-11953 | raw `r ‖ s` (IEEE P1363), each half zero-padded big-endian to the curve size: 64 B (P-256, secp256k1), 96 B (P-384), 132 B (P-521) — not DER; EdDSA 64 / 114 B | `v1.3.1-sim` (`test_sign_live`, `test_keygen_matrix_live`; wolfSSL and OpenSSL builds): every ECDSA signature exactly 64 / 96 / 132 / 64 B — keys created with mode `ExDSA` and with `ECDH,ExDSA` alike — and each verifies locally as raw `r ‖ s` against the compressed point from `keymgmt/get`; Ed25519 64 B and Ed448 114 B verify locally — as the OAS | pending | Root cause 3 closed (STEP-M14-050): `ehem_sign` returns the bytes as they are, `ehem_key_type_info.sig_len` states the exact length (`sig_der` removed, `sig_max_len` renamed), the shim's local `ehem_ecdsa_verify` takes raw `r ‖ s` on both backends (REQ-OPS-001, REQ-KEY-006). |
+| 2026-11-27 | `POST /api/crypto/exdsa/verify` ECDSA `sign` length | 5950, 11982-11985 | exactly 2 × the curve size; another length, DER included → 400 after the key lookup | `v1.3.1-sim` (`test_verify_live`): a P-256 `SHA256WithECDSA` signature (64 B) → `verified: true`, one flipped bit → `false`; the signature cut to 63 B, its DER encoding (71 B on the wolfSSL-build run, 72 B on the OpenSSL-build run: the length follows each random signature) and a 72-B value → 400 with an empty body — as the OAS | pending | No client pre-check (the SDK does not know the curve of a KID): the 400 → `EHEM_ERR_ARG`, `http_status` 400 (REQ-OPS-003, REQ-API-013). |
+| 2026-11-27 | `exdsa/sign` `det` (deterministic ECDSA) | 11936-11941, 5793-5799 | `det: true` → RFC 6979 nonce, HMAC hash = the hash of `alg` (for `ECDSA` chosen by the digest length); ignored for EdDSA | `v1.3.1-sim` (`test_sign_live`, both backends): on a P-256 key two `det` `SHA256WithECDSA` signatures of one message are byte-identical, two without `det` differ, all four verify locally; `det` `ECDSA` over SHA-256(msg) equals `det` `SHA256WithECDSA` over msg byte for byte (the same RFC 6979 k, as 11939-11940 imply) | pending | `EHEM_SIGN_DETERMINISTIC` (`flags` bit 0) sends `"det": true`; with `flags` 0 no `det` is sent (the 1.x body); any other bit → `EHEM_ERR_ARG`, nothing sent (REQ-OPS-001, D14). |
+| 2026-11-27 | `exdsa/sign` / `verify` `alg` `ECDSA` (prehashed) | 5742-5745, 11907-11910, 11975-11976, 5822-5823 | `msg` is the host's digest, 20..64 B (with `det` exactly 32 / 48 / 64), else 400 after the key lookup | `v1.3.1-sim` (`test_sign_live`, `test_verify_live`): `ECDSA` over a 32-B SHA-256 digest on a P-256 key → 64 B raw, valid locally as a P-256 / SHA-256 signature of the message; the device verifies it with `ECDSA` + the digest and with `SHA256WithECDSA` + the message, and a `SHA256WithECDSA` signature with `ECDSA` + the digest; a 19-B digest → 400 — as the OAS | pending | `EHEM_SIGN_ALG_ECDSA` is passed verbatim like every alg; the digest-length rule stays the device's (400 → `EHEM_ERR_ARG`, no client check, D14) (REQ-OPS-001, REQ-OPS-003). |
+| 2026-11-27 | `exdsa/sign` statuses | 5816-5842, 5748-5755 | 400 after the lookup for an `alg` that does not fit the key; 404 kid not found; 403 for a scope other than exactly `keymgmt:use:<kid>` | `v1.3.1-sim` (`test_sign_live`): `Ed25519` on a P-256 key → 400; a just-deleted kid → 404; a `keymgmt:get` token → 403 (the scope probe), get → sign on one `keymgmt:use:<kid>` token → 200 — as the OAS | pending | The device table maps 400 → `EHEM_ERR_ARG`, 404 → `EHEM_ERR_NOT_FOUND`, 406 → `EHEM_ERR_DEVICE`, 409 → `EHEM_ERR_STATE` with no remap; the 1.x "406 deliberately not NOT_FOUND" rule is gone (REQ-OPS-001, REQ-API-013). |
 
 ## Baseline 2026-11-26
 
@@ -327,6 +332,40 @@ and extended with the `ctx`, lifetime and sealed-scope legs:
 - **Residue:** no `EXTAID` record on the module after the suite (the
   dedup probe's 409 created no key; both tests delete their pairing in the
   teardown).
+
+## Run 2026-11-27 (STEP-M14-050, ECDSA raw r || s and the sign flags)
+
+The same module and harness, with ECDSA raw `r ‖ s` in every contract
+(`ehem_key_type_info.sig_len`, the shim's raw-form `ehem_ecdsa_verify` on
+both backends) and `ehem_sign(…, flags, out)` with
+`EHEM_SIGN_DETERMINISTIC` and `EHEM_SIGN_ALG_ECDSA`:
+`EHEM_TEST_REPEAT=1 ./dev test it --virtual` (gcc, wolfSSL 5.6.6, pace
+150 ms, one run at a time), 372 s.
+
+- **Result: 14 pass, 7 fail.** `test_sign_live` passes (6 of 6 functions)
+  for the first time on 1.3.x — root cause 3 closed (the rows above);
+  `test_verify_live` passes with its new ECDSA and prehash legs; every
+  binary that passed in the STEP-M14-060 run passes, and the seven failing
+  binaries fail at exactly the lines they failed at there
+  (`test_keymgmt_get_live:116`, `test_update_import_live:151/164/193/268`,
+  `test_wrap_live:129/153/246`, `test_ext_pair_live:157`,
+  `test_ext_login_live:270`, `test_logger_live:52`,
+  `test_ecdh_live:124/161/195`; compared by grep of both logs — the only
+  difference is `test_sign_live:187`, gone).
+- **`test_sign_live` and `test_verify_live` alone, under the lock, once
+  per backend** (wolfSSL 07:55-07:57Z, OpenSSL 07:57-07:58Z): 6 / 6 and
+  2 / 2 each — the raw lengths, `det` repeatability and the prehash path
+  as in the rows above, on both shim backends.
+- **The keygen matrix alone** (`test_keygen_matrix_live`, label
+  `disruptive`, `EHEM_ALLOW_DISRUPTIVE=1`, 89 s, 07:58-08:00Z; the lead's
+  note allows it on the virtual HEM): all 23 rows of its 1.2.2 table
+  green; the six ExDSA rows signed 64 / 96 / 132 / 64 / 64 / 114 B, each
+  equal to the classifier's `sig_len` and verified locally (Ed448 too —
+  no `UNSUPPORTED`). Its list and get `type` strings are the flag-set form
+  for every row and equal to each other (`ATT,PKEY,ECDH,ExDSA,SECP256R1`,
+  `ATT,PKEY,ExDSA,ED448`, `ATT,SHA2-256`, `ATT,PKEY,PQC,MLKEM768`, …);
+  the 24th type (`SHA1`) and the get-record leg are STEP-M14-100's. No
+  other disruptive test ran; no wipe / init.
 
 ## Open probes
 

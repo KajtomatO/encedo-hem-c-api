@@ -76,7 +76,7 @@ Signing with a device key and verifying the result on the device:
 ```c
     ehem_signature *sig = NULL;
     rc = ehem_sign(ctx, kid_hex, EHEM_SIGN_ALG_ED25519, msg, msg_len,
-                   NULL, 0, &sig);
+                   NULL, 0, 0 /* flags */, &sig);
     if (rc == EHEM_OK) {
         rc = ehem_verify(ctx, kid_hex, EHEM_SIGN_ALG_ED25519, msg, msg_len,
                          NULL, 0, sig->sig, sig->sig_len);
@@ -522,6 +522,10 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_ciphertext` and the IV / tag macros | `has_iv` / `iv[EHEM_CIPHER_IV_LEN]` (16 B for CBC and GCM) and `has_tag` / `tag[16]`; against firmware 1.3.x every GCM encrypt failed `EHEM_ERR_PROTOCOL` (its 12-byte IV) | `iv[EHEM_CIPHER_IV_MAX]` + `iv_len` (CBC 16, GCM and ChaCha20-Poly1305 12) and `tag[EHEM_CIPHER_TAG_LEN]` + `tag_len` (16 for the AEAD algs, 0 for CBC); `has_iv` / `has_tag` and `EHEM_CIPHER_IV_LEN` **removed**; new `EHEM_CIPHER_IV_MAX`, `EHEM_CIPHER_CBC_IV_LEN`, `EHEM_CIPHER_GCM_IV_LEN`, `EHEM_CIPHER_CHACHA_NONCE_LEN`; a reply iv of another length or an AEAD reply without its 16-byte tag → `EHEM_ERR_PROTOCOL` | Read `iv_len` / `tag_len` and pass `ct->iv, ct->iv_len, ct->tag, ct->tag_len` to `ehem_decrypt()` — never a hard-coded 16. A stored IV must keep its length (a GCM IV is 12 B now) |
 | `ehem_decrypt()` and `aad` inputs | `iv` / `tag` optional (exactly 16 B when given); `aad` ≤ 16 B with any alg | `iv` required — CBC 16 B, GCM 12 or 16 B (16 for ciphertexts made before firmware 1.3.x), ChaCha20-Poly1305 12 B; the 16-byte `tag` required for GCM / ChaCha20-Poly1305 and refused with CBC (a nonzero `tag_len`; with `tag_len` 0 the pointer is ignored, so a CBC `ehem_ciphertext`'s `tag` / `tag_len` pass unchanged); a CBC `msg` must be a multiple of 16; `aad` 1..`EHEM_CIPHER_AAD_MAX` = 256 B and refused with a CBC alg (the device validates it and then ignores it) — each `EHEM_ERR_ARG` with no I/O | Always pass the IV (and the AEAD tag); drop the `aad` of CBC calls |
 | Stored-key size (mode 0) and the cipher statuses | a larger stored key served a smaller alg by truncation (AES128-GCM on an AES256 key worked); 400 and 406 (also "kid not found", "wrong width") → `EHEM_ERR_DEVICE` | the stored AES key's size must EQUAL the alg's (ChaCha20-Poly1305 needs an AES256 key): a mismatch is the device's 400 → `EHEM_ERR_ARG`; 404 (kid not found) → `EHEM_ERR_NOT_FOUND`; 406 = an AEAD / padding / library / HKDF / ECDH failure → `EHEM_ERR_DEVICE`; 409 → `EHEM_ERR_STATE`. `ehem_random()` (AES128-CBC IVs) therefore needs an AES128 key on 1.3.x | Use the alg that matches the key (`ehem_key_get()` tells the key's type); keep a separate key per AES size; give `ehem_random()` an AES128 key |
+| `ehem_sign()` signature | `ehem_sign(ctx, kid, alg, msg, msg_len, sig_ctx, sig_ctx_len, out)` | `unsigned flags` before `out`: 0, or `EHEM_SIGN_DETERMINISTIC` (sends `"det": true` — the RFC 6979 nonce, same key + message = same signature); any other bit → `EHEM_ERR_ARG`, nothing sent. With 0 the request body is byte-identical to 1.x's | Insert `0` before `&sig` (a 1.x call does not compile against the 2.0 header); pass `EHEM_SIGN_DETERMINISTIC` where reproducible ECDSA signatures are wanted |
+| ECDSA signature format (`ehem_sign()` output, `ehem_verify()` input) | DER `ECDSA-Sig-Value`, variable length (at most 72 / 104 / 141 B for P-256 and secp256k1 / P-384 / P-521); fixed-size `r ‖ s` was the consumer's conversion | raw `r ‖ s` (IEEE P1363 — JWS ES256/384/512, WebCrypto, PKCS#11 `CKM_ECDSA`), each half zero-padded big-endian to the curve size: exactly 64 / 96 / 132 / 64 B for P-256 / P-384 / P-521 / secp256k1. `ehem_verify()` takes exactly that length: a DER signature (or any other length) is the device's 400 → `EHEM_ERR_ARG`. EdDSA unchanged (Ed25519 64, Ed448 114 B) | Drop the DER ↔ `r ‖ s` conversion (a PKCS#11 `CKM_ECDSA` consumer returns the bytes as they are); convert stored DER signatures to raw before `ehem_verify()`; DER-encode the two halves yourself where a format needs DER (X.509, CMS) |
+| `ehem_key_type_info` signature fields | `size_t sig_max_len` (for ECDSA the DER maximum, 72 / 104 / 141 / 72) and `int sig_der` (nonzero for ECDSA) | **`sig_der` removed**; `sig_max_len` **renamed** `sig_len`, now the EXACT signature length of every signing family — SECP256R1 64, SECP384R1 96, SECP521R1 132, SECP256K1 64, ED25519 64, ED448 114, MLDSA44 / 65 / 87 2420 / 3309 / 4627; 0 = the family cannot sign | Rename `sig_max_len` → `sig_len` and drop every `sig_der` branch (the 1.x names fail to compile on purpose — a silent format change is worse); "signable" is still `sig_len != 0` |
+| `ehem_sign()` statuses and the digest | 400 and 406 → `EHEM_ERR_DEVICE`; one 406 meant "kid not found", "wrong key type for `alg`" and a signing failure alike; the device always hashed `msg` (a digest-only consumer had to work around it) | 400 (a malformed field, not an ExDSA private key, an `alg` that does not fit the curve, a bad digest length, `Ed25519ctx` without a context) → `EHEM_ERR_ARG` (`http_status` 400); 404 → `EHEM_ERR_NOT_FOUND`; 406 = the signing library failed → `EHEM_ERR_DEVICE`; 409 → `EHEM_ERR_STATE`. New prehashed selector `EHEM_SIGN_ALG_ECDSA` (`"ECDSA"`, all four ECDSA curves, sign and verify): `msg` is the host's digest of 20..64 B (32 / 48 / 64 with `EHEM_SIGN_DETERMINISTIC`) | Read "not found" from `EHEM_ERR_NOT_FOUND`; a PKCS#11 `CKM_ECDSA` (digest-in) consumer signs its digest with `EHEM_SIGN_ALG_ECDSA` |
 
 ## Module index
 
@@ -577,7 +581,7 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_key_update` | rewrite label/descr (the device replaces the WHOLE record) |
 | `ehem_key_import`, `ehem_key_import_params` | import an external public key |
 | `ehem_key_derive` | ECDH+HKDF-derive a new stored key (device-side-only reproducibility) |
-| `ehem_key_type_parse`, `ehem_key_type_info`, `ehem_key_family`, `ehem_key_family_str` | client-side classifier for device type strings |
+| `ehem_key_type_parse`, `ehem_key_type_info`, `ehem_key_family`, `ehem_key_family_str` | client-side classifier for device type strings: family, mode / role bits, `pubkey_len` and the EXACT signature length `sig_len` (ECDSA raw `r ‖ s` 64 / 96 / 132 / 64, Ed25519 64, Ed448 114, ML-DSA 2420 / 3309 / 4627; 0 = cannot sign) |
 | `EHEM_KID_HEX_SIZE` | KID hex-string buffer size (32 chars + NUL) |
 | `EHEM_KEY_MODE_ECDH`, `EHEM_KEY_MODE_EXDSA` | key-mode bit flags |
 | `EHEM_KEY_ROLE_ATT`, `EHEM_KEY_ROLE_PKEY`, `EHEM_KEY_ROLE_CERT`, `EHEM_KEY_ROLE_GENERIC_DER` | role bit flags |
@@ -586,8 +590,8 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 
 | Symbol | What it is |
 |---|---|
-| `ehem_sign`, `ehem_signature`, `ehem_signature_free` | ECDSA (DER) / EdDSA (raw) signatures |
-| `ehem_verify` | device-side ECDSA / EdDSA verification: `EHEM_OK` = `{"verified": true}`, `EHEM_ERR_VERIFY_FAILED` = checked and not valid, `EHEM_ERR_PROTOCOL` = no boolean result (fail closed); 400 → ARG, 404 → NOT_FOUND, 409 → STATE |
+| `ehem_sign`, `ehem_signature`, `ehem_signature_free` | ECDSA signatures as raw `r ‖ s` (each half zero-padded to the curve size: 64 / 96 / 132 / 64 B for P-256 / P-384 / P-521 / secp256k1 — the PKCS#11 `CKM_ECDSA` form, not DER) and EdDSA (raw, 64 / 114 B); `flags` 0 or `EHEM_SIGN_DETERMINISTIC`, any other bit → `EHEM_ERR_ARG`; 400 → ARG, 404 → NOT_FOUND, 406 (signing failure) → DEVICE, 409 → STATE |
+| `ehem_verify` | device-side ECDSA / EdDSA verification: `EHEM_OK` = `{"verified": true}`, `EHEM_ERR_VERIFY_FAILED` = checked and not valid, `EHEM_ERR_PROTOCOL` = no boolean result (fail closed); an ECDSA `sig` is raw `r ‖ s` of exactly 2 × the curve size (another length, DER included, is the device's 400 → ARG); 400 → ARG, 404 → NOT_FOUND, 409 → STATE |
 | `ehem_ecdh`, `ehem_ecdh_secret`, `ehem_ecdh_secret_free` | ECDH shared secret (raw mode truncates to 32 B on fw v1.2.2 — use hashed algs for >256-bit curves) |
 | `ehem_hmac`, `ehem_mac`, `ehem_mac_free`, `ehem_hmac_verify` | HMAC by a stored HMAC key (mode 0) or the raw ECDH secret (modes 1 / 2); `ehem_hmac_verify` reads `verified` like `ehem_verify` (in modes 1 / 2 `EHEM_ERR_VERIFY_FAILED` also covers a key or ECDH failure); hash: every failure, "not found" included, is the device's 406 → `EHEM_ERR_DEVICE`; verify, mode 0: kid not found or an AES / SHA1 key → 404 → `EHEM_ERR_NOT_FOUND` |
 | `ehem_encrypt`, `ehem_ciphertext`, `ehem_ciphertext_free` | AES-CBC / AES-GCM / ChaCha20-Poly1305 encrypt; the IV / nonce is always device-generated and comes back as `iv` / `iv_len` (CBC 16 B, GCM and ChaCha20-Poly1305 12 B — any other reply length is `EHEM_ERR_PROTOCOL`) with `tag` / `tag_len` (16 B for the AEAD algs, 0 for CBC). `derive` NULL = the stored AES key, whose size must EQUAL the alg's (ChaCha20-Poly1305 needs an AES256 key; a mismatch is the device's 400 → `EHEM_ERR_ARG`); `derive` non-NULL = the ECDH-derived key HKDF-SHA512(Z, `hkdf_salt`, `"encedo-encrypt:v1:<alg lowercase>:"` ‖ `hkdf_ctx`, 16 / 24 / 32 B), reproducible off the device. `aad` (≤ 256 B) only with GCM / ChaCha20-Poly1305. 400 → ARG, 403 → SCOPE_DENIED, 404 → NOT_FOUND, 406 (crypto / ECDH failure) → DEVICE, 409 → STATE |
@@ -600,7 +604,8 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_mldsa_sign`, `ehem_mldsa_signature`, `ehem_mldsa_signature_free` | ML-DSA signatures |
 | `ehem_mldsa_verify` | ML-DSA verification: reads `verified` like `ehem_verify` (`false` also = not the key's signature size, or a check the device could not run); 400 → ARG, 404 → NOT_FOUND, 409 (incl. the ML-DSA lock) → STATE |
 | `ehem_random` | device hardware RNG (harvested from AES128-CBC IVs; needs a caller-designated AES key — on firmware 1.3.x an AES128 key, the exact-size rule of `ehem_encrypt`) |
-| `EHEM_SIGN_ALG_ED25519`, `EHEM_SIGN_ALG_ED25519CTX`, `EHEM_SIGN_ALG_ED25519PH`, `EHEM_SIGN_ALG_ED448`, `EHEM_SIGN_ALG_ED448PH`, `EHEM_SIGN_ALG_SHA256_ECDSA`, `EHEM_SIGN_ALG_SHA384_ECDSA`, `EHEM_SIGN_ALG_SHA512_ECDSA` | ExDSA selectors |
+| `EHEM_SIGN_ALG_ED25519`, `EHEM_SIGN_ALG_ED25519CTX`, `EHEM_SIGN_ALG_ED25519PH`, `EHEM_SIGN_ALG_ED448`, `EHEM_SIGN_ALG_ED448PH`, `EHEM_SIGN_ALG_SHA256_ECDSA`, `EHEM_SIGN_ALG_SHA384_ECDSA`, `EHEM_SIGN_ALG_SHA512_ECDSA`, `EHEM_SIGN_ALG_ECDSA` | ExDSA selectors, passed verbatim; `EHEM_SIGN_ALG_ECDSA` (`"ECDSA"`) is prehashed ECDSA on all four curves — `msg` is the host's digest, 20..64 B (32 / 48 / 64 with `EHEM_SIGN_DETERMINISTIC`; the device checks the length, 400 → ARG), for sign and verify |
+| `EHEM_SIGN_DETERMINISTIC` | `ehem_sign()` flag: deterministic ECDSA, the RFC 6979 nonce (`"det": true`; ignored by the device for EdDSA) — one key and one message give the same signature; with `flags` 0 no `det` is sent |
 | `EHEM_HASH_ALG_SHA2_256`, `EHEM_HASH_ALG_SHA2_384`, `EHEM_HASH_ALG_SHA2_512`, `EHEM_HASH_ALG_SHA3_256`, `EHEM_HASH_ALG_SHA3_384`, `EHEM_HASH_ALG_SHA3_512` | hash selectors (ecdh/hmac) |
 | `EHEM_CIPHER_ALG_AES128_CBC`, `EHEM_CIPHER_ALG_AES192_CBC`, `EHEM_CIPHER_ALG_AES256_CBC`, `EHEM_CIPHER_ALG_AES128_GCM`, `EHEM_CIPHER_ALG_AES192_GCM`, `EHEM_CIPHER_ALG_AES256_GCM`, `EHEM_CIPHER_ALG_CHACHA20_POLY1305` | the seven cipher selectors of firmware 1.3.x — an allowlist: any other string (a lower-case spelling, the 1.x `AES*-ECB`) is `EHEM_ERR_ARG` with no I/O |
 | `EHEM_CIPHER_IV_MAX`, `EHEM_CIPHER_CBC_IV_LEN`, `EHEM_CIPHER_GCM_IV_LEN`, `EHEM_CIPHER_CHACHA_NONCE_LEN`, `EHEM_CIPHER_TAG_LEN` | cipher IV / nonce / tag sizes: the `ehem_ciphertext.iv` buffer (16), CBC 16, GCM 12 (the device's; decrypt also takes 16), ChaCha20-Poly1305 12, tag 16 |
@@ -666,9 +671,10 @@ and never run by the build: they need a device.
   as `EHEM_ERR_AUTH_FAILED`; the key is found by label, its `alg` selector
   chosen from `ehem_key_type_parse()` of its type (`Ed25519`,
   `SHA256WithECDSA`, …), and `ehem_sign()` runs under the per-key scope
-  `keymgmt:use:<kid>`; the signature is printed as hex and released with
+  `keymgmt:use:<kid>` with `flags` 0; the signature — raw `r ‖ s` for
+  ECDSA, raw RFC 8032 bytes for EdDSA — is printed as hex and released with
   `ehem_signature_free()`. The device decides whether the key may sign (a
-  NIST key without the ExDSA mode is its 406, `EHEM_ERR_DEVICE`).
+  NIST key without the ExDSA mode is its 400, `EHEM_ERR_ARG`).
 
 Build and run from a build directory:
 

@@ -16,9 +16,13 @@
  * then needs the per-key scope keymgmt:use:<kid>, acquired the same way. The
  * selector (`alg`) follows the key's type through the SDK's own classifier
  * (ehem_key_type_parse); the device, not the SDK, decides whether that key
- * may sign (a NIST key without the ExDSA mode is its 406). Exit 0 with the
- * signature printed, 1 on any failure (the SDK's detail on stderr), 2 on
- * usage. Public API only, as any consumer.
+ * may sign (a NIST key without the ExDSA mode is its 400, EHEM_ERR_ARG with
+ * http_status 400). `flags` 0: a random ECDSA nonce (EHEM_SIGN_DETERMINISTIC
+ * would ask for RFC 6979). An ECDSA signature is raw r || s — 64 / 96 / 132
+ * bytes for P-256 (and secp256k1) / P-384 / P-521, the classifier's sig_len
+ * — an EdDSA one raw RFC 8032 bytes. Exit 0 with the signature printed, 1 on
+ * any failure (the SDK's detail on stderr), 2 on usage. Public API only, as
+ * any consumer.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,7 +148,7 @@ int main(int argc, char **argv)
     }
 
     rc = ehem_sign(ctx, key->kid, alg, (const uint8_t *)msg, msg_len,
-                   NULL, 0, &sig);
+                   NULL, 0, 0 /* flags */, &sig);
     if (rc != EHEM_OK) {
         code = report(ctx, "ehem_sign", rc);
         goto out;

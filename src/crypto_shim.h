@@ -155,16 +155,21 @@ void ehem_serial_hex(const uint8_t *serial, size_t len, char *out, size_t cap);
  * Inputs are exactly what the device puts on the wire: the public key as
  * ehem_key_get() returns it (NIST curves: an X9.63 point — the firmware
  * exports COMPRESSED form, and uncompressed is accepted too; Ed25519: raw
- * 32 bytes) and the signature as ehem_sign() returns it (NIST ECDSA: DER
- * ECDSA-Sig-Value over the message hashed with the curve's paired digest —
- * SHA-256/384/512 for 256/384/521-bit curves, mirroring the device's alg
- * table; Ed25519: raw 64 bytes, pure RFC 8032).
+ * 32 bytes) and the signature as ehem_sign() returns it (NIST ECDSA: raw
+ * r || s — IEEE P1363, each half zero-padded big-endian to the curve size,
+ * 64 / 96 / 132 / 64 bytes for P-256 / P-384 / P-521 / secp256k1 (firmware
+ * 1.3.x, decision D6) — over the message hashed with the curve's paired
+ * digest, SHA-256/384/512 for 256/384/521-bit curves; Ed25519: raw 64
+ * bytes, pure RFC 8032). A prehashed device signature (alg "ECDSA") over
+ * H(m) with the paired digest H verifies here as the signature of m.
  *
- * Both functions distinguish "the crypto ran and the signature does not
- * match" (EHEM_OK with *valid_out = 0) from "the inputs could not be
- * processed" (EHEM_ERR_PROTOCOL: unparseable point/signature, engine
- * failure). EHEM_ERR_ARG on NULL buffers (msg may be NULL only when
- * msg_len is 0) or, for Ed25519, a sig_len other than 64.
+ * Every function distinguishes "the crypto ran and the signature does not
+ * match" (EHEM_OK with *valid_out = 0 — also an ECDSA r or s of 0 or not
+ * below the group order) from "the inputs could not be processed"
+ * (EHEM_ERR_PROTOCOL: unparseable point, engine failure). EHEM_ERR_ARG on
+ * NULL buffers (msg may be NULL only when msg_len is 0), an ECDSA sig_len
+ * other than 2 x the curve size (a DER signature included) or, for
+ * Ed25519 / Ed448, a sig_len other than 64 / 114.
  * -------------------------------------------------------------------------- */
 
 /* NIST curves the exdsa endpoint signs with (device vocabulary order). */
@@ -180,10 +185,11 @@ typedef enum ehem_ecdsa_curve {
 #define EHEM_ED448_PUB_SIZE   57
 #define EHEM_ED448_SIG_SIZE   114
 
+/* `sig` is raw r || s of exactly 2 x the curve size (above). */
 ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
                           const uint8_t *pub_x963, size_t pub_len,
                           const uint8_t *msg, size_t msg_len,
-                          const uint8_t *sig_der, size_t sig_len,
+                          const uint8_t *sig, size_t sig_len,
                           int *valid_out);
 
 ehem_rc ehem_ed25519_verify(const uint8_t pub[EHEM_ED25519_PUB_SIZE],

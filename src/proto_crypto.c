@@ -10,7 +10,8 @@
  * send through the shared request path (proto_common — per-KID bearer,
  * REQ-NET-005 recovery, HTTP→rc mapping) → decode the response into a
  * caller-owned struct. The signature bytes are returned exactly as the
- * device produced them (DER for ECDSA, raw for EdDSA — REQ-OPS-001).
+ * device produced them (raw r || s for ECDSA, raw RFC 8032 bytes for EdDSA —
+ * REQ-OPS-001).
  */
 #include "ehem/crypto.h"
 
@@ -167,10 +168,17 @@ static bool add_peer_fields(ehem_json *body_obj, const char *ext_kid,
     return true;
 }
 
+/*
+ * implements: REQ-OPS-001 — exdsa/sign: {kid, msg, alg[, ctx][, det:true]};
+ * the returned bytes are the device's (ECDSA raw r || s of 2 x the curve
+ * size, EdDSA raw); `flags` EHEM_SIGN_DETERMINISTIC → det:true, any other
+ * bit → EHEM_ERR_ARG; `alg` verbatim (the prehashed "ECDSA" included — its
+ * digest length is the device's 400, no client check).
+ */
 ehem_rc ehem_sign(ehem_ctx *ctx, const char *kid, const char *alg,
                   const uint8_t *msg, size_t msg_len,
                   const uint8_t *sig_ctx, size_t sig_ctx_len,
-                  ehem_signature **out)
+                  unsigned flags, ehem_signature **out)
 {
     char scope[64];
     char *field = NULL;
@@ -210,8 +218,14 @@ ehem_rc ehem_sign(ehem_ctx *ctx, const char *kid, const char *alg,
                              "crypto/sign: sig_ctx must be at most %d bytes",
                              EHEM_SIGN_SIG_CTX_MAX);
     }
+    if ((flags & ~EHEM_SIGN_DETERMINISTIC) != 0u) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/sign: unknown flags bit (only "
+                             "EHEM_SIGN_DETERMINISTIC is defined)");
+    }
 
-    /* Body {kid,msg(b64),alg[,ctx(b64)]} in the doc's field order. */
+    /* Body {kid,msg(b64),alg[,ctx(b64)][,det:true]} in the doc's field order;
+     * with flags 0 there is no `det`, so the body is the 1.x one. */
     body_obj = ehem_json_new_object();
     if (body_obj == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
@@ -236,6 +250,11 @@ ehem_rc ehem_sign(ehem_ctx *ctx, const char *kid, const char *alg,
         free(field);
         field = NULL;
     }
+    /* RFC 6979 nonce (OAS 11936-11941); the device ignores it for EdDSA. */
+    if ((flags & EHEM_SIGN_DETERMINISTIC) != 0u &&
+        !ehem_json_add_bool(body_obj, "det", true)) {
+        goto oom_obj;
+    }
 
     body = ehem_json_print(body_obj);
     ehem_json_free(body_obj);
@@ -251,7 +270,8 @@ ehem_rc ehem_sign(ehem_ctx *ctx, const char *kid, const char *alg,
                                  body, scope, EHEM_TLS_REQ_DEFAULT, &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
-        return rc;   /* 403 → SCOPE_DENIED; 400/406 → DEVICE with payload */
+        return rc;   /* the device table: 400 ARG, 403 SCOPE_DENIED, 404
+                      * NOT_FOUND, 406 DEVICE, 409 STATE (REQ-API-013) */
     }
 
     if (!ehem_json_get_string(root, "sign", &sign_b64) ||
@@ -301,7 +321,11 @@ void ehem_signature_free(ehem_signature *sig)
 /*
  * implements: REQ-OPS-003 — exdsa/verify: EHEM_OK only for
  * {"verified": true}, EHEM_ERR_VERIFY_FAILED for false, EHEM_ERR_PROTOCOL
- * for any other 200 reply (verify_result above).
+ * for any other 200 reply (verify_result above). The signature is sent as
+ * given: ECDSA raw r || s of exactly 2 x the curve size (the form ehem_sign
+ * returns; another length, DER included, is the device's 400 — the SDK does
+ * not know the curve of `kid`), EdDSA raw; the prehashed "ECDSA" alg and
+ * its digest pass through verbatim like every alg.
  */
 ehem_rc ehem_verify(ehem_ctx *ctx, const char *kid, const char *alg,
                     const uint8_t *msg, size_t msg_len,

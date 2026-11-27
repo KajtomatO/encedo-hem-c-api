@@ -4,8 +4,12 @@
  * verifies: REQ-TEST-004 (for every fw v1.2.2 create type: create an EHEMTEST
  *           key → find it in a full list walk and capture its live flag-set
  *           type string → get + REQ-KEY-006 classification cross-check → for
- *           the six ExDSA-capable families sign and verify the signature
- *           locally with the crypto shim → delete → confirm it is gone)
+ *           the six ExDSA-capable families sign, check the signature is
+ *           exactly the classifier's sig_len (ECDSA raw r || s 64 / 96 /
+ *           132 / 64 on firmware 1.3.x, Ed25519 64, Ed448 114) and verify it
+ *           locally with the crypto shim (raw form, decision D6) → delete →
+ *           confirm it is gone. The 1.3.1 vocabulary — the 24th type, SHA1,
+ *           and the get-record leg — is STEP-M14-100's)
  *
  * Runs one family at a time with at most ONE matrix key alive (create → …→
  * delete before the next), so it never leans on the device's small repo
@@ -38,7 +42,7 @@
 /* How the sign leg verifies a family's signature (if it can sign at all). */
 typedef enum {
     SIG_NONE = 0,       /* not an ExDSA-capable family */
-    SIG_ECDSA,          /* DER ECDSA over a hash — verify via ehem_ecdsa_verify */
+    SIG_ECDSA,          /* raw r || s over a hash — ehem_ecdsa_verify */
     SIG_ED25519,        /* raw 64-byte — ehem_ed25519_verify */
     SIG_ED448           /* raw 114-byte — ehem_ed448_verify */
 } sig_kind;
@@ -282,7 +286,7 @@ static void run_row(matrix_state *s, const matrix_row *r)
         ehem_signature *sig = NULL;
         int valid = 0;
         for (int t = 0; t < MATRIX_RETRIES; t++) {
-            rc = ehem_sign(s->ctx, kid, r->alg, MSG, MSG_LEN, NULL, 0, &sig);
+            rc = ehem_sign(s->ctx, kid, r->alg, MSG, MSG_LEN, NULL, 0, 0, &sig);
             if (!is_transient(rc)) {
                 break;
             }
@@ -295,11 +299,13 @@ static void run_row(matrix_state *s, const matrix_row *r)
         }
         assert_non_null(sig);
 
+        /* Every signing family's length is exact (REQ-KEY-006): ECDSA raw
+         * r || s of 2 x the curve size, EdDSA raw. */
+        assert_int_equal((int)sig->sig_len, (int)info.sig_len);
+
         ehem_rc vrc = EHEM_ERR_PROTOCOL;
         switch (r->sig) {
         case SIG_ECDSA:
-            assert_int_equal(sig->sig[0], 0x30);            /* DER SEQUENCE */
-            assert_true(sig->sig_len <= info.sig_max_len);
             vrc = ehem_ecdsa_verify(r->curve, d->pubkey, d->pubkey_len,
                                     MSG, MSG_LEN, sig->sig, sig->sig_len,
                                     &valid);

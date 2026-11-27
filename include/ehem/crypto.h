@@ -23,32 +23,59 @@ extern "C" {
 #endif
 
 /*
- * Algorithm selectors — the device's literal `alg` vocabulary (firmware
- * rejects any other string). The ECDSA selectors are fixed digest/curve
- * pairs: SHA-256 for the 256-bit curves (SECP256R1/SECP256K1), SHA-384 for
- * SECP384R1, SHA-512 for SECP521R1. The Ed* selectors are the RFC 8032
- * variants; `ph` (pre-hash) and `ctx` take the signature context parameter.
+ * Algorithm selectors — the device's literal `alg` vocabulary, passed
+ * verbatim (the SDK keeps no allowlist). The device checks only the format
+ * (1..24 printable chars) before the key lookup, and the name and its fit
+ * to the key after it, both 400 — so an unknown name on a kid the device
+ * does not hold is its 404 (EHEM_ERR_NOT_FOUND), not a 400.
+ *   - SHA256WithECDSA / SHA384WithECDSA / SHA512WithECDSA (P-256, P-384,
+ *     P-521, secp256k1): the device hashes `msg` with the named digest. The
+ *     conventional pairing is SHA-256 for the 256-bit curves, SHA-384 for
+ *     P-384 and SHA-512 for P-521.
+ *   - EHEM_SIGN_ALG_ECDSA ("ECDSA", the same four curves): PREHASHED — `msg`
+ *     IS the digest the host made (PKCS#11 CKM_ECDSA style), 20..64 bytes,
+ *     exactly 32 / 48 / 64 with EHEM_SIGN_DETERMINISTIC; a digest longer
+ *     than the curve order is truncated (FIPS 186-5). The device checks the
+ *     length after the key lookup (400 → EHEM_ERR_ARG); the SDK does not.
+ *   - Ed25519 / Ed25519ph / Ed25519ctx (Ed25519), Ed448 / Ed448ph (Ed448):
+ *     the RFC 8032 variants; `ph` (pre-hash) and `ctx` take the signature
+ *     context parameter.
  */
 #define EHEM_SIGN_ALG_SHA256_ECDSA "SHA256WithECDSA"
 #define EHEM_SIGN_ALG_SHA384_ECDSA "SHA384WithECDSA"
 #define EHEM_SIGN_ALG_SHA512_ECDSA "SHA512WithECDSA"
+#define EHEM_SIGN_ALG_ECDSA        "ECDSA"
 #define EHEM_SIGN_ALG_ED25519      "Ed25519"
 #define EHEM_SIGN_ALG_ED25519PH    "Ed25519ph"
 #define EHEM_SIGN_ALG_ED25519CTX   "Ed25519ctx"
 #define EHEM_SIGN_ALG_ED448        "Ed448"
 #define EHEM_SIGN_ALG_ED448PH      "Ed448ph"
 
-/* Device limits (fw v1.2.2): message 1..2048 bytes decoded — zero-length is
- * rejected by the firmware's signer — and the RFC 8032 context ≤ 255 bytes. */
+/* Device limits (firmware 1.3.x): message 1..2048 bytes decoded — an empty
+ * message is not valid base64 to the device — and the RFC 8032 context
+ * 1..255 bytes. */
 #define EHEM_SIGN_MSG_MAX     2048
 #define EHEM_SIGN_SIG_CTX_MAX 255
 
 /*
+ * ehem_sign() `flags` (OR them; 0 = none):
+ *   EHEM_SIGN_DETERMINISTIC — deterministic ECDSA: the device takes the
+ *     nonce k from RFC 6979 (HMAC hash = the hash of `alg`; for
+ *     EHEM_SIGN_ALG_ECDSA the one of the digest's length), so one key and
+ *     one message always give the same signature. Sent as `"det": true`;
+ *     the device ignores it for EdDSA, which is deterministic anyway.
+ * Every other bit is reserved: EHEM_ERR_ARG with no network I/O.
+ */
+#define EHEM_SIGN_DETERMINISTIC (1u << 0)
+
+/*
  * A signature as the device produced it, byte-for-byte (REQ-OPS-001):
- *   - ECDSA selectors → DER-encoded ECDSA-Sig-Value, variable length (the
- *     per-curve maximum is ehem_key_type_info.sig_max_len);
+ *   - ECDSA selectors → raw r ‖ s (IEEE P1363 — the form of JWS
+ *     ES256/384/512, WebCrypto and PKCS#11 CKM_ECDSA), each half zero-padded
+ *     big-endian to the curve size: 64 bytes (P-256, secp256k1), 96 (P-384),
+ *     132 (P-521) — a fixed length, no ASN.1 wrapping. The exact length per
+ *     key type is ehem_key_type_info.sig_len;
  *   - Ed* selectors  → raw RFC 8032 bytes (Ed25519 64, Ed448 114).
- * Conversion to other spellings (fixed r‖s for PKCS#11) is the caller's.
  * Caller-owned; release with ehem_signature_free().
  */
 typedef struct ehem_signature {
@@ -61,49 +88,66 @@ typedef struct ehem_signature {
  *
  * The call authenticates with the EXACT per-key scope "keymgmt:use:<kid>" —
  * the same scope ehem_key_get() uses, so one cached token per key serves
- * both (firmware v1.2.2 matches the sign scope with strcmp: no broader
- * scope is accepted, and Manager-issued tokens — sub "M" — are rejected).
+ * both (the device compares the scope exactly: no broader scope is
+ * accepted, and Manager-issued tokens — sub "M" — are refused).
  *
- * The device hashes internally in every variant: `msg` is the full message
- * (1..EHEM_SIGN_MSG_MAX bytes), NOT a digest. A consumer holding only a
- * pre-computed digest (PKCS#11 CKM_ECDSA) must arrange its flow around that.
+ * `msg` (1..EHEM_SIGN_MSG_MAX bytes) is the full message for the
+ * SHA*WithECDSA and Ed* selectors — the device hashes it — and the digest
+ * for EHEM_SIGN_ALG_ECDSA (prehashed, 20..64 bytes; see the selectors).
+ * The key must be an asymmetric private key with the ExDSA mode (a NIST key
+ * created without it cannot sign).
  *
  * `sig_ctx`/`sig_ctx_len` is the optional RFC 8032 context for the
- * Ed25519ctx/Ed25519ph/Ed448/Ed448ph selectors (≤ EHEM_SIGN_SIG_CTX_MAX
- * bytes); pass NULL/0 to omit the field. `alg` is sent verbatim — the SDK
- * keeps no allowlist (an unknown selector is the device's 400 to report).
+ * Ed25519ctx (required there)/Ed25519ph/Ed448/Ed448ph selectors
+ * (≤ EHEM_SIGN_SIG_CTX_MAX bytes), ignored for Ed25519 and ECDSA; pass
+ * NULL/0 to omit the field. `flags` is 0 or EHEM_SIGN_DETERMINISTIC; with 0
+ * the request carries no `det` member, so it is byte-identical to the
+ * 1.x body.
  *
  * Returns EHEM_ERR_ARG with no network I/O on: NULL ctx/kid/alg/msg/out, a
  * kid that is not exactly 32 hex chars, an empty alg, msg_len outside
- * 1..EHEM_SIGN_MSG_MAX, sig_ctx_len > EHEM_SIGN_SIG_CTX_MAX, or a NULL
- * sig_ctx with a nonzero length. 401/403 map per REQ-AUTH-003 (403 →
- * EHEM_ERR_SCOPE_DENIED). A device 400 (malformed field / unknown alg) and
- * 406 are EHEM_ERR_DEVICE with detail in ehem_last_error() — 406 is
- * deliberately NOT mapped to EHEM_ERR_NOT_FOUND because the firmware returns
- * it indistinguishably for "kid not found", "wrong key type for alg", and
- * low-level signing failure.
+ * 1..EHEM_SIGN_MSG_MAX, sig_ctx_len > EHEM_SIGN_SIG_CTX_MAX, a NULL sig_ctx
+ * with a nonzero length, or a `flags` bit other than
+ * EHEM_SIGN_DETERMINISTIC. Device statuses (the 2.0 table, REQ-API-013):
+ * 400 (a malformed field; a key that is not an ExDSA private key; an `alg`
+ * that does not fit the key's curve; an ECDSA digest of a bad length;
+ * Ed25519ctx without a context) → EHEM_ERR_ARG, http_status 400; 401/403
+ * per REQ-AUTH-003 (403 → EHEM_ERR_SCOPE_DENIED); 404 (kid not found) →
+ * EHEM_ERR_NOT_FOUND; 406 (the signing library failed) → EHEM_ERR_DEVICE;
+ * 409 (self-test failure, not initialised, busy, repository not ready) →
+ * EHEM_ERR_STATE.
  *
  * On success writes *out (caller frees with ehem_signature_free()).
  */
 EHEM_API ehem_rc ehem_sign(ehem_ctx *ctx, const char *kid, const char *alg,
                            const uint8_t *msg, size_t msg_len,
                            const uint8_t *sig_ctx, size_t sig_ctx_len,
-                           ehem_signature **out);
+                           unsigned flags, ehem_signature **out);
 
 /* Release a signature from ehem_sign(). NULL is a no-op. */
 EHEM_API void ehem_signature_free(ehem_signature *sig);
 
-/* Largest signature the verify endpoint accepts, decoded (fw v1.2.2:
- * 2·66+16 — fits the DER-encoded P-521 ECDSA maximum and every EdDSA size). */
+/* Largest signature the verify endpoint accepts, decoded: the device's cap
+ * of 148 bytes (firmware 1.3.x). Every real signature is shorter — ECDSA
+ * raw r ‖ s 64 / 96 / 132, Ed25519 64, Ed448 114. */
 #define EHEM_VERIFY_SIG_MAX 148
 
 /*
  * Verify a signature with the device key `kid`: POST /api/crypto/exdsa/verify
  * (REQ-OPS-003). Mirror of ehem_sign(): same scope ("keymgmt:use:<kid>",
- * shared cached token), same `alg` vocabulary passed verbatim, same
- * internal-hashing rule (`msg` is the full message, not a digest), same
- * optional RFC 8032 `sig_ctx`. `sig`/`sig_len` is the signature exactly as
- * ehem_sign() produced it (DER for ECDSA, raw for EdDSA).
+ * shared cached token), same `alg` vocabulary passed verbatim — `msg` is the
+ * full message for the SHA*WithECDSA and Ed* selectors and the 20..64-byte
+ * digest for EHEM_SIGN_ALG_ECDSA (the device checks the length) — same
+ * optional RFC 8032 `sig_ctx`. The key is a key pair or an imported public
+ * key with the ExDSA mode. `sig`/`sig_len` is the signature as ehem_sign()
+ * produced it: ECDSA raw r ‖ s of exactly 2 × the curve size (64 / 96 / 132
+ * / 64 bytes for P-256 / P-384 / P-521 / secp256k1 — any other length, an
+ * ASN.1-encoded signature included, is the device's 400; the SDK does not
+ * know the key's curve and does not pre-check it), EdDSA raw (Ed25519 64,
+ * Ed448 114). A
+ * signature made with EHEM_SIGN_ALG_ECDSA over a digest of `m` verifies
+ * with EHEM_SIGN_ALG_ECDSA and that digest, and with the matching
+ * SHA*WithECDSA selector and `m` itself.
  *
  * The result (firmware 1.3.x answers every completed verification with 200
  * and a boolean `verified`; the SDK reads it and fails closed):
@@ -121,7 +165,8 @@ EHEM_API void ehem_signature_free(ehem_signature *sig);
  *
  * Device statuses (the 2.0 table, REQ-API-013): 400 (a malformed field; a
  * key without a public part or without the ExDSA mode; an `alg` that does
- * not fit the key) → EHEM_ERR_ARG, http_status 400; 403 →
+ * not fit the key; an ECDSA digest of a bad length; an ECDSA signature that
+ * is not 2 × the curve size) → EHEM_ERR_ARG, http_status 400; 403 →
  * EHEM_ERR_SCOPE_DENIED; 404 (kid not found, repository read error) →
  * EHEM_ERR_NOT_FOUND; 409 (self-test failure, not initialised, busy,
  * repository not ready) → EHEM_ERR_STATE.

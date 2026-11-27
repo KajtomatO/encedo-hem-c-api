@@ -337,7 +337,7 @@ static void test_verify_shares_sign_token(void **state)
 
     ehem_signature *sig = NULL;
     assert_int_equal(ehem_sign(ctx, TEST_KID, EHEM_SIGN_ALG_ED25519,
-                               MSG3, sizeof MSG3, NULL, 0, &sig), EHEM_OK);
+                               MSG3, sizeof MSG3, NULL, 0, 0, &sig), EHEM_OK);
     assert_int_equal(ehem_verify(ctx, TEST_KID, EHEM_SIGN_ALG_ED25519,
                                  MSG3, sizeof MSG3, NULL, 0,
                                  sig->sig, sig->sig_len), EHEM_OK);

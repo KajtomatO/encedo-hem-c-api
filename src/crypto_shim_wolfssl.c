@@ -266,36 +266,55 @@ ehem_rc ehem_cert_parse_leaf(const uint8_t *der, size_t der_len,
  *             binding itself lives in proto_crypto.c)
  * -------------------------------------------------------------------------- */
 
-/* Curve id + the digest the device pairs with it (its exdsa alg table). */
-static int ecdsa_curve_params(ehem_ecdsa_curve curve,
-                              int *curve_id, enum wc_HashType *hash)
+/* Curve id, field size in bytes (one half of a raw r || s signature) and
+ * the digest the device pairs with it (its exdsa alg table). */
+static int ecdsa_curve_params(ehem_ecdsa_curve curve, int *curve_id,
+                              size_t *half, enum wc_HashType *hash)
 {
     switch (curve) {
-    case EHEM_ECDSA_SECP256R1: *curve_id = ECC_SECP256R1;
+    case EHEM_ECDSA_SECP256R1: *curve_id = ECC_SECP256R1; *half = 32;
                                *hash = WC_HASH_TYPE_SHA256; return 0;
-    case EHEM_ECDSA_SECP384R1: *curve_id = ECC_SECP384R1;
+    case EHEM_ECDSA_SECP384R1: *curve_id = ECC_SECP384R1; *half = 48;
                                *hash = WC_HASH_TYPE_SHA384; return 0;
-    case EHEM_ECDSA_SECP521R1: *curve_id = ECC_SECP521R1;
+    case EHEM_ECDSA_SECP521R1: *curve_id = ECC_SECP521R1; *half = 66;
                                *hash = WC_HASH_TYPE_SHA512; return 0;
-    case EHEM_ECDSA_SECP256K1: *curve_id = ECC_SECP256K1;
+    case EHEM_ECDSA_SECP256K1: *curve_id = ECC_SECP256K1; *half = 32;
                                *hash = WC_HASH_TYPE_SHA256; return 0;
     }
     return -1;
 }
 
+/* The DER ECDSA-Sig-Value of the largest raw signature (P-521): a SEQUENCE
+ * (long-form length, 3 header bytes) of two INTEGERs of up to 66 + 1 bytes
+ * (a 0x00 sign pad) with 2 header bytes each. */
+#define ECDSA_DER_MAX (3 + 2 * (2 + 66 + 1))
+
+/*
+ * The signature is the device's raw r || s (firmware 1.3.x, decision D6),
+ * verified as it is on the wire. wolfCrypt's verify takes DER, so the raw
+ * halves are re-encoded first (wc_ecc_rs_raw_to_sig strips leading zeros
+ * and adds the sign pad); the DER form is local to this function and never
+ * leaves the shim.
+ */
 ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
                           const uint8_t *pub_x963, size_t pub_len,
                           const uint8_t *msg, size_t msg_len,
-                          const uint8_t *sig_der, size_t sig_len,
+                          const uint8_t *sig, size_t sig_len,
                           int *valid_out)
 {
     int curve_id;
+    size_t half;
     enum wc_HashType hash;
+    byte der[ECDSA_DER_MAX];
+    word32 der_len = (word32)sizeof der;
 
-    if (pub_x963 == NULL || pub_len == 0 || sig_der == NULL || sig_len == 0 ||
+    if (pub_x963 == NULL || pub_len == 0 || sig == NULL || sig_len == 0 ||
         valid_out == NULL || (msg == NULL && msg_len != 0) ||
-        ecdsa_curve_params(curve, &curve_id, &hash) != 0) {
+        ecdsa_curve_params(curve, &curve_id, &half, &hash) != 0) {
         return EHEM_ERR_ARG;
+    }
+    if (sig_len != 2 * half) {
+        return EHEM_ERR_ARG;            /* not raw r || s of this curve (DER?) */
     }
     *valid_out = 0;
 
@@ -317,17 +336,30 @@ ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
     if (rc == NOT_COMPILED_IN) {
         result = EHEM_ERR_UNSUPPORTED;
     } else if (rc == 0) {
-        rc = wc_SignatureVerify(hash, WC_SIGNATURE_TYPE_ECC,
-                                msg, (word32)msg_len,
-                                sig_der, (word32)sig_len,
-                                key, (word32)sizeof(ecc_key));
+        rc = wc_ecc_rs_raw_to_sig(sig, (word32)half, sig + half, (word32)half,
+                                  der, &der_len);
+        /* wc_SignatureVerify refuses a DER longer than wc_ecc_sig_size()
+         * with BAD_FUNC_ARG. Only a half above the order's bit length gets
+         * there — on P-521 (521 bits, no sign-pad allowance) a half whose
+         * top byte is >= 0x80 needs 67 bytes, so 140 / 141 > 139 — and such
+         * a half is >= 2^521 > n: a clean mismatch, as on OpenSSL. */
+        int der_cap = wc_ecc_sig_size(key);
+        if (rc == 0 && der_cap > 0 && der_len > (word32)der_cap) {
+            rc = SIG_VERIFY_E;
+        } else if (rc == 0) {
+            rc = wc_SignatureVerify(hash, WC_SIGNATURE_TYPE_ECC,
+                                    msg, (word32)msg_len,
+                                    der, der_len,
+                                    key, (word32)sizeof(ecc_key));
+        }
         if (rc == 0) {
             *valid_out = 1;
             result = EHEM_OK;
-        } else if (rc == SIG_VERIFY_E) {
-            result = EHEM_OK;           /* well-formed, just not a match */
-        } else if (rc == ASN_PARSE_E || rc == ASN_ECC_KEY_E) {
-            result = EHEM_OK;           /* signature bytes not valid DER */
+        } else if (rc == SIG_VERIFY_E || rc == MP_ZERO_E ||
+                   rc == ASN_PARSE_E || rc == ASN_ECC_KEY_E) {
+            /* well-formed, just not a match — r or s of 0 or not below
+             * the group order included */
+            result = EHEM_OK;
         }
     }
     wc_ecc_key_free(key);

@@ -110,39 +110,115 @@ stay below (fw 1.2.2, history); the scope rule itself is unchanged (OAS
       different kids acquire independent tokens. —
       test_sign_shares_get_token (get+sign = 4 requests total; second kid
       → 7 with its own scope decoded from the eJWT).
-- [ ] Rev 2 (unit, STEP-M14-050): `EHEM_SIGN_DETERMINISTIC` adds exactly
+- [x] Rev 2 (unit, STEP-M14-050): `EHEM_SIGN_DETERMINISTIC` adds exactly
       `"det":true` to the body; `flags` 0 sends no `det` (the byte-exact
       bodies above stay as they are); bit `1u << 1` → `EHEM_ERR_ARG` with
       zero transport calls; `EHEM_SIGN_ALG_ECDSA` is sent verbatim.
-- [ ] Rev 2 (unit): the pre-validation list above → `EHEM_ERR_ARG` with
+      — 2026-11-27 (STEP-M14-050): tests/unit/test_sign.c
+      `test_sign_deterministic_body` (SHA256WithECDSA with the flag → body
+      exactly `{kid, msg, alg, "det":true}`; the same call with flags 0 →
+      the body without any `det`; Ed25519ctx + ctx + the flag →
+      `{kid, msg, alg, ctx, det}`), `test_sign_unknown_flags_arg` (`1u << 1`,
+      `EHEM_SIGN_DETERMINISTIC | 1u << 1`, `1u << 31`, `~0u` → ARG,
+      http_status 0, the message asserted, 0 transport calls),
+      `test_sign_ecdsa_prehash_verbatim` (`ECDSA` + a 32-byte digest + the
+      flag → byte-exact body with `"alg":"ECDSA"`, a 64-byte raw reply
+      returned as is; a 19-byte digest and `SHA1WithECDSA` sent verbatim);
+      `test_sign_body_and_decode` / `test_sign_with_sig_ctx` keep their
+      byte-exact bodies with flags 0; 9/9, ASan clean.
+- [x] Rev 2 (unit): the pre-validation list above → `EHEM_ERR_ARG` with
       zero transport calls; device 400 → `EHEM_ERR_ARG` (http_status 400),
       403 → `EHEM_ERR_SCOPE_DENIED`, 404 → `EHEM_ERR_NOT_FOUND`, 406 →
       `EHEM_ERR_DEVICE`, 409 → `EHEM_ERR_STATE`.
-- [ ] Rev 2: include/ehem/crypto.h documents raw `r ‖ s` with the
+      — 2026-11-27 (STEP-M14-050): `test_sign_arg_guards` (the 11 guards —
+      NULL ctx / kid / alg / msg / out, a malformed kid, an empty alg,
+      msg_len 0 and 2049, a NULL sig_ctx with length 5, sig_ctx 256 B — 0
+      requests) plus `test_sign_unknown_flags_arg` (the flags guard);
+      `test_sign_device_errors` — 400 with and without a payload → ARG,
+      403 → SCOPE_DENIED, 404 → NOT_FOUND, 406 → DEVICE, 409 → STATE, each
+      status in http_status (the 1.x "406 = DEVICE, not NOT_FOUND" case
+      replaced).
+- [x] Rev 2: include/ehem/crypto.h documents raw `r ‖ s` with the
       per-curve sizes, `flags`, the `ECDSA` digest rule and the 1.3.1
       statuses — no "DER" and no "406 … not mapped to NOT_FOUND" text is
       left for `ehem_sign` / `ehem_signature`; the crypto shim's
       `ehem_ecdsa_verify` (test use) takes raw `r ‖ s` and its unit
-      vectors are raw (decision D6); examples/sign.c builds in the
-      consumer gate.
-- [ ] Live on the virtual HEM (M4 gate re-proved): `EHEMTEST` SECP256R1,
+      vectors are raw (decision D6); examples/sign.c builds (the top-level
+      configure on every `./dev ci` leg, both backends, and the MinGW
+      cross check — wording corrected by the lead 2026-11-27: no consumer
+      gate builds the examples).
+      — 2026-11-27 (STEP-M14-050): crypto.h — the selector block (the
+      prehashed `EHEM_SIGN_ALG_ECDSA`, 20..64 B, 32 / 48 / 64 with det, the
+      device's 400), `EHEM_SIGN_DETERMINISTIC`, `ehem_signature` (raw
+      `r ‖ s` 64 / 96 / 132 / 64, `sig_len`), `ehem_sign` (flags, the
+      digest, 400 / 403 / 404 / 406 / 409); grep finds no "DER" in them.
+      Shim (src/crypto_shim.h, crypto_shim_wolfssl.c via
+      `wc_ecc_rs_raw_to_sig` + `wc_SignatureVerify`, crypto_shim_openssl.c
+      via `BN_bin2bn` × 2 + `ECDSA_SIG_set0` + `i2d_ECDSA_SIG` + EVP; a
+      length other than 2 × the curve size → ARG): tests/unit/test_crypto.c
+      `test_ecdsa_verify` (RFC 6979 A.2.5 as raw `r ‖ s`, both point forms;
+      its DER form, 63 and 65 B, 64 B on P-384 → ARG; r = 0 and s > n →
+      clean invalid) and `test_ecdsa_verify_raw_curves` (P-384 96 B, P-521
+      132 B, secp256k1 64 B, a P-256 r with a 0x00 top byte; on each curve
+      s = FF.., r = 00 FE.. with s = FF.. and r = s = FF.. → clean invalid,
+      on P-521 too, where their DER exceeds wolfCrypt's 139-byte cap) green
+      on wolfSSL and OpenSSL; against the pre-change DER shim both fail
+      (test_crypto.c:236, :403), and the P-521 out-of-range case fails
+      (test_crypto.c:439, EHEM_ERR_PROTOCOL) against the raw shim without
+      the cap check. examples/sign.c (`flags` 0) builds in the top-level
+      configure (`EHEM_BUILD_EXAMPLES`, ON by default there) on every
+      `./dev ci` leg (gcc, clang, wolfSSL and OpenSSL) and passes the MinGW
+      `-fsyntax-only` check. No consumer gate compiles the examples:
+      tests/consumer builds consumer.c only, check_subdir_consumer.cmake
+      (:100-106) refuses an `ehem-example` target, and package-lib.sh
+      builds with `EHEM_BUILD_EXAMPLES=OFF`. So the last clause is met as a
+      public-API consumer build in the SDK's own configure, not in a
+      consumer gate — the clause now says so (lead, 2026-11-27). consumer_interface and subdir_consumer pass on
+      every leg.
+- [x] Live on the virtual HEM (M4 gate re-proved): `EHEMTEST` SECP256R1,
       SECP384R1, SECP521R1 and SECP256K1 keys created with mode `ExDSA`
       sign with their `SHA*WithECDSA` selector; each signature is exactly
       64 / 96 / 132 / 64 bytes and verifies locally (crypto shim, raw
       `r ‖ s`) against the public key from `ehem_key_get`; an `EHEMTEST`
       ED25519 key signs via `Ed25519` and the 64-byte signature verifies
       locally per RFC 8032; cleanup per REQ-TEST-003.
-- [ ] Live: two `EHEM_SIGN_DETERMINISTIC` signatures of one message on the
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, test_sign_live alone under
+      the lock on the wolfSSL and the OpenSSL build (6/6 each):
+      `test_sign_ecdsa_raw_verifies_locally` — SECP256R1 / 384R1 / 521R1 /
+      256K1 (mode `ExDSA`, get type `ATT,PKEY,ExDSA,<curve>`) signed 64 /
+      96 / 132 / 64 B, each verified locally against the 33 / 49 / 67 / 33-B
+      compressed point, a truncated message not;
+      `test_sign_ed25519_verifies_locally` — 64 B verified, truncated
+      message not; each row key deleted in the test, the rest by the
+      tracked cleanup.
+- [x] Live: two `EHEM_SIGN_DETERMINISTIC` signatures of one message on the
       P-256 key are byte-identical, two without the flag differ, and all
       four verify locally.
-- [ ] Live: `ECDSA` over SHA-256(msg) (a 32-byte digest) on the P-256 key
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, both builds:
+      `test_sign_deterministic_repeats` — the two det signatures equal, the
+      two others differ from each other and from det, all four valid
+      locally.
+- [x] Live: `ECDSA` over SHA-256(msg) (a 32-byte digest) on the P-256 key
       verifies locally as a P-256 / SHA-256 signature of `msg`; a 19-byte
       digest → `EHEM_ERR_ARG`, http_status 400.
-- [ ] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404;
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, both builds:
+      `test_sign_ecdsa_prehash` — the digest from crypto_ref `ref_sha256`;
+      64 B, valid locally for `msg`, not for a truncated `msg`; with det it
+      equals det `SHA256WithECDSA` over `msg` byte for byte (OAS
+      11939-11940); 19 B → `EHEM_ERR_ARG` http 400 `HTTP 400 (rejected
+      input)`.
+- [x] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404;
       `Ed25519` on the P-256 key → `EHEM_ERR_ARG`, http_status 400.
-- [ ] Live scope probe: sign with a broader-scope token (`keymgmt:get`) →
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, both builds:
+      `test_sign_error_statuses` — `Ed25519` on a P-256 key → ARG http 400;
+      the key deleted, then signed by its kid → NOT_FOUND http 404 (`HTTP
+      404 (not found)`).
+- [x] Live scope probe: sign with a broader-scope token (`keymgmt:get`) →
       403 / `EHEM_ERR_SCOPE_DENIED`; get → sign on one
       `keymgmt:use:<kid>` token → 200. (re-prove on fw 1.3.1, virtual HEM)
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, both builds:
+      `test_sign_scope_probe` — `keymgmt:get` → SCOPE_DENIED (HTTP 403);
+      get → sign on one `keymgmt:use:<kid>` token → OK (64 B).
 - [ ] Physical validation (STEP-M14-310): the four ECDSA curves and
       Ed25519 sign and verify locally on the physical 1.3.1 device.
 

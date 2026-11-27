@@ -240,7 +240,7 @@ static void test_hmac_after_sign_no_second_token(void **state)
     ehem_mac *m = NULL;
 
     assert_int_equal(ehem_sign(ctx, TEST_KID, EHEM_SIGN_ALG_ED25519,
-                               MSG3, sizeof MSG3, NULL, 0, &sig), EHEM_OK);
+                               MSG3, sizeof MSG3, NULL, 0, 0, &sig), EHEM_OK);
     assert_int_equal(ehem_hmac(ctx, TEST_KID, NULL, MSG3, sizeof MSG3,
                                NULL, NULL, 0, &m), EHEM_OK);
     assert_int_equal(ehem_hmac_verify(ctx, TEST_KID, NULL, MSG3, sizeof MSG3,

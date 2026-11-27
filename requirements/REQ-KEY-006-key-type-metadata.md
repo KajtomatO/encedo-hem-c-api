@@ -120,12 +120,27 @@ flagless keys, not only a tolerance.
       no algorithm token yields family unknown without error (unit tests).
       — test_tolerant_parsing (incl. stray commas, GENERIC_DER order
       independence, prefix-of-token rejection).
-- [ ] Rev 2, unit (tests/unit/test_keytype.c): `sig_len` is 64 / 96 / 132
+- [x] Rev 2, unit (tests/unit/test_keytype.c): `sig_len` is 64 / 96 / 132
       / 64 for SECP256R1 / 384R1 / 521R1 / 256K1, 64 for ED25519, 114 for
       ED448, 2420 / 3309 / 4627 for MLDSA44 / 65 / 87 and 0 for every other
       family; `pubkey_len` as listed above; `ehem_key_type_info` has no
       `sig_der` and no `sig_max_len` member (the header and
       docs/API-GUIDE.md "Migrating from 1.x" say so).
+      — 2026-11-27 (STEP-M14-050): src/keytype.c FAMILIES (ECDSA 64 / 96 /
+      132 / 64, the DER column gone); test_keytype `test_bare_names` (all
+      25 names: `sig_len` 64 / 96 / 132 / 64, 64, 114, 2420 / 3309 / 4627
+      and 0 for CURVE*, AES*, SHA2-* / SHA3-*, MLKEM*, CERT, DER_PKEY;
+      `pubkey_len` unchanged), `test_live_flag_sets` (the ECDH,ExDSA
+      SECP256R1 string → 64), `test_tolerant_parsing`, new
+      `test_struct_layout` (`sig_len` right after `pubkey_len` and the last
+      member: sizeof == offsetof(sig_len) + sizeof(size_t); a dirty struct
+      fully rewritten) — 5/5 on every `./dev ci` leg and ASan; the 1.x
+      member names no longer compile (every in-tree user was moved:
+      test_sign_live, test_keygen_matrix_live). include/ehem/keymgmt.h
+      documents `sig_len` and the removal; the API-GUIDE row
+      "`ehem_key_type_info` signature fields" lists `sig_der` removed and
+      `sig_max_len` → `sig_len`. (The `SHA1` family is STEP-M14-100's
+      vocabulary change.)
 - [ ] Rev 2, unit: `ATT,PKEY,ECDH,ECDH_RAW,ExDSA,SECP256R1` → SECP256R1 with
       modes ECDH | ECDH_RAW | EXDSA and roles ATT | PKEY;
       `ATT,PKEY,HPKE,CURVE25519` → CURVE25519 with modes HPKE only;
@@ -143,10 +158,23 @@ flagless keys, not only a tolerance.
       records the list and get `type` string of each of the 24 created types
       here, and each classifies to its family; every signature it receives
       from `ehem_sign` (six ExDSA families) is exactly `sig_len` bytes.
-- [ ] Rev 2, live: test_sign_live signs with SECP256R1, SECP384R1 and
+      *(2026-11-27, STEP-M14-050 — partly: the matrix with its 23-row 1.2.2
+      table ran green on `v1.3.1-sim` (alone, `EHEM_ALLOW_DISRUPTIVE=1`,
+      89 s): the six ExDSA rows' signatures were exactly `sig_len` — 64 /
+      96 / 132 / 64 / 64 / 114 B — and verified locally; all 23 list and
+      get `type` strings were the flag-set form, equal to each other, and
+      classified to their family. The 24th type (`SHA1`) and recording the
+      24 strings here are STEP-M14-100's.)*
+- [x] Rev 2, live: test_sign_live signs with SECP256R1, SECP384R1 and
       SECP521R1 keys created with mode `ECDH,ExDSA`, and each signature
       length equals the classifier's `sig_len` (64 / 96 / 132) for the
       key's get `type`.
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, test_sign_live
+      `test_sign_ecdsa_raw_verifies_locally` (wolfSSL and OpenSSL builds):
+      get types `ATT,PKEY,ECDH,ExDSA,SECP256R1` / `…SECP384R1` /
+      `…SECP521R1` classify to `sig_len` 64 / 96 / 132 and the signatures
+      were 64 / 96 / 132 B (verified locally); the `ExDSA`-only keys
+      (`ATT,PKEY,ExDSA,<curve>`) and SECP256K1 agree likewise.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):** the classifier's input shapes
 under 1.2.2 were the bare algorithm name — the doc's `list.md` / `get.md`

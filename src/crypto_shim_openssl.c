@@ -22,9 +22,10 @@
 #include <time.h>
 
 #include <openssl/asn1.h>
+#include <openssl/bn.h>          /* BN_bin2bn (raw r || s halves) */
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
-#include <openssl/ec.h>          /* ECDSA_SIG (DER pre-check) */
+#include <openssl/ec.h>          /* ECDSA_SIG (raw r || s -> DER) */
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
@@ -296,14 +297,20 @@ static ehem_rc digest_verify(EVP_PKEY *key, const EVP_MD *md,
     return result;
 }
 
-/* Curve name + the digest the device pairs with it (its exdsa alg table). */
-static const char *ecdsa_group(ehem_ecdsa_curve curve, const EVP_MD **md)
+/* Curve name, field size in bytes (one half of a raw r || s signature) and
+ * the digest the device pairs with it (its exdsa alg table). */
+static const char *ecdsa_group(ehem_ecdsa_curve curve, const EVP_MD **md,
+                               size_t *half)
 {
     switch (curve) {
-    case EHEM_ECDSA_SECP256R1: *md = EVP_sha256(); return SN_X9_62_prime256v1;
-    case EHEM_ECDSA_SECP384R1: *md = EVP_sha384(); return SN_secp384r1;
-    case EHEM_ECDSA_SECP521R1: *md = EVP_sha512(); return SN_secp521r1;
-    case EHEM_ECDSA_SECP256K1: *md = EVP_sha256(); return SN_secp256k1;
+    case EHEM_ECDSA_SECP256R1: *md = EVP_sha256(); *half = 32;
+                               return SN_X9_62_prime256v1;
+    case EHEM_ECDSA_SECP384R1: *md = EVP_sha384(); *half = 48;
+                               return SN_secp384r1;
+    case EHEM_ECDSA_SECP521R1: *md = EVP_sha512(); *half = 66;
+                               return SN_secp521r1;
+    case EHEM_ECDSA_SECP256K1: *md = EVP_sha256(); *half = 32;
+                               return SN_secp256k1;
     }
     return NULL;
 }
@@ -331,49 +338,64 @@ static EVP_PKEY *ec_public_key(const char *group, const uint8_t *point,
     return key;
 }
 
-/* 1 if `sig` is exactly one canonically DER-encoded ECDSA-Sig-Value. OpenSSL's
- * verify reports a malformed signature as an error, which this shim must
- * report as a clean mismatch (crypto_shim.h; the wolfSSL backend's behaviour). */
-static int is_der_ecdsa_sig(const uint8_t *sig, size_t len)
+/* The DER ECDSA-Sig-Value of raw r || s (two big-endian halves of `half`
+ * bytes): BN_bin2bn x 2 + ECDSA_SIG_set0 + i2d_ECDSA_SIG, the form
+ * EVP_DigestVerify takes. Writes an OPENSSL_malloc'd buffer (the caller
+ * frees it with OPENSSL_free) and its length; 0 on success, -1 on an
+ * engine failure. Any value of r and s encodes — 0 or one not below the
+ * group order is the verify's clean mismatch, not an error here. */
+static int ecdsa_raw_to_der(const uint8_t *sig, size_t half,
+                            unsigned char **der, size_t *der_len)
 {
-    const unsigned char *p = sig;
-    unsigned char *der = NULL;
-    ECDSA_SIG *s;
+    ECDSA_SIG *es = ECDSA_SIG_new();
+    BIGNUM *r = BN_bin2bn(sig, (int)half, NULL);
+    BIGNUM *s = BN_bin2bn(sig + half, (int)half, NULL);
     int n;
-    int ok = 0;
 
-    if (len > (size_t)LONG_MAX) {
-        return 0;
+    *der = NULL;
+    if (es == NULL || r == NULL || s == NULL || ECDSA_SIG_set0(es, r, s) != 1) {
+        BN_free(r);                   /* NULL-safe; not owned by `es` yet */
+        BN_free(s);
+        ECDSA_SIG_free(es);
+        return -1;
     }
-    s = d2i_ECDSA_SIG(NULL, &p, (long)len);
-    if (s != NULL) {
-        n = i2d_ECDSA_SIG(s, &der);
-        ok = n > 0 && (size_t)n == len && memcmp(der, sig, len) == 0;
-        OPENSSL_free(der);
-        ECDSA_SIG_free(s);
+    n = i2d_ECDSA_SIG(es, der);      /* r and s now belong to `es` */
+    ECDSA_SIG_free(es);
+    if (n <= 0) {
+        OPENSSL_free(*der);
+        *der = NULL;
+        return -1;
     }
-    ERR_clear_error();
-    return ok;
+    *der_len = (size_t)n;
+    return 0;
 }
 
+/*
+ * The signature is the device's raw r || s (firmware 1.3.x, decision D6),
+ * verified as it is on the wire; the DER re-encoding is local to this
+ * function (the wolfSSL backend's contract, crypto_shim.h).
+ */
 ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
                           const uint8_t *pub_x963, size_t pub_len,
                           const uint8_t *msg, size_t msg_len,
-                          const uint8_t *sig_der, size_t sig_len,
+                          const uint8_t *sig, size_t sig_len,
                           int *valid_out)
 {
     const EVP_MD *md = NULL;
     const char *group;
     EVP_PKEY *key;
+    unsigned char *der = NULL;
+    size_t der_len = 0;
+    size_t half = 0;
     ehem_rc result;
 
-    if (pub_x963 == NULL || pub_len == 0 || sig_der == NULL || sig_len == 0 ||
+    if (pub_x963 == NULL || pub_len == 0 || sig == NULL || sig_len == 0 ||
         valid_out == NULL || (msg == NULL && msg_len != 0)) {
         return EHEM_ERR_ARG;
     }
-    group = ecdsa_group(curve, &md);
-    if (group == NULL) {
-        return EHEM_ERR_ARG;
+    group = ecdsa_group(curve, &md, &half);
+    if (group == NULL || sig_len != 2 * half) {
+        return EHEM_ERR_ARG;          /* not raw r || s of this curve (DER?) */
     }
     *valid_out = 0;
 
@@ -381,12 +403,13 @@ ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
     if (key == NULL) {
         return engine_failure();      /* not a point of this curve */
     }
-    if (!is_der_ecdsa_sig(sig_der, sig_len)) {
-        result = EHEM_OK;             /* signature bytes not valid DER */
+    if (ecdsa_raw_to_der(sig, half, &der, &der_len) != 0) {
+        result = engine_failure();
     } else {
-        result = digest_verify(key, md, sig_der, sig_len, msg, msg_len,
+        result = digest_verify(key, md, der, der_len, msg, msg_len,
                                valid_out);
     }
+    OPENSSL_free(der);
     EVP_PKEY_free(key);
     return result;
 }

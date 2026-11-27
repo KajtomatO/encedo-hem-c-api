@@ -604,8 +604,8 @@ static void test_http_context_tls_only_paths(void **state)
 
     const uint8_t msg[1] = { 0x41 };
     ehem_signature *sig = NULL;
-    assert_int_equal(ehem_sign(ctx, TEST_KID, "Ed25519", msg, 1, NULL, 0, &sig),
-                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_sign(ctx, TEST_KID, "Ed25519", msg, 1, NULL, 0, 0,
+                               &sig), EHEM_ERR_ARG);
     assert_null(sig);
     assert_int_equal(ehem_last_error(ctx)->http_status, 0);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "/api/crypto/"));

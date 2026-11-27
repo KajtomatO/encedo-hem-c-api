@@ -132,7 +132,7 @@ history).
       request counts).
       — 2026-11-27 (STEP-M14-040): `test_verify_shares_sign_token` (the
       verify reply now `{"verified":true}`; 4 requests, one token).
-- [ ] Rev 2: include/ehem/crypto.h documents the `verified` contract, raw
+- [x] Rev 2: include/ehem/crypto.h documents the `verified` contract, raw
       `r ‖ s` input with the per-curve sizes, `ECDSA` prehash and the
       1.3.1 statuses — no "empty-body 200", "406" or "DER" text is left for
       `ehem_verify`; the `EHEM_VERIFY_SIG_MAX` comment names the device cap
@@ -144,6 +144,17 @@ history).
       written; the raw `r ‖ s` input with the per-curve sizes, the `ECDSA`
       prehash, the remaining "DER" text and the `EHEM_VERIFY_SIG_MAX`
       comment are STEP-M14-050's.)*
+      — 2026-11-27 (STEP-M14-050), the rest: the `ehem_verify` doc names
+      the raw `r ‖ s` input of exactly 2 × the curve size (64 / 96 / 132 /
+      64 B; any other length the device's 400, no client pre-check), the
+      prehashed `EHEM_SIGN_ALG_ECDSA` (`msg` = the 20..64-byte digest; a
+      prehash signature verifies with the digest and with the matching
+      `SHA*WithECDSA` over the message) and the bad-length 400s; grep finds
+      no "DER", "406" or "empty-body" in it; `EHEM_VERIFY_SIG_MAX` reads
+      "the device's cap of 148 bytes … ECDSA raw r ‖ s 64 / 96 / 132,
+      Ed25519 64, Ed448 114"; the API-GUIDE migration row "ECDSA signature
+      format (`ehem_sign()` output, `ehem_verify()` input)" records the
+      input change.
 - [x] Live on the virtual HEM: an `EHEMTEST` ED25519 key signs via
       `ehem_sign` and `ehem_verify` of that signature → `EHEM_OK`; the same
       signature with one flipped bit, and separately a truncated `msg`, →
@@ -155,13 +166,26 @@ history).
       `EHEM_ERR_VERIFY_FAILED` http 200 "signature not valid", the intact
       signature `EHEM_OK` again; the key deleted in the test, the rest by
       the tracked cleanup.
-- [ ] Live: an `EHEMTEST` SECP256R1 key with mode `ExDSA`: a
+- [x] Live: an `EHEMTEST` SECP256R1 key with mode `ExDSA`: a
       `SHA256WithECDSA` signature (64 bytes raw) verifies → `EHEM_OK`; one
       flipped bit → `EHEM_ERR_VERIFY_FAILED`; the signature cut to 63 bytes
       and a 72-byte value (DER length) → `EHEM_ERR_ARG`, http_status 400.
-- [ ] Live (prehash): the P-256 key signs with `ECDSA` over SHA-256(msg);
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`: test_verify_live
+      `test_ecdsa_p256_device_verify` (alone under the lock, wolfSSL and
+      OpenSSL builds, 2/2 each) — 64-B own signature `EHEM_OK` (http 0);
+      one flipped bit `EHEM_ERR_VERIFY_FAILED` http 200 "signature not
+      valid"; cut to 63 B, the DER encoding of the same signature (71 B on
+      the wolfSSL run, 72 B on the OpenSSL run: the length follows each
+      random signature) and a 72-B value each `EHEM_ERR_ARG` http 400
+      `HTTP 400 (rejected input)`; cleanup tracked.
+- [x] Live (prehash): the P-256 key signs with `ECDSA` over SHA-256(msg);
       `ehem_verify` with `ECDSA` and the digest → `EHEM_OK`, and the same
       signature verified with `SHA256WithECDSA` over `msg` → `EHEM_OK`.
+      — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, same runs: the `ECDSA`
+      signature (64 B) over the precomputed SHA-256(msg) → `EHEM_OK` with
+      `ECDSA` + the digest and with `SHA256WithECDSA` + `msg`; the
+      `SHA256WithECDSA` signature → `EHEM_OK` with `ECDSA` + the digest
+      too.
 - [x] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404.
       — 2026-11-27 (STEP-M14-040), `v1.3.1-sim`: test_verify_live — the
       Ed25519 key deleted, then its signature verified by the same kid →

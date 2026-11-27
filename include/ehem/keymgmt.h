@@ -468,7 +468,7 @@ typedef enum ehem_key_family {
 /* Mode tokens (device role bits, authoritative for NIST-P ECC — a NIST key
  * signs only when created with a mode containing ExDSA). For families whose
  * capability is intrinsic (ED*, MLDSA*), the device may omit these tokens;
- * use sig_max_len to test signability instead. */
+ * use sig_len (nonzero) to test signability instead. */
 #define EHEM_KEY_MODE_EXDSA (1u << 0)
 #define EHEM_KEY_MODE_ECDH  (1u << 1)
 
@@ -480,23 +480,27 @@ typedef enum ehem_key_family {
 
 /*
  * Typed view of one device type string. Sizes are wire-format facts:
- *   - pubkey_len  : exact length of ehem_key_details.pubkey for this family
- *                   (0 when the family exports none — symmetric — or when the
- *                   material is variable-length DER — CERT / DER_PKEY);
- *   - sig_max_len : maximum byte length of a signature produced with this
- *                   family's native sign operation (0: the family cannot sign);
- *   - sig_der     : nonzero when the signature is DER-encoded and therefore
- *                   variable-length up to sig_max_len (NIST ECDSA); zero means
- *                   fixed-size raw bytes (Ed25519 64, Ed448 114, ML-DSA).
- * Fixed-size r‖s conversions (PKCS#11 CKM_ECDSA output) are the consumer's.
+ *   - pubkey_len : exact length of ehem_key_details.pubkey for this family
+ *                  (0 when the family exports none — symmetric — or when the
+ *                  material is variable-length DER — CERT / DER_PKEY);
+ *   - sig_len    : EXACT byte length of a signature produced with this
+ *                  family's native sign operation — ehem_sign() for ECDSA
+ *                  (raw r ‖ s, each half zero-padded to the curve size:
+ *                  SECP256R1 64, SECP384R1 96, SECP521R1 132, SECP256K1 64)
+ *                  and EdDSA (ED25519 64, ED448 114), ehem_mldsa_sign() for
+ *                  ML-DSA (MLDSA44 2420, MLDSA65 3309, MLDSA87 4627); 0 when
+ *                  the family cannot sign.
+ * The raw ECDSA form is PKCS#11 CKM_ECDSA's output as it is. (2.0: the 1.x
+ * members `sig_der` and `sig_max_len` — DER ECDSA of variable length — are
+ * gone; sig_len replaces sig_max_len, see docs/API-GUIDE.md "Migrating from
+ * 1.x".)
  */
 typedef struct ehem_key_type_info {
     ehem_key_family family;
     unsigned        modes;        /* EHEM_KEY_MODE_* bits, tokens as sent */
     unsigned        roles;        /* EHEM_KEY_ROLE_* bits, tokens as sent */
     size_t          pubkey_len;
-    size_t          sig_max_len;
-    int             sig_der;
+    size_t          sig_len;
 } ehem_key_type_info;
 
 /*

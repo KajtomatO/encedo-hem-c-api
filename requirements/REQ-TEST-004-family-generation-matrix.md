@@ -104,11 +104,21 @@ matrix runs.
       still-tracked key pass-or-fail; verified across the flaky-device runs
       (no EHEMTEST leftovers after a mid-run failure) (re-prove on fw 1.3.1,
       virtual HEM).
-- [ ] Rev 4, sign leg: the six ExDSA-capable families sign; every ECDSA
+- [x] Rev 4, sign leg: the six ExDSA-capable families sign; every ECDSA
       signature is exactly 64 / 96 / 132 / 64 bytes (SECP256R1 / 384R1 /
       521R1 / 256K1, equal to the classifier's `sig_len`) and verifies
       locally in raw form; Ed25519 (64 B) and Ed448 (114 B) verify locally;
       no DER check remains in the test.
+      — 2026-11-27 (STEP-M14-050): tests/disruptive/test_keygen_matrix_live.c
+      asserts `sig_len == info.sig_len` for every signing row and verifies
+      ECDSA through the raw-form `ehem_ecdsa_verify` (the `sig[0] == 0x30`
+      and `<= sig_max_len` checks removed; grep finds no DER check). Live on
+      `v1.3.1-sim`, the matrix alone under the lock
+      (`EHEM_ALLOW_DISRUPTIVE=1`, wolfSSL build, 89 s, 07:58-08:00Z):
+      SECP256R1 / 384R1 / 521R1 / 256K1 (mode `ECDH,ExDSA`) 64 / 96 / 132 /
+      64 B, ED25519 64 B, ED448 114 B, each verified locally (no
+      `UNSUPPORTED`); all 23 rows of the current table green. The 24-type
+      table, the get-record leg and the full rev-4 run are STEP-M14-100's.
 - [ ] Rev 4, get leg: for every row the get `type` equals the list `type`,
       the label equals the created label, `created` and `updated` are
       present, the family classifies to the row's family, and the

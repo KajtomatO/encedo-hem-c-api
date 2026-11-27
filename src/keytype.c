@@ -9,8 +9,10 @@
  * get.md bare names; the comma flag-set form observed live on fw v1.2.2).
  * Size facts mirror what the other bindings put on the wire: ehem_key_get
  * exports NIST-EC public keys as COMPRESSED X9.63 points (1 + ⌈bits/8⌉ bytes)
- * and ECDSA signatures from /api/crypto/exdsa/sign are DER (variable length);
- * Ed25519/Ed448 and ML-DSA signatures are fixed-size raw bytes.
+ * and firmware 1.3.x returns ECDSA signatures from /api/crypto/exdsa/sign as
+ * raw r || s, each half zero-padded to the curve size (OAS 436, 11949-11953);
+ * Ed25519/Ed448 and ML-DSA signatures are fixed-size raw bytes too, so every
+ * signing family's length is exact.
  */
 #include <string.h>
 
@@ -21,43 +23,44 @@ typedef struct family_info {
     const char     *token;        /* device vocabulary name (also display name) */
     ehem_key_family family;
     size_t          pubkey_len;
-    size_t          sig_max_len;
-    int             sig_der;
+    size_t          sig_len;      /* exact signature length, 0 = cannot sign */
 } family_info;
 
 /*
- * DER ECDSA-Sig-Value maxima: SEQUENCE of two INTEGERs of up to ⌈bits/8⌉+1
- * bytes each (a possible 0x00 sign pad), plus headers — 72/104 for P-256/P-384
- * (short-form length) and 141 for P-521 (long-form length byte). ML-DSA sizes
- * are FIPS 204; ML-KEM encapsulation-key sizes are FIPS 203.
+ * ECDSA signatures are raw r || s: 2 x the curve size of 32 / 48 / 66 / 32
+ * bytes (OAS 5743-5744, 11949-11953; exdsa/verify takes exactly that length,
+ * OAS 11982-11985). EdDSA sizes are RFC 8032; ML-DSA sizes are FIPS 204;
+ * ML-KEM encapsulation-key sizes are FIPS 203.
+ *
+ * implements: REQ-KEY-006 (the exact per-family sig_len, raw r || s for ECDSA)
  */
 static const family_info FAMILIES[] = {
-    { "SECP256R1",  EHEM_KEY_FAMILY_SECP256R1,     33,   72, 1 },
-    { "SECP384R1",  EHEM_KEY_FAMILY_SECP384R1,     49,  104, 1 },
-    { "SECP521R1",  EHEM_KEY_FAMILY_SECP521R1,     67,  141, 1 },
-    { "SECP256K1",  EHEM_KEY_FAMILY_SECP256K1,     33,   72, 1 },
-    { "ED25519",    EHEM_KEY_FAMILY_ED25519,       32,   64, 0 },
-    { "ED448",      EHEM_KEY_FAMILY_ED448,         57,  114, 0 },
-    { "CURVE25519", EHEM_KEY_FAMILY_CURVE25519,    32,    0, 0 },
-    { "CURVE448",   EHEM_KEY_FAMILY_CURVE448,      56,    0, 0 },
-    { "AES128",     EHEM_KEY_FAMILY_AES128,         0,    0, 0 },
-    { "AES192",     EHEM_KEY_FAMILY_AES192,         0,    0, 0 },
-    { "AES256",     EHEM_KEY_FAMILY_AES256,         0,    0, 0 },
-    { "SHA2-256",   EHEM_KEY_FAMILY_HMAC_SHA2_256,  0,    0, 0 },
-    { "SHA2-384",   EHEM_KEY_FAMILY_HMAC_SHA2_384,  0,    0, 0 },
-    { "SHA2-512",   EHEM_KEY_FAMILY_HMAC_SHA2_512,  0,    0, 0 },
-    { "SHA3-256",   EHEM_KEY_FAMILY_HMAC_SHA3_256,  0,    0, 0 },
-    { "SHA3-384",   EHEM_KEY_FAMILY_HMAC_SHA3_384,  0,    0, 0 },
-    { "SHA3-512",   EHEM_KEY_FAMILY_HMAC_SHA3_512,  0,    0, 0 },
-    { "MLKEM512",   EHEM_KEY_FAMILY_MLKEM512,     800,    0, 0 },
-    { "MLKEM768",   EHEM_KEY_FAMILY_MLKEM768,    1184,    0, 0 },
-    { "MLKEM1024",  EHEM_KEY_FAMILY_MLKEM1024,   1568,    0, 0 },
-    { "MLDSA44",    EHEM_KEY_FAMILY_MLDSA44,     1312, 2420, 0 },
-    { "MLDSA65",    EHEM_KEY_FAMILY_MLDSA65,     1952, 3309, 0 },
-    { "MLDSA87",    EHEM_KEY_FAMILY_MLDSA87,     2592, 4627, 0 },
+    { "SECP256R1",  EHEM_KEY_FAMILY_SECP256R1,     33,   64 },
+    { "SECP384R1",  EHEM_KEY_FAMILY_SECP384R1,     49,   96 },
+    { "SECP521R1",  EHEM_KEY_FAMILY_SECP521R1,     67,  132 },
+    { "SECP256K1",  EHEM_KEY_FAMILY_SECP256K1,     33,   64 },
+    { "ED25519",    EHEM_KEY_FAMILY_ED25519,       32,   64 },
+    { "ED448",      EHEM_KEY_FAMILY_ED448,         57,  114 },
+    { "CURVE25519", EHEM_KEY_FAMILY_CURVE25519,    32,    0 },
+    { "CURVE448",   EHEM_KEY_FAMILY_CURVE448,      56,    0 },
+    { "AES128",     EHEM_KEY_FAMILY_AES128,         0,    0 },
+    { "AES192",     EHEM_KEY_FAMILY_AES192,         0,    0 },
+    { "AES256",     EHEM_KEY_FAMILY_AES256,         0,    0 },
+    { "SHA2-256",   EHEM_KEY_FAMILY_HMAC_SHA2_256,  0,    0 },
+    { "SHA2-384",   EHEM_KEY_FAMILY_HMAC_SHA2_384,  0,    0 },
+    { "SHA2-512",   EHEM_KEY_FAMILY_HMAC_SHA2_512,  0,    0 },
+    { "SHA3-256",   EHEM_KEY_FAMILY_HMAC_SHA3_256,  0,    0 },
+    { "SHA3-384",   EHEM_KEY_FAMILY_HMAC_SHA3_384,  0,    0 },
+    { "SHA3-512",   EHEM_KEY_FAMILY_HMAC_SHA3_512,  0,    0 },
+    { "MLKEM512",   EHEM_KEY_FAMILY_MLKEM512,     800,    0 },
+    { "MLKEM768",   EHEM_KEY_FAMILY_MLKEM768,    1184,    0 },
+    { "MLKEM1024",  EHEM_KEY_FAMILY_MLKEM1024,   1568,    0 },
+    { "MLDSA44",    EHEM_KEY_FAMILY_MLDSA44,     1312, 2420 },
+    { "MLDSA65",    EHEM_KEY_FAMILY_MLDSA65,     1952, 3309 },
+    { "MLDSA87",    EHEM_KEY_FAMILY_MLDSA87,     2592, 4627 },
     /* Generic DER containers: material is variable-length (details.der). */
-    { "CERT",       EHEM_KEY_FAMILY_CERT,           0,    0, 0 },
-    { "DER_PKEY",   EHEM_KEY_FAMILY_DER_PKEY,       0,    0, 0 },
+    { "CERT",       EHEM_KEY_FAMILY_CERT,           0,    0 },
+    { "DER_PKEY",   EHEM_KEY_FAMILY_DER_PKEY,       0,    0 },
 };
 #define FAMILY_COUNT (sizeof FAMILIES / sizeof FAMILIES[0])
 
@@ -133,9 +136,8 @@ ehem_rc ehem_key_type_parse(const char *type, ehem_key_type_info *out)
 
     const family_info *fi = family_lookup(out->family);
     if (fi != NULL) {
-        out->pubkey_len  = fi->pubkey_len;
-        out->sig_max_len = fi->sig_max_len;
-        out->sig_der     = fi->sig_der;
+        out->pubkey_len = fi->pubkey_len;
+        out->sig_len    = fi->sig_len;
     }
     return EHEM_OK;
 }
