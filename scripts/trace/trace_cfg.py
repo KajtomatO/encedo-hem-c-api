@@ -8,19 +8,17 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-180 DONE — logger and storage on firmware 1.3.1: the logger-key proof is an "
-    "Ed25519 signature over 'encedo-logger-key:v1:' || nonce, checked locally by the new ehem_logger_key_verify "
-    "(EHEM_OK / EHEM_ERR_VERIFY_FAILED, no I/O; a non-point key or S >= L is a clean mismatch on both backends); "
-    "ehem_logger_key_info holds nonce[64] + nonce_len (sizes checked → PROTOCOL); ehem_logger_list(ctx, offset, "
-    "limit, out) with the page statistics (offset / listed / oldest / newest / current); ehem_logger_get takes "
-    "exactly 8 hex digits, the open session file's 409 → EHEM_ERR_STATE; storage lock / unlock accept disks 0..1 "
-    "only, 403 / 409 / 404 through the device table; one shared ehem_proto_device_answered helper. Proof: ./dev "
-    "ci gcc + clang 48/48 on both backends, ASan 48/48, the gates, MinGW -fsyntax-only, RFC 8032 fixtures, "
-    "mutants killed; the virtual HEM: test_logger_live green on both backends and test_storage_live once with "
-    "EHEM_ALLOW_DISRUPTIVE=1. Status changes: REQ-SYS-009 / REQ-SYS-010 / REQ-SYS-021 → implemented (physical "
-    "criteria carried by STEP-M14-310). STEP-M14-280 (the hem-playground experiment) is in doing. Same day, "
-    "earlier: STEP-M14-170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, "
-    "030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-070 DONE — wrap / unwrap on firmware 1.3.1: ehem_wrap / ehem_unwrap take the "
+    "shared ehem_derive_args (NULL = the stored key) and send hkdf_ctx + hkdf_salt; the derived KEK is "
+    "HKDF-SHA512(Z, hkdf_salt, 'encedo-wrap:v1:aes<bits>:' || hkdf_ctx) — reproduced byte for byte on the virtual "
+    "HEM, while the 1.2.2 'encedo-kek' KEK and the 1.3.0 label do not reproduce; mode 0 needs the exact KEK size "
+    "(alg NULL = AES256; an AES128 key needs alg AES128, else 400 → ARG); EHEM_UNWRAP_MSG_MAX 2064 so a wrapped "
+    "2048-byte message unwraps; alignment stays a device rule (400 / 406). Proof: ./dev ci gcc + clang 48/48 on "
+    "both backends, ASan 48/48, the gates, MinGW -fsyntax-only, 7 mutants killed; the virtual HEM: the FIRST "
+    "FULLY GREEN live suite on 1.3.x — EHEM_TEST_REPEAT=1 ./dev test it --virtual 26/26 on wolfSSL and on "
+    "OpenSSL. Status change: REQ-OPS-009 → implemented (physical criterion carried by STEP-M14-310). STEP-M14-280 "
+    "(the hem-playground experiment) is in doing. Same day, earlier: STEP-M14-180, 170, 140, 200, 210, 195, 110, "
+    "190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

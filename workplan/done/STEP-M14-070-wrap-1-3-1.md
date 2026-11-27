@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-060"]
 evidence:
-  commits: []
+  commits: ["86688d5", "1c09593"]   # start; the implementation (wrap / unwrap on 1.3.1; cherry-picked from m14/070); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, unit (fake transport, `verifies: REQ-OPS-009` added to the tests/unit/test_cipher.c header): test_cipher 9/9 — test_wrap_direct_body (mode 0 `{kid, msg, alg}` byte-exact, the 1.x body unchanged; alg NULL → no member, an 8-byte iv sent; mode 1 ext_kid + hkdf_ctx, a non-NULL hkdf_salt of length 0 omitted; the 24-byte `wrapped` decoded and compared; 5 requests), test_unwrap_derived_body (unwrap mode 0 with AES192, mode 2 pubkey + hkdf_ctx + hkdf_salt + iv with alg omitted, the mode-2 wrap with both inputs and with the salt alone — byte-exact, every body searched for `\"ctx\"` (absent); `unwrapped` decoded), test_wrap_guards_and_406 (on wrap and unwrap: NULL ctx / kid / msg / out, a bad kid, msg 0, wrap 2049 / unwrap 2065, seven alg strings incl. AES512, iv 7 / 9 / a pointer with length 0 / NULL with 8, thirteen derive cases incl. both / neither peer, pubkey 68, hkdf_ctx / hkdf_salt 129, NULL with a length, encedo-x and encedo- — each EHEM_ERR_ARG with http_status 0, zero requests; then sent: wrap 2048 and unwrap 2064 with byte-exact bodies, hkdf_ctx + hkdf_salt 128, hkdf_ctx `encedo`, a 20-byte wrap, a 20- and a 16-byte unwrap; 400 / 403 / 404 / 406 / 409 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / DEVICE / STATE / DEVICE on both calls, each reply with a non-empty error body, http_status kept, no output, the body in device_payload for wrap and no device_payload for unwrap (secret path); a wrap and the unwrap of its blob = 4 requests, one token, the same Authorization). The other six test_cipher cases unchanged and green. (After the review: the unwrap NULL-kid case added and the status helper given an error body — before, an empty body made its device_payload check vacuous.)"
     - "2026-11-27, unit: tests/unit/test_secret_wire.c 24/24 — test_wire_wrap / test_wire_unwrap on the new signatures plus two new cases (`verifies: REQ-API-014`): test_wire_wrap_derived (a 2048-byte mode-2 wrap with pubkey + hkdf_ctx + hkdf_salt + iv, the key material's marker first) and test_wire_unwrap_derived (a 2064-byte mode-2 unwrap whose 2056-byte reply carries the marker) — success, malformed, refused and device-error replies: no released block holds the secret, raw or base64, and ehem_unwrapped_free wipes the reply; tests/unit/test_arg_refusal.c 8/8 — the wrap / unwrap refusals on the new signatures plus a derive with neither peer, an unwrap of 2065 bytes, a NULL unwrap msg and a NULL unwrap kid, each refusal naming its call with http_status 0 and no payload after a stale 500."
@@ -146,7 +146,7 @@ unwrap cap as the virtual HEM shows them.
       `ehem_derive_args` rows, three migration rows (signatures, the
       derived KEK and the blobs that do not unwrap, mode 0 / the 2064 cap
       / the alignment statuses).
-- [ ] REQ-OPS-009 criteria this step meets ticked with evidence;
+- [x] REQ-OPS-009 criteria this step meets ticked with evidence;
       difference-log rows added; TRACE regenerated.
       — Not ticked: everything but the last clause is done — REQ-OPS-009
       10 of 11 rev-3 criteria ticked (open: the physical validation,
