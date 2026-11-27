@@ -341,12 +341,11 @@ static int teardown(void **state)
 
 int main(void)
 {
-    ehem_require_test_url();
+    ehem_require_test_url();   /* skip, firmware gate, optional reboot */
     if (ehem_test_passphrase() == NULL) {
         fprintf(stderr, "EHEM_TEST_PASSPHRASE not set — skipping\n");
         return 77;
     }
-    ehem_test_reboot_if_requested();
 
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(test_full_login_roundtrip,

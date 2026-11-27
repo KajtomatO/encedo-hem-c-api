@@ -1,12 +1,14 @@
 /*
  * test_system_live.c — first integration test: a status + version round-trip
- * against the real dev-machine HEM.
+ * against the configured live HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-TEST-002 (gating), and exercises REQ-SYS-001 / REQ-SYS-002
  *           against a live device (the M1 "hello device" round-trip).
  *
  * Skipped (exit 77 → CTest "Skipped") unless EHEM_TEST_URL is set. Uses only
  * the public API through the shared library. See tests/README.md to run.
+ * Asserts only what every 1.3.x build returns (REQ-TEST-009): the bootloader
+ * fields are printed, not required.
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -18,7 +20,7 @@
 #include "integration_env.h"
 
 /* GET status then version from the live device; both must succeed and carry
- * the fields the M1 gate needs (uptime; hardware/firmware/bootloader). */
+ * the required fields (uptime; hardware and firmware names). */
 static void test_status_version_roundtrip(void **state)
 {
     (void)state;
@@ -48,7 +50,11 @@ static void test_status_version_roundtrip(void **state)
     assert_non_null(ver);
     assert_non_null(ver->hwv);
     assert_non_null(ver->fwv);
-    assert_non_null(ver->blv);
+    /* The bootloader fields exist only when the bootloader footer's Publisher
+     * equals the firmware's (OAS 1.3.1 1644-1647) — a build fact, printed
+     * only (REQ-TEST-009). */
+    print_message("version: hwv=%s fwv=%s blv=%s\n", ver->hwv, ver->fwv,
+                  ver->blv != NULL ? ver->blv : "(absent)");
     ehem_system_version_free(ver);
 
     ehem_ctx_destroy(ctx);

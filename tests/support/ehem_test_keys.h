@@ -42,7 +42,9 @@ typedef struct ehem_test_keyreg {
 /*
  * Mint a unique EHEMTEST-prefixed label into `buf` (cap ≥ 32). Unique per call
  * within a run — prefix + wall-clock seconds + a monotonic counter — and always
- * within the device's 31-byte label limit (worst case ~26 chars).
+ * within every label limit in play (worst case ~26 chars): the SDK's 32-byte
+ * cap (src/proto_keymgmt.c KEYMGMT_LABEL_MAX) and firmware 1.3.1's 1..64
+ * printable ASCII (OAS 1.3.1 11397-11404; fw 1.2.2 allowed 31 — history).
  */
 static inline void ehem_test_label(char *buf, size_t cap)
 {

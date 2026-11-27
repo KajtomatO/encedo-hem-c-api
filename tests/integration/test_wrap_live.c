@@ -1,6 +1,6 @@
 /*
- * test_wrap_live.c — live AES key wrap/unwrap against the real dev-machine
- * HEM.
+ * test_wrap_live.c — live AES key wrap/unwrap against the configured live
+ * HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-OPS-009 (live: direct-KEK wrap→unwrap round-trip on an
  *           EHEMTEST AES-256 key + tamper → 406; the AES256-key-serves-

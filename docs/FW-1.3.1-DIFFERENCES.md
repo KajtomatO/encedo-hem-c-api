@@ -1,0 +1,167 @@
+# Firmware 1.3.1 — differences log (OpenAPI vs the virtual HEM vs the device)
+
+M14 moves the SDK to the HEM REST API of firmware 1.3.1 (ARCHITECTURE.md
+§11 M14). Everything up to the release candidate is developed and verified
+on a **virtual HEM** ([hem-playground](https://github.com/encedo/hem-playground));
+only the final validation (STEP-M14-310) uses a physical device. This log
+records every place where the three disagree, or where a test run showed
+something the contract does not say, and what the SDK does about it.
+
+**Precedence** (REQUIREMENTS-MANAGEMENT.md §8): the real device > the
+firmware source at tag `1.3.1` (38b47c5f) > the OpenAPI file
+`requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml` (cited as
+`OAS <line>`) > the HEM API reference. The virtual HEM is the test vehicle,
+not the contract: where it differs from the OpenAPI file, the SDK follows the
+OpenAPI file (or the firmware source, where they disagree) unless a row says
+otherwise, and the physical validation settles the row.
+
+**Rules for this file.** Findings only: no device configuration bodies, no
+credentials, tokens, key ids or wire logs (the raw logs of the runs stay in
+the developer's scratch space). One row per finding; the "physical device"
+column stays *pending* until STEP-M14-310 fills it. A row names the M14 step
+that acts on it.
+
+## Differences
+
+| Date | Area / endpoint | OAS line | OAS 1.3.1 says | Virtual HEM (fwv) | Physical device (STEP-M14-310) | SDK disposition |
+|---|---|---|---|---|---|---|
+| 2026-11-26 | `GET /api/system/version` `fwv` | 1666 | release image: `Encedo nGINE FW v1.3.1` (firmware `main.h` APP_NAME `"Encedo nGINE FW v" APP_VERSION`, build suffixes such as `-DIAG`) | `Encedo nGINE FW v1.3.1-sim` (`v1.3.1-sim`); the same module reported `… v1.3.2-sim` on 2026-11-15, and the audit-log file on it still starts `# Encedo nGINE FW v1.3.2-sim` (written by the earlier build) | pending | The live firmware gate accepts any `v1.3.<n>` with an optional `-suffix` (REQ-TEST-008, STEP-M14-010); no test pins the patch level or the suffix (REQ-TEST-009). `ehem_system_check_firmware` (STEP-M14-080) reads the same token. |
+| 2026-11-26 | `GET /api/logger/key` `nonce_signed` | 512-513 (8000-8003) | Ed25519 over the ASCII label `encedo-logger-key:v1:` followed by the nonce (DEV-519; before: the raw nonce) | `v1.3.1-sim`: the label form — a captured triple verifies over label ‖ nonce and fails over the raw nonce; `v1.3.2-sim` (2026-11-15): the raw-nonce check of `test_logger_live` passed | pending | The SDK follows the OAS: the labelled proof and `ehem_logger_key_verify` (STEP-M14-180, REQ-SYS-021). The sim build changed between the two dates; the 1.3.1 contract is the label. |
+| 2026-11-26 | `GET /api/system/status` `hostname` | 1565-1568 | omitted when the request's `Host` header starts with the configured host name, returned otherwise (access by IP, no `Host`) | `v1.3.1-sim`: no `hostname` field — consistent with the rule: on this module the configured host name equals the URL host, so `Host` starts with it | pending | Not a difference — recorded because it hides the name from status on this module. Live tests read the host name from `ehem_system_config` or `EHEM_TEST_HOSTNAME`, never from the URL (REQ-TEST-009); `hostname` stays optional in `ehem_status_info` (STEP-M14-080). |
+| 2026-11-26 | `GET /api/system/config/attestation` `crt` | 2573-2585 | PPA, chip provisioned: `crt` = the device certificate stored in the secure element (ATECC608), `genuine` signed by slot 0 | `hwv` `PPA rev 2.2`, provisioned shape (`crt`), but the certificate's issuer is `Encedo EPA Custody CA` — an EPA-custody issuer on a PPA identity (sim artefact) | pending | No SDK action: the SDK does not interpret the issuer; `test_config_live` asserts the shape only. STEP-M14-260 reworks attestation; the physical device records the real PPA issuer. |
+| 2026-11-26 / 27 | TLS on the HTTPS port | 46 | the device terminates TLS 1.3 itself (ChaCha20-Poly1305 / AES-256-GCM) with its own certificate, the keystore record `DNS:<hostname>` | the module is reached through the playground's TLS front end: on 2026-11-27 it presented a Let's Encrypt certificate (issuer `YE1`, CN `playground.ence.do`, SAN `*.playground.ence.do`, `playground.ence.do`) over TLS 1.3 / `TLS_AES_256_GCM_SHA384` — the TLS peer is the front end, not the module (on this module the configured host name equals the URL host; in general it need not) | pending | Live tests never derive the expected host name from `EHEM_TEST_URL` (REQ-TEST-009, `EHEM_TEST_HOSTNAME`). The device's own TLS (version, suites, keep-alive, the check-in `newcrt` install) is not observable through the front end: STEP-M14-190 probes the front end (HTTP/2 via ALPN, below); the physical validation covers the device. |
+| 2026-11-26 | busy window after `auth/init` (PPA disk format) | 966-967 vs 157-166 | OAS-internal conflict: `auth/init` says "busy (409 on non-`/api/system/*` endpoints) until done"; the processing-order section says every `/api/` endpoint except `GET /api/system/status` and `GET /api/system/version` answers 409 | not observed (the module is initialised; init / wipe are attended-only, REQ-TEST-007) | pending | The firmware source decides for 157-166: `api_busy_check()` (Firmware/src/misc.c:154-167, install or disk format) is called by the `/api/system/*` handlers too (api_system.c:372 selftest, :530 / :954 check-in, :1232 config GET, :3406 reboot, …) but not by status (:90) or version (:252); the comment above it (misc.c:152-153, "outside /api/system") and OAS 966-967 are stale. STEP-M14-140 documents the post-init busy window (REQ-AUTH-011); STEP-M14-030 maps the 409 to `EHEM_ERR_STATE`. |
+
+## Baseline 2026-11-26
+
+The study run before any M14 change: HEAD ebbcce8 (SDK 1.2.1 code), gcc
+Debug against the system wolfSSL 5.6.6 and libcurl 8.5.0,
+`ctest -L integration -j1`, `EHEM_TEST_PACE_MS=150`, no until-pass repeat,
+one run at a time on the module (a lock file); the disruptive label was not
+run. Target: the virtual HEM, `hwv` `PPA rev 2.2`, `fwv`
+`Encedo nGINE FW v1.3.1-sim`; before and after the run the key store held
+only the module's two system records (the TLS key and certificate), and
+every `EHEMTEST` key the run created was removed by the tests' own cleanup.
+Unit suite 38/38.
+
+**Result: 21 integration binaries — 8 pass, 13 fail** (37 cmocka functions:
+16 pass, 21 fail; 250.9 s). The 2026-11-15 study (24 binaries on
+`v1.3.2-sim`, the disruptive three included) had 11 pass / 13 fail with the
+same root causes.
+
+| Binary | 2026-11-26 | Root cause (below) | Owning step |
+|---|---|---|---|
+| test_system_live | pass | — (latent: `blv` asserted) | STEP-M14-010 (pin removed) |
+| test_checkin_live | pass | — (latent: leaf CN pinned to `my.ence.do`) | STEP-M14-010 (pin removed) |
+| test_config_live | fail | 5; then 9 (host name pin) | STEP-M14-080 (devid); STEP-M14-010 (pin) |
+| test_keymgmt_live | pass | — (latent: TLS pair presumed) | STEP-M14-010 (pin removed) |
+| test_keymgmt_mutate_live | pass | — | — |
+| test_keymgmt_search_live | pass | — | — |
+| test_keymgmt_get_live | fail | 8 | STEP-M14-100 |
+| test_update_import_live | fail | N2; 7; 6; duplicate import 409 | STEP-M14-110, STEP-M14-030, STEP-M14-170, STEP-M14-100 |
+| test_wrap_live | fail | N3; 2 | STEP-M14-070 |
+| test_notify_session_live | pass | — (harness: double reboot with reboot-each) | STEP-M14-010 |
+| test_ext_pair_live | fail | 8; then re-pair 409 (N6) | STEP-M14-150 |
+| test_ext_login_live | fail | 5 (`devid` looked for in the config body) | STEP-M14-150 |
+| test_logger_live | fail | N1 | STEP-M14-180 |
+| test_derive_live | pass (vacuously) | 9 (derive redesign); 7 (409) | STEP-M14-120 |
+| test_sign_live | fail | 3 | STEP-M14-050 |
+| test_verify_live | fail | 1 | STEP-M14-040 |
+| test_ecdh_live | fail | 6; then 7 (mismatch 400), N4 | STEP-M14-170 |
+| test_hmac_live | fail | 1 | STEP-M14-040 |
+| test_cipher_live | fail | 4; then N3, 2 | STEP-M14-060 |
+| test_pqc_live | fail | 7 (bad input 400); 1 | STEP-M14-030, STEP-M14-040, STEP-M14-220 |
+| test_auth_live | pass | — | — |
+
+**The nine root causes** (first found 2026-11-15, all reproduced 2026-11-26):
+
+| # | Finding | OAS | Owning step |
+|---|---|---|---|
+| 1 | `exdsa/verify`, `hmac/verify`, `pqc/mldsa/verify` answer 200 `{"verified": true\|false}`; the 1.x SDK returns `EHEM_OK` for any 200, so an invalid signature or MAC verifies | 339 | STEP-M14-040 |
+| 2 | ECDH-derived cipher / wrap: the request field is `hkdf_ctx` (+ `hkdf_salt`); the SDK's `ctx` is ignored, the KDF is HKDF-SHA512 with info `encedo-encrypt:v1:<alg>:` / `encedo-wrap:v1:aes<bits>:` | 6008, 6314 | STEP-M14-060, STEP-M14-070 |
+| 3 | ECDSA signatures are raw `r ‖ s` (64 / 96 / 132 / 64 B), not DER; verify refuses DER | 436 | STEP-M14-050 |
+| 4 | AES-GCM IV is 12 bytes (the SDK fixes 16); AES-ECB is compiled out (400) | 5996, 6241, 11708 | STEP-M14-060 |
+| 5 | `devid` is gone from `GET /api/system/config`; the SDK requires it, so `ehem_system_config` always fails | 437, 2062-2063 | STEP-M14-080 |
+| 6 | raw ECDH (no `alg`) needs the device policy `raw_ecdh_enabled` or a key with mode `ECDH_RAW`; otherwise 403 (`EHEM_ERR_SCOPE_DENIED`) | 380-384, 472-475 | STEP-M14-170 (+ STEP-M14-140 for the policy) |
+| 7 | status reform: not found 404, bad input 400, conflict / state 409; 406 now means a storage or operation failure | 349 | STEP-M14-030 |
+| 8 | `keymgmt/get` returns the list-style record (flag-set type, label, descr, created / updated); label / descr limits 64 / 128 | 4588-4596, 11397-11404 | STEP-M14-100 |
+| 9 | `keymgmt/derive` redesigned (HKDF-SHA512, `encedo-derive:v1:<type>`, externally reproducible) — `test_derive_live`'s "differs" pin passes vacuously; and the live tests pinned the host name `my.ence.do` | 5156-5157 | STEP-M14-120; the pins STEP-M14-010 |
+
+**New findings of 2026-11-26** (live on `v1.3.1-sim`, cross-checked with
+the OAS):
+
+| # | Finding | OAS | Owning step |
+|---|---|---|---|
+| N1 | `logger/key` `nonce_signed` covers `encedo-logger-key:v1:` ‖ nonce (see the table above); `include/ehem/logger.h` documents the raw-nonce proof | 512, 8000-8003 | STEP-M14-180 |
+| N2 | `keymgmt/update` is per field: an absent label or descr is kept, `descr: ""` removes it, a descr-only update is accepted, neither field → 400; the `EXTAID` descr prefix is reserved (400), a pairing record's descr → 409 | 478-483 | STEP-M14-110 |
+| N3 | AES `alg` must equal the stored key size (else 400) in cipher encrypt / decrypt and wrap / unwrap mode 0; `ehem_random` (AES128-CBC IV harvest) fails on an AES-256 key | 497-499, 6244 | STEP-M14-060, STEP-M14-070, STEP-M14-200 |
+| N4 | raw ECDH returns the full shared secret Z (P-384 48 B, P-521 66 B); 1.2.2 truncated it to 32 B | 12355 | STEP-M14-170 |
+| N5 | key mode `ECDH_RAW` through `ehem_key_create`'s pass-through works today (raw ECDH on such a key: 200) — a route around root cause 6 without the device policy | 472-475 | STEP-M14-100, STEP-M14-170 |
+| N6 | more 406 → 400 / 409 cases: duplicate import 409, derive of an existing key 409, re-pair 409, ECDH family mismatch 400, truncated ML-KEM ciphertext 400, wrap of 20 B 400; delete / get / update of an unknown kid 404 | 5116, 5170, 1220-1222, 6692-6693, 7147 | STEP-M14-030 (+ each binding's step) |
+| N7 | response additions the 1.x SDK tolerates: `keymgmt/create` returns the full record, `keymgmt/list` carries `deleted` / `invalid`, `system/config` gains `instanceid`, `eid`, `eid_sign`, `genuine_id`, `policy`, `storage_*`, `spk`, `nonce`; `mlkem/decaps` echoes the real alg | — | STEP-M14-080, STEP-M14-100, STEP-M14-240 |
+| N8 | key-store hygiene: the deleted-record counter grows by about 50 per suite run (316 at the start of the run, 368 at its end; 418 at the start of the 2026-11-27 record run; 510 free slots throughout); 1.3.x adds `defrag/check` / `start` | 3946-4060 | STEP-M14-250 |
+| N9 | version strings: `fwv` `… v1.3.1-sim` (was `… v1.3.2-sim`); the integration label holds 21 binaries (the 2026-11-15 study counted 24 with the disruptive label) | 1666 | STEP-M14-010 (this log) |
+| N10 | unchanged and passing: the derived-mode HMAC key is still the raw ECDH secret; the exact-scope rules still deny `keymgmt:get` for sign (403) | — | — |
+
+## Record run 2026-11-27 (STEP-M14-010)
+
+The harness of STEP-M14-010 (firmware gate, no identity pins, the
+double reboot removed) on the same module, SDK 1.2.1 code otherwise:
+`EHEM_TEST_REPEAT=1 ./dev test it --virtual` (gcc, wolfSSL 5.6.6, pace
+150 ms, one run at a time), 261.7 s.
+
+- **Firmware gate:** all 21 binaries logged `[firmware-gate] target firmware
+  "Encedo nGINE FW v1.3.1-sim" (1.3.x) — OK` once and ran.
+- **Result: 8 pass, 13 fail** — the same binaries and the same first
+  failures as the baseline; none fails for a harness or identity-pin reason.
+  `test_system_live`, `test_checkin_live`, `test_keymgmt_live` pass with
+  their pins removed (`blv` printed: `Encedo Secure Bootloader v2.0.2`; the
+  key store reported total 2, listed 2 — printed, not asserted).
+  `test_checkin_live` also passed with `EHEM_TEST_HOSTNAME` set to the
+  module's configured host name; the check-in delivered no `newcrt` chain on
+  either run, so the leaf-identity comparison had nothing to compare (the
+  rule itself is unit-tested, `test_live_gate`).
+
+| Binary | 2026-11-27 (failing cmocka functions) | First failure (file:line) | Root cause | Owning step |
+|---|---|---|---|---|
+| test_system_live | pass | — | — | — |
+| test_checkin_live | pass | — | — | — |
+| test_config_live | fail (1 of 3 functions) | `test_config_live.c:48` — `ehem_system_config`: missing required field `devid` | 5 | STEP-M14-080 |
+| test_keymgmt_live | pass | — | — | — |
+| test_keymgmt_mutate_live | pass | — | — | — |
+| test_keymgmt_search_live | pass | — | — | — |
+| test_keymgmt_get_live | fail | `:116` type `ATT,PKEY,ExDSA,ED25519` ≠ `ED25519` | 8 | STEP-M14-100 |
+| test_update_import_live | fail (4 of 5) | `:151` label-only update kept the descr; `:164` 404 ≠ 406; `:193` descr-only accepted; `:268` raw ECDH 403 | N2, 7, 6 | STEP-M14-110, STEP-M14-030, STEP-M14-170 |
+| test_wrap_live | fail (2 of 3) | `:129` AES128 on an AES-256 KEK → 400; `:246` KEK cross-check mismatch | N3, 2 | STEP-M14-070 |
+| test_notify_session_live | pass | — | — | — |
+| test_ext_pair_live | fail | `:157` get returns the 38-byte `EXTAID` descr | 8 | STEP-M14-150 |
+| test_ext_login_live | fail | `:270` no `devid` in the config body | 5 | STEP-M14-150 |
+| test_logger_live | fail (1 of 2) | `:52` raw-nonce proof does not verify | N1 | STEP-M14-180 |
+| test_derive_live | pass (vacuously) | — | 9, 7 hidden | STEP-M14-120 |
+| test_sign_live | fail (1 of 3) | `:187` ECDSA signature not DER (raw `r ‖ s`) | 3 | STEP-M14-050 |
+| test_verify_live | fail | `:94` tampered signature → `EHEM_OK` | 1 | STEP-M14-040 |
+| test_ecdh_live | fail (3 of 3) | `:124`, `:161`, `:195` raw ECDH → 403 | 6 | STEP-M14-170 |
+| test_hmac_live | fail (1 of 3) | `:105` tampered MAC → `EHEM_OK` | 1 | STEP-M14-040 |
+| test_cipher_live | fail (3 of 3) | `:105` GCM IV 12 B (PROTOCOL); `:189` ECB 400; `:281` derived GCM | 4, N3, 2 | STEP-M14-060 |
+| test_pqc_live | fail (2 of 2) | `:118` truncated ML-KEM ct 400 ≠ 406; `:167` tampered ML-DSA → `EHEM_OK` | 7, 1 | STEP-M14-030, STEP-M14-040, STEP-M14-220 |
+| test_auth_live | pass | — | — | — |
+
+## Open probes
+
+Behaviour the 1.3.1 contract states but no run has checked on the virtual
+HEM yet — each is probed by the step that binds it, and its result becomes a
+row above:
+
+- **Plain HTTP and 418** — which endpoints refuse `http://` (OAS 289-303,
+  "TLS required (418)"; OAS 49) and the **7300 B JSON body limit → 413**
+  (OAS 104, 352): STEP-M14-030 (the SDK's pre-checks, REQ-NET-007,
+  REQ-API-013). Through the playground front end, plain HTTP may not reach
+  the module at all.
+- **HTTP/2 via ALPN at the front end** — the firmware answers HTTP/1.x only
+  (OAS 50); a TLS front end may offer `h2`. The SDK pins HTTP/1.1
+  (REQ-NET-002): STEP-M14-190. (First look, 2026-11-27: an `openssl
+  s_client` offering `h2,http/1.1` got `http/1.1` back; the step records
+  the probe through the SDK's own transport.)
+- **The defrag routes** — `GET /api/system/defrag/check` and `/start`
+  (OAS 3946-4060) on the module, with the deleted-record growth of N8:
+  STEP-M14-250.

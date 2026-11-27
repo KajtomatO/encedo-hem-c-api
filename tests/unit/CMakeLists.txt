@@ -105,6 +105,11 @@ ehem_add_unit_test(test_bip39 SOURCES test_bip39.c)
 # REQ-AUTH-011: device initialisation binding via the fake transport (M10).
 ehem_add_unit_test(test_init SOURCES test_init.c)
 
+# REQ-TEST-008 (+ REQ-TEST-009 support): the live harness's pure checks in
+# tests/support/integration_env.h — the firmware gate's fwv rule and the
+# certificate-name rule. Offline: no request, no environment.
+ehem_add_unit_test(test_live_gate SOURCES test_live_gate.c)
+
 # REQ-NET-002 + REQ-AUTH-001 + REQ-BUILD-007: public headers must not reference
 # libcurl, wolfSSL or OpenSSL.
 add_test(NAME public_headers_dep_free

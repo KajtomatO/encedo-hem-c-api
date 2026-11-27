@@ -3,7 +3,7 @@ id: REQ-TEST-009
 title: Live tests assume no device identity beyond what the target reports
 status: approved
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-010): record only — the host-name bullet's reason corrected: the virtual HEM's front end need not carry the module's configured name (on the 2026-11-26 module it does: the configured host name equals the URL host, docs/FW-1.3.1-DIFFERENCES.md); the rule (the expected name never derived from EHEM_TEST_URL), the criteria and the status unchanged
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D20 — optional EHEM_TEST_HOSTNAME, no device-identity pins: hostname, key inventory, build); ARCHITECTURE.md §11 M14 phase 1 ("the my.ence.do host name pins leave the tests"); OAS 1.3.1 42 (factory host names: PPA my.ence.do, EPA _unknown_.cloud.ence.do), 1565-1568 (status hostname depends on the Host header), 1644-1647 (bootloader fields only with a matching footer Publisher; release CIDs only on release builds), 1935-1949 (newcrt is matched to the host name by SAN DNS, or CN when there is no SAN DNS; a wildcard only as the whole left-most label), 437 and 2062-2063 (devid removed in 1.3.0) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); the M14 docs / harness study 2026-11-26 (hostname_pins A–C; in the tree: tests/integration/test_config_live.c:50-56 (devid asserted, host name pinned to my.ence.do), tests/integration/test_checkin_live.c:45, :60 (leaf CN pinned to my.ence.do), test_keymgmt_live.c:44-46 (the protected TLS pair presumed), test_logger_live.c:9-10, :73-74 (PPA presumed), test_config_live.c:113-119 (the EPA 404 attestation branch), test_system_live.c:51 (`blv` asserted), test_auth_live.c:173-178 (the "~8%-fast RTC" ordering note)); baseline run 2026-11-26 (test_config_live failed on the hostname pin — the virtual HEM reports its own host name)
 depends_on: ["REQ-TEST-002", "REQ-TEST-003", "REQ-TEST-008"]
 supersedes: null
@@ -25,8 +25,9 @@ name coming only from the optional environment variable
   compare the device's host name with it; when it is not, they assert only
   that the reported host name is non-empty and print it. The expected
   name is never derived from `EHEM_TEST_URL`: the virtual HEM is reached
-  through a playground front end whose host is not the module's configured
-  name, and a device can be addressed by IP. A certificate's identity is
+  through a playground front end whose host need not be the module's
+  configured name (on the 2026-11-26 module it is the same), and a device
+  can be addressed by IP. A certificate's identity is
   compared with the same rule the device applies (exact, or a wildcard as
   the whole left-most label, OAS 1938-1939) against `EHEM_TEST_HOSTNAME`
   or the host name `ehem_system_config()` returned in the same run, and
@@ -58,22 +59,43 @@ virtual HEM for exactly that reason (and on the removed `devid`). The
 (OAS 1644-1647), the certificate on SAN or CN (OAS 1935-1949).
 
 **Acceptance criteria:**
-- [ ] `ehem_test_hostname()` exists in `tests/support/integration_env.h`
+- [x] `ehem_test_hostname()` exists in `tests/support/integration_env.h`
       and is documented there and in tests/README.md.
-- [ ] `grep -rn 'my\.ence\.do' tests/integration tests/disruptive` finds no
+      *(2026-11-27: `ehem_test_hostname()` (`implements: REQ-TEST-009`) in
+      integration_env.h, its header comment's Environment list, and
+      tests/README.md's variables table and "No device identity" paragraph
+      — STEP-M14-010.)*
+- [x] `grep -rn 'my\.ence\.do' tests/integration tests/disruptive` finds no
       assertion or comparison (comments that name the product default are
       allowed and listed in the step evidence).
+      *(2026-11-27: one line, a comment — test_config_live.c:57, the factory
+      defaults by build (OAS 42); the config and check-in pins are gone —
+      STEP-M14-010 evidence.)*
 - [ ] test_config_live: host name compared with `EHEM_TEST_HOSTNAME` when
       set, else non-empty and printed; no `devid` assertion. Live on the
       virtual HEM once with the variable unset and once set to the
       module's configured host name.
-- [ ] test_checkin_live: the harvested leaf's identity compared as above
+- [x] test_checkin_live: the harvested leaf's identity compared as above
       or skipped with a note; live on the virtual HEM both ways.
-- [ ] Review of every live test file for inventory, build-variant and
+      *(2026-11-27: the leaf CN is compared by the device's rule
+      (`ehem_test_cert_name_matches`, unit-tested in test_live_gate) with
+      EHEM_TEST_HOSTNAME, else with the config's host name from the same
+      run, else skipped with a stderr note; live on the virtual HEM with
+      the variable unset and set to the module's configured host name —
+      both pass; the check-in delivered no newcrt chain on either run, so
+      there was no leaf to compare — STEP-M14-010 evidence.)*
+- [x] Review of every live test file for inventory, build-variant and
       timing assumptions (test_keymgmt_live, test_logger_live,
       test_config_live's attestation branch, test_system_live's `blv`,
       test_storage_live, test_auth_live and the rest), each finding fixed
       or justified — the list in the step evidence.
+      *(2026-11-27: all 24 live files reviewed — fixed: the `blv` assert
+      (printed), the TLS-pair inventory pin (envelope only), the PPA
+      presumption of test_logger_live's comments, test_auth_live's RTC
+      ordering note; justified or left to the owning step: the EPA-404
+      attestation branch (read from the device; STEP-M14-260), the 1.2.2
+      behaviour pins of the crypto / keymgmt / ext tests, the disruptive
+      placements — the list in STEP-M14-010's evidence notes.)*
 - [ ] Physical validation (STEP-M14-310): the live suite runs on the
       physical 1.3.1 device with no source edit, only environment
       variables.

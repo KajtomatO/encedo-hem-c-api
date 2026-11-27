@@ -1,10 +1,11 @@
 /*
  * test_config_live.c — live authenticated GET /api/system/config against the
- * real dev-machine HEM.
+ * configured live HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-SYS-004 (the config binding end-to-end: login + a scoped
- *           system:config call returns the typed struct with the known
- *           hostname) — the M2-gate open criterion. Unlike test_auth_live this
+ *           system:config call returns the typed struct with a non-empty
+ *           hostname, equal to EHEM_TEST_HOSTNAME when that is set —
+ *           REQ-TEST-009) — the M2-gate open criterion. Unlike test_auth_live this
  *           uses ONLY the public API (ehem_login + ehem_system_config), so it
  *           links the shared library like the other integration tests.
  *           REQ-SYS-007 (live selftest: fls_state==0, repo_stats present,
@@ -35,6 +36,7 @@ static void test_config_hostname(void **state)
     (void)state;
     ehem_ctx *ctx = NULL;
     ehem_config_info *cfg = NULL;
+    const char *expect = ehem_test_hostname();
     ehem_rc rc;
 
     assert_int_equal(ehem_test_ctx(&ctx), EHEM_OK);
@@ -50,10 +52,19 @@ static void test_config_hostname(void **state)
     assert_non_null(cfg->devid);
     assert_non_null(cfg->user);
     assert_non_null(cfg->hostname);
-    assert_string_equal(cfg->hostname, "my.ence.do");
+    /* REQ-TEST-009: no host name pin — the device's own name is compared with
+     * EHEM_TEST_HOSTNAME when the run sets it, else only required non-empty
+     * (the factory default differs by build: PPA my.ence.do, EPA
+     * _unknown_.cloud.ence.do — OAS 1.3.1 42; the virtual HEM has its own). */
+    assert_true(cfg->hostname[0] != '\0');
+    if (expect != NULL) {
+        assert_string_equal(cfg->hostname, expect);
+    }
 
-    printf("[test_config_live] devid=%s hostname=%s user=%s — config GET OK\n",
-           cfg->devid, cfg->hostname, cfg->user);
+    printf("[test_config_live] devid=%s hostname=%s (%s) user=%s — config "
+           "GET OK\n", cfg->devid, cfg->hostname,
+           expect != NULL ? "== EHEM_TEST_HOSTNAME" : "EHEM_TEST_HOSTNAME unset",
+           cfg->user);
 
     ehem_system_config_free(cfg);
     assert_int_equal(ehem_logout(ctx), EHEM_OK);
@@ -98,7 +109,8 @@ static void test_selftest_live(void **state)
 }
 
 /* Live attestation: provisioned device → crt shape; leaf inspected via the
- * REQ-SYS-006 public inspector; PPA/EPA routing recorded. */
+ * REQ-SYS-006 public inspector; the route's presence is read from the
+ * device, never presumed from the build. */
 static void test_attestation_live(void **state)
 {
     (void)state;
@@ -111,9 +123,12 @@ static void test_attestation_live(void **state)
 
     rc = ehem_system_attestation(ctx, &a);
     if (rc == EHEM_ERR_NOT_FOUND) {
-        /* EPA build: the route is absent — recorded, not a failure. */
-        printf("[test_config_live] attestation: 404 — EPA build (no ATECC "
-               "route); recorded for REQ-SYS-011\n");
+        /* Read from the device, not presumed (REQ-TEST-009): a fw-1.2.2 EPA
+         * build had no route (404) — recorded, not a failure. 1.3.1 serves
+         * GET attestation on every build (OAS 1.3.1 2571; STEP-M14-260
+         * revisits the branch). */
+        printf("[test_config_live] attestation: 404 — no attestation route "
+               "on this build; recorded for REQ-SYS-011\n");
         ehem_logout(ctx);
         ehem_ctx_destroy(ctx);
         skip();

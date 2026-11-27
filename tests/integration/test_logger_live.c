@@ -1,13 +1,14 @@
 /*
- * test_logger_live.c — live audit-log access against the real dev-machine
- * HEM.
+ * test_logger_live.c — live audit-log access against the configured live
+ * HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-SYS-009 (live: logger key triple fetched AND the nonce
  *           signature VERIFIED locally with the crypto shim's Ed25519 —
  *           proof the device holds the log-signing private key; list page 0
  *           → download the first file → non-empty line-oriented text;
- *           PPA/EPA routing recorded — the dev device is PPA per the
- *           REQ-SYS-007 se_state finding, so list/get are expected live)
+ *           PPA/EPA routing recorded — read from the device's answer, never
+ *           presumed: list/get are PPA-only routes, an EPA build answers 404
+ *           and the leg skips (OAS 1.3.1 /api/logger/list, x-build PPA))
  *
  * Links the STATIC lib + internal headers (ehem_test_support) for the shim
  * Ed25519 verify — the same exception as test_ecdh_live.
@@ -70,8 +71,8 @@ static void test_logger_list_and_get(void **state)
 
     rc = ehem_logger_list(ctx, 0, &page);
     if (rc == EHEM_ERR_NOT_FOUND) {
-        /* EPA build (or zero logs): recorded, skipped. The dev device is PPA
-         * (REQ-SYS-007 se_state), so this path is unexpected there. */
+        /* EPA build (or zero logs): recorded, skipped — the build is read
+         * from this answer, not presumed (REQ-TEST-009). */
         printf("[test_logger_live] list → NOT_FOUND (EPA build or no logs) — "
                "recorded for REQ-SYS-009\n");
         ehem_logout(ctx);

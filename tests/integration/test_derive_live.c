@@ -1,5 +1,5 @@
 /*
- * test_derive_live.c — live keymgmt derive against the real dev-machine HEM.
+ * test_derive_live.c — live keymgmt derive against the configured live HEM.
  *
  * verifies: REQ-KEY-009 (live: derive works end-to-end and is DETERMINISTIC
  *           [ED25519-from-X25519 twice → repo dedup 406 = identical

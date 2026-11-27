@@ -1,6 +1,6 @@
 /*
- * test_update_import_live.c — live keymgmt update + import against the real
- * dev-machine HEM.
+ * test_update_import_live.c — live keymgmt update + import against the
+ * configured live HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-KEY-007 (live: create → update label+descr → get/list/search
  *           reflect it; a label-only update CLEARS the stored descr —

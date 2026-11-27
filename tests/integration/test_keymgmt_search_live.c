@@ -1,5 +1,6 @@
 /*
- * test_keymgmt_search_live.c — live descr search against the real dev HEM.
+ * test_keymgmt_search_live.c — live descr search against the configured
+ * live HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-KEY-002 (a prefix search for a created EHEMTEST key's descr
  *           returns it; a search matching nothing returns an empty result). Uses

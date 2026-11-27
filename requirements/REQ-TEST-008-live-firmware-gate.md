@@ -3,7 +3,7 @@ id: REQ-TEST-008
 title: The live suite refuses a target whose firmware is not 1.3.x
 status: approved
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-010): record only — "the rule" bullet names the probe's context as ehem_test_ctx()'s options with the SDK's automatic check-in recovery off; that follows from "the gate's one unauthenticated, read-only version request is the only request such a run sends" and "TLS failure → exit 1" (an expired device certificate would otherwise start a check-in, whose last leg is a mutating device POST — found in review); obligations, criteria and status unchanged
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D20 — a firmware gate in ehem_require_test_url over GET /api/system/version, fwv to read "… v1.3.<n>…", otherwise exit 1 with a clear message — not a skip —, override EHEM_TEST_ANY_FIRMWARE=1; the physical 1.2.2 unit is refused by the gate until phase 8; decision D1 — the SDK targets firmware 1.3.x only); ARCHITECTURE.md §11 M14 phase 1 (baseline and harness) and phase 8 (physical validation); OAS 1.3.1 1632-1634 (system/version: no token, no scope, plain HTTP allowed, any device state), 1666 (fwv "Encedo nGINE FW v1.3.1"), 14 (APP_NAME) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:288 (fwv = the firmware footer name) and Firmware/src/main.h:74-78 (APP_VERSION "1.3.1", APP_NAME "Encedo nGINE FW v" APP_VERSION) at tag 1.3.1; the M14 docs / harness study 2026-11-26 (harness item 2; tests/support/integration_env.h:207-240); baseline run 2026-11-26 (the virtual HEM reports "Encedo nGINE FW v1.3.1-sim")
 depends_on: ["REQ-TEST-002", "REQ-SYS-002"]
 supersedes: null
@@ -33,8 +33,10 @@ is set.
   `ehem_system_check_firmware()` (REQ-SYS-015, which accepts newer
   minors): a later minor is a contract this suite has not been checked
   against. It is parsed in the harness (header-only, public API only —
-  `ehem_system_version()` through `ehem_test_ctx()`, so the
-  `EHEM_TEST_INSECURE` / `EHEM_TEST_CACERT` settings apply), so it does not
+  `ehem_system_version()` on a context with `ehem_test_ctx()`'s options,
+  so the `EHEM_TEST_INSECURE` / `EHEM_TEST_CACERT` settings apply, and with
+  the SDK's automatic check-in recovery off, so an expired device
+  certificate is a TLS failure below, never a check-in), so it does not
   wait for REQ-SYS-015.
 - **A failed probe** (unreachable target, TLS failure, malformed reply)
   also ends the test with exit 1 and the rc plus `ehem_last_error()`
@@ -61,15 +63,25 @@ HEM's `-sim`. Exit 1 rather than a skip, so that a wrong target turns the
 run red instead of green-with-skips (user decision D20).
 
 **Acceptance criteria:**
-- [ ] Unit: the harness's fwv check (a pure function in
+- [x] Unit: the harness's fwv check (a pure function in
       `tests/support/integration_env.h`, exercised by a unit test) accepts
       "Encedo nGINE FW v1.3.0", "… v1.3.1", "… v1.3.1-sim", "… v1.3.2-sim",
       "… v1.3.1-DIAG-DEBUG" and refuses "… v1.2.2-DIAG", "… v1.4.0",
       "… v1.30.0", "", NULL and "garbage".
-- [ ] Live on the virtual HEM (`./dev test it --virtual`): every
+      *(2026-11-27: `ehem_test_fw_is_13x` in integration_env.h;
+      `tests/unit/test_live_gate.c` green with these vectors plus "… v1.3.1-DIAG",
+      "… v11.3.1", the last-token cases and non-tokens (v1.3, v1.3.1.4,
+      FWv1.3.1, v01.3.1, …); unit suite 39/39 on gcc, clang, both backends and
+      ASan — STEP-M14-010 evidence.)*
+- [x] Live on the virtual HEM (`./dev test it --virtual`): every
       integration test passes the gate (fwv "Encedo nGINE FW
       v1.3.1-sim" logged once per binary on stderr) and runs.
-- [ ] Refusal, demonstrated without the physical unit: against a local
+      *(2026-11-27: `EHEM_TEST_REPEAT=1 ./dev test it --virtual` — all 21
+      binaries logged `[firmware-gate] target firmware "Encedo nGINE FW
+      v1.3.1-sim" (1.3.x) — OK` once and ran: 8 pass, 13 fail on the
+      baseline's SDK root causes, recorded in docs/FW-1.3.1-DIFFERENCES.md
+      with their owning steps — STEP-M14-010 evidence.)*
+- [x] Refusal, demonstrated without the physical unit: against a local
       stub serving `{"fwv":"Encedo nGINE FW v1.2.2-DIAG", …}` on
       `http://127.0.0.1:<port>`, every integration and disruptive test
       exits 1 with the message naming v1.2.2-DIAG and 1.3.x, and the stub
@@ -77,10 +89,37 @@ run red instead of green-with-skips (user decision D20).
       `EHEM_TEST_REBOOT_EACH=1` (no login, no reboot); with
       `EHEM_TEST_ANY_FIRMWARE=1` the gate prints its note and sends
       nothing (scratch script and log in the step evidence).
-- [ ] A closed local port as `EHEM_TEST_URL` → exit 1 with the transport
+      *(2026-11-27: a python http.server stub (`python3 -I`) — all 24
+      binaries (21 integration + 3 disruptive, EHEM_ALLOW_DISRUPTIVE=1)
+      exit 1 with `[firmware-gate] target firmware "Encedo nGINE FW
+      v1.2.2-DIAG" is not 1.3.x — …`; the stub logged 24 × `GET
+      /api/system/version` without Authorization and nothing else, with
+      and without EHEM_TEST_REBOOT_EACH=1; with EHEM_TEST_ANY_FIRMWARE=1 23
+      binaries printed `[firmware-gate] disabled by EHEM_TEST_ANY_FIRMWARE`
+      and the stub saw no version GET (only two tests' own first requests);
+      the physical unit was not contacted — STEP-M14-010 evidence. Re-run
+      on the final header with the same results; over TLS as well (an
+      HTTPS stub, `EHEM_TEST_CACERT` = its CA): with a valid leaf, 24 ×
+      exit 1 with the refusal and 24 × the version GET; with an expired
+      leaf, 24 × exit 1 with `EHEM_ERR_NETWORK (… certificate has
+      expired)` and the gate's hint, the stub saw 24 refused handshakes
+      and no HTTP request — no `/api/system/checkin` — also with
+      EHEM_TEST_REBOOT_EACH=1; a control with the recovery on sent `GET
+      /api/system/checkin`.)*
+- [x] A closed local port as `EHEM_TEST_URL` → exit 1 with the transport
       detail (not 77); `EHEM_TEST_URL` unset → 77 with no request, as
       before.
-- [ ] tests/README.md and the header comment of `integration_env.h`
+      *(2026-11-27: `http://127.0.0.1:<closed>` → exit 1, `[firmware-gate]
+      GET /api/system/version on "…" failed: EHEM_ERR_UNREACHABLE
+      (/api/system/version: Failed to connect to 127.0.0.1 port … Couldn't
+      connect to server)` for an integration and a disruptive binary;
+      unset → exit 77 with the skip message — STEP-M14-010 evidence.)*
+- [x] tests/README.md and the header comment of `integration_env.h`
       document the gate, the rule and the override.
+      *(2026-11-27: tests/README.md "Running integration tests" — the
+      firmware-gate paragraph with the rule, the refusal message and
+      EHEM_TEST_ANY_FIRMWARE; the header comment and the comments at
+      `ehem_test_fw_is_13x` / `ehem_test_require_firmware` /
+      `ehem_require_test_url` — STEP-M14-010.)*
 - [ ] Physical validation (STEP-M14-310): after the upgrade the physical
       device passes the gate with its own fwv (recorded).

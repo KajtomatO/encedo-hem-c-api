@@ -102,19 +102,40 @@ are those of rev 5 plus the `--virtual` extension.)*
 - [ ] Every command above works from a fresh checkout on the dev machine;
       exit codes propagate (nonzero on any underlying failure) so the tool
       is scriptable.
-- [ ] `./dev test` runs unit only; `it`/`all` gate on env with the
+- [x] `./dev test` runs unit only; `it`/`all` gate on env with the
       `hem.env` fallback; `-d/--disruptive` adds the label AND
       `EHEM_ALLOW_DISRUPTIVE=1` (forwards cleanly even before the first
       disruptive test exists).
-- [ ] `EHEM_DEV_CC` selects the default compiler; `--gcc/--clang/--both`
+      *(2026-11-27, STEP-M14-010: `./dev test` → `ctest -L unit` only,
+      39/39; a hermetic copy of `dev` with fake cmake / ctest showed `test
+      it` / `test all -d` sourcing hem.env (with the notice) only when
+      EHEM_TEST_URL is unset and `-d` running the disruptive label with
+      EHEM_ALLOW_DISRUPTIVE=1; `--no-tests=ignore` unchanged. Logs in the
+      step's evidence.)*
+- [x] `EHEM_DEV_CC` selects the default compiler; `--gcc/--clang/--both`
       override per invocation; the two build dirs never collide.
-- [ ] Completion covers subcommands, test suites, and flags (manual
+      *(2026-11-27, STEP-M14-010, hermetic copy: default → build/ (gcc),
+      EHEM_DEV_CC=clang → build-clang/, EHEM_DEV_CC=clang --gcc → build/,
+      --both → both, --clang --openssl → build-clang-openssl/.)*
+- [x] Completion covers subcommands, test suites, and flags (manual
       verification recorded in step evidence).
-- [ ] `shellcheck` clean (or findings justified in step evidence); works
+      *(2026-11-27, STEP-M14-010: `source <(./dev completions)` and
+      `_dev_complete` driven for the subcommands, `ut it all asan`, the test
+      flags incl. `--virtual`, build / `--deps`, ci, clean and
+      install-dependencies — recorded in the step's evidence.)*
+- [x] `shellcheck` clean (or findings justified in step evidence); works
       under MSYS2 bash on Windows (evidence may defer to the next Windows
       session; noted if so).
-- [ ] CI and plain CMake/CTest remain fully usable without `./dev`
+      *(2026-11-27, STEP-M14-010: `shellcheck dev` clean (rc 0, no
+      output) on the final script; MSYS2 bash deferred to the next Windows
+      session, as the criterion allows.)*
+- [x] CI and plain CMake/CTest remain fully usable without `./dev`
       (no build logic moves exclusively into the script).
+      *(2026-11-27, STEP-M14-010: `.github/workflows/*.yml` call no
+      `./dev` (one comment names `install-dependencies`); `--virtual` adds
+      only the choice of environment variables, which a plain `ctest`
+      run sets by hand (tests/README.md); the stub refusal proof ran the
+      live binaries directly, without `./dev`.)*
 - [x] M13 (rev 4): `./dev tool` and `--tool-link` are gone from the dispatch,
       usage text and completion; `./dev ci` green on gcc and clang under both
       backends after the removal; `shellcheck` clean (STEP-M13-010).
@@ -122,18 +143,45 @@ are those of rev 5 plus the `--virtual` extension.)*
       words removed (7b549db); `./dev ci` gcc 37/37 + clang 37/37 (wolfSSL),
       `./dev ci --openssl` gcc 37/37 + clang 37/37, the gates green on every
       leg; `shellcheck dev` clean. Logs recorded in the step's evidence.)*
-- [ ] Rev 6 (STEP-M14-010): `./dev test it --virtual` and `./dev test all
+- [x] Rev 6 (STEP-M14-010): `./dev test it --virtual` and `./dev test all
       --virtual` export `EHEM_TEST_URL` / `EHEM_TEST_PASSPHRASE` from
       `VIRTUAL_EHEM_URL` / `VIRTUAL_EHEM_PASSPHRASE` (environment first,
       else `./hem.env`), override pre-set `EHEM_TEST_*` values, name the
       target on stderr without the passphrase; `./dev test ut --virtual` is
       refused with a usage error.
-- [ ] Rev 6: with `VIRTUAL_EHEM_URL` in neither the environment nor
+      *(2026-11-27: hermetic copy with fake cmake / ctest and a fake
+      hem.env — the mapping from hem.env and from the environment, the
+      `--virtual overrides EHEM_TEST_URL=… (and EHEM_TEST_PASSPHRASE)`
+      warning for pre-set values, `==> target: virtual HEM <url>`, no
+      passphrase value in any output, an empty VIRTUAL_EHEM_PASSPHRASE
+      unsets EHEM_TEST_PASSPHRASE; `test ut|asan --virtual` → `error: test:
+      --virtual applies only to 'it' or 'all'`, exit 1; live: the record
+      run named the virtual HEM and ran on it. After the review fixes,
+      the same hermetic check of the final script: each VIRTUAL_* variable
+      from the environment, else from ./hem.env (hem.env sourced when
+      either is missing, the environment's value kept on top — the URL in
+      the environment with the passphrase only in hem.env, and the reverse,
+      both map), and a warning naming EHEM_TEST_CACERT / EHEM_TEST_INSECURE
+      / EHEM_TEST_HOSTNAME when set, which pass through unchanged. STEP-M14-010
+      evidence.)*
+- [x] Rev 6: with `VIRTUAL_EHEM_URL` in neither the environment nor
       `./hem.env`, `--virtual` exits nonzero with the variable names and
       runs nothing.
-- [ ] Rev 6: usage text and completion list `--virtual`; `shellcheck dev`
+      *(2026-11-27: `error: --virtual: VIRTUAL_EHEM_URL is set neither in
+      the environment nor in ./hem.env (set VIRTUAL_EHEM_URL and
+      VIRTUAL_EHEM_PASSPHRASE)`, exit 1, no cmake or ctest call — for `it`
+      and `all`; STEP-M14-010 evidence.)*
+- [x] Rev 6: usage text and completion list `--virtual`; `shellcheck dev`
       clean.
-- [ ] Rev 6, live: `./dev test it --virtual` runs the integration label
+      *(2026-11-27: `./dev help` (`test it|all … [--virtual]` and the
+      VIRTUAL_* variables), the completion word list, `shellcheck dev`
+      clean — STEP-M14-010.)*
+- [x] Rev 6, live: `./dev test it --virtual` runs the integration label
       against the virtual HEM — every test passes the firmware gate (fwv
       "… v1.3.1-sim") — with the results recorded in STEP-M14-010's
       evidence (re-prove on fw 1.3.1, virtual HEM).
+      *(2026-11-27: `EHEM_TEST_REPEAT=1 ./dev test it --virtual` — 21/21
+      binaries past the gate on "Encedo nGINE FW v1.3.1-sim"; 8 pass, 13
+      fail on SDK root causes owned by later M14 steps (recorded in
+      docs/FW-1.3.1-DIFFERENCES.md); `./dev` exited 8, ctest's status
+      propagated — STEP-M14-010 evidence.)*

@@ -64,8 +64,7 @@ static void test_session_both_forms(void **state)
 
 int main(void)
 {
-    ehem_require_test_url();
-    ehem_test_reboot_if_requested();
+    ehem_require_test_url();   /* skip, firmware gate, optional reboot */
 
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_session_both_forms),

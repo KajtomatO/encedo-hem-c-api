@@ -58,12 +58,17 @@ module.
 - **[KNOWN-ISSUES.md](KNOWN-ISSUES.md)** — firmware bugs and doc
   divergences the SDK works around (device behavior wins), plus the
   known issues of the released binaries.
+- **[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md)** —
+  where the firmware 1.3.1 OpenAPI contract, the virtual HEM and the
+  physical device differ, the live-suite baseline on the virtual HEM, and
+  what the SDK does about each finding (M14).
 - **[docs/RELEASING.md](docs/RELEASING.md)** — how a release is cut:
   the variants and their dependency prefixes, rc pre-releases, the final
   tag, the release notes, the checks.
 - **[tests/README.md](tests/README.md)** — the test labels, the CI legs
   (both backends, the build switches), the backend-check seam, the
-  installed-package and subdirectory consumer gates, `ehem::test-support`.
+  installed-package and subdirectory consumer gates, `ehem::test-support`,
+  the live suite (virtual HEM, the firmware gate, `EHEM_TEST_HOSTNAME`).
 - **[BACKLOG.md](BACKLOG.md)** — unscheduled items (firmware/UI upgrade,
   provisioning, diagnostics) parked outside any milestone.
 - **[examples/](examples/)** — `status.c` and `sign.c`, the runnable
@@ -184,6 +189,12 @@ ctest --test-dir build -L unit --output-on-failure
       ctest --test-dir build -L integration --output-on-failure
   ```
 
+  Every live test first checks that the target runs firmware 1.3.x and
+  fails otherwise (`EHEM_TEST_ANY_FIRMWARE=1` overrides); `./dev test it
+  --virtual` runs the suite against the virtual HEM. The gate, the optional
+  `EHEM_TEST_HOSTNAME`, reboot-each and the other variables are described in
+  [tests/README.md](tests/README.md#running-integration-tests).
+
 - **`disruptive`** — mutates device availability or state (storage
   unlock/lock, a dangling broker registration, the key-generation matrix
   that stalls the dev firmware). Run deliberately and attended, never in
@@ -210,7 +221,8 @@ required: the plain commands keep working without it.
                                      # --deps default|static|shared
 ./dev test                           # unit suite (ctest -L unit)
 ./dev test it [-d|--disruptive]      # integration (device); -d adds the disruptive label
-./dev test all [-d]                  # unit + integration (+ disruptive with -d)
+./dev test it --virtual              # the same against the virtual HEM (VIRTUAL_EHEM_URL)
+./dev test all [-d] [--virtual]      # unit + integration (+ disruptive with -d)
 ./dev test asan                      # ASan/LSan unit run (gcc)
 ./dev check                          # export-symbol + public-header gates only
 ./dev ci [--openssl]                 # mirror the CI matrix locally (gcc + clang)
@@ -220,7 +232,9 @@ source <(./dev completions)          # bash tab-completion for the above
 
 The default compiler is `gcc`; set `EHEM_DEV_CC=clang` to switch it. Commands
 that need the device (`test it`, `test all`) use the `EHEM_*` variables when
-set, otherwise auto-source a git-ignored `./hem.env` (and say so on stderr).
+set, otherwise auto-source a git-ignored `./hem.env` (and say so on stderr);
+with `--virtual` they take `VIRTUAL_EHEM_URL` / `VIRTUAL_EHEM_PASSPHRASE`
+from the same places instead.
 See `./dev help` for the full surface. (`./dev tool` left with hem-tool;
 encedo-hem-tool's own `c/dev tool` runs the built tool with the device
 environment loaded.)
@@ -327,7 +341,7 @@ cc app.c $(pkg-config --cflags --libs encedo-hem)
 
 ```
 include/ehem/   public headers (ehem_ prefix) — the per-symbol reference
-docs/           API-GUIDE.md · COVERAGE.md · RELEASING.md
+docs/           API-GUIDE.md · COVERAGE.md · RELEASING.md · FW-1.3.1-DIFFERENCES.md
 src/            library sources (+ vendored cjson and BIP39 wordlist);
                 crypto_shim_wolfssl.c / crypto_shim_openssl.c = the two backends
 examples/       status.c · sign.c — the runnable examples (EHEM_BUILD_EXAMPLES)

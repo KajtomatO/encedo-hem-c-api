@@ -1,6 +1,6 @@
 /*
  * test_keymgmt_mutate_live.c — live create → list → delete round-trip against
- * the real dev-machine HEM.
+ * the configured live HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-KEY-005 (create an EHEMTEST ED25519 key with a descr → the
  *           returned kid appears in the listing with that label + descr),

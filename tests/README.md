@@ -5,7 +5,7 @@ CTest labels partition the suites (ARCHITECTURE.md §9):
 | Label | What | When it runs |
 |-------|------|--------------|
 | `unit` | Offline, fake transport, no network | Every build, both platforms, CI |
-| `integration` | Real HEM device over HTTPS | Only when `EHEM_TEST_URL` is set (REQ-TEST-002) |
+| `integration` | Real HEM device (firmware 1.3.x) over HTTPS | Only when `EHEM_TEST_URL` is set (REQ-TEST-002); a target not on 1.3.x fails the firmware gate (REQ-TEST-008) |
 | `disruptive` | Mutates device availability/state (reboot / firmware) | Never automatically; needs `EHEM_TEST_URL` **and** `EHEM_ALLOW_DISRUPTIVE=1` |
 | *(none — attended-only)* | Device wipe and device initialisation (`ehem_system_wipeout`, `ehem_device_init`; encedo-hem-tool's commands over them likewise) | **No CTest at all**, not even `disruptive` (REQ-TEST-007, user decision 2026-10-07): attended runs only, recorded in the owning REQ and step; their fake-transport unit tests still run under `unit` |
 
@@ -111,56 +111,152 @@ REQ-BUILD-010).
 
 ## Running integration tests
 
-Integration tests talk to a real Encedo HEM. They are **skipped** (reported by
-CTest as *Skipped*, not failed) whenever `EHEM_TEST_URL` is unset — so a plain
-`ctest` stays green on machines and CI without a device.
+Integration tests talk to a real Encedo HEM on firmware **1.3.x** — from
+SDK 2.0.0 a virtual HEM during development, a physical one for the final
+validation. They are **skipped** (reported by CTest as *Skipped*, not failed)
+whenever `EHEM_TEST_URL` is unset — so a plain `ctest` stays green on machines
+and CI without a device.
 
-To run them against a device:
+### Against the virtual HEM (the M14 default)
+
+```sh
+./dev test it --virtual          # integration label
+./dev test all --virtual         # unit + integration
+```
+
+`--virtual` takes `VIRTUAL_EHEM_URL` and `VIRTUAL_EHEM_PASSPHRASE` from the
+environment, else from the git-ignored `./hem.env` (each one: `./hem.env` is
+sourced when either is missing, and a value already in the environment wins),
+and exports them as `EHEM_TEST_URL` / `EHEM_TEST_PASSPHRASE` for the run —
+overriding values already set, with a warning. It names the target on stderr
+(`target: virtual HEM <url>`), never the passphrase, and refuses to run when
+`VIRTUAL_EHEM_URL` is in neither place. Every other `EHEM_TEST_*` variable
+passes through unchanged, so `./dev` warns when `EHEM_TEST_CACERT`,
+`EHEM_TEST_INSECURE` or `EHEM_TEST_HOSTNAME` is set (from the environment or
+`./hem.env`): it then applies to the virtual HEM too — unset it when it
+describes another target. It combines with `-d`,
+`--reboot-each` and `--openssl`; `./dev test ut --virtual` is a usage error.
+Without `--virtual`, `./dev test it` uses `EHEM_TEST_URL` from the
+environment or `./hem.env` as before — the firmware gate below refuses a
+target that is not on 1.3.x.
+
+`./dev` retries a failed test (`EHEM_TEST_REPEAT`, the number of attempts per
+failing test, default 3 — ctest `--repeat until-pass:<n>`) and paces requests
+(`EHEM_TEST_PACE_MS`, default 150 ms). `EHEM_TEST_REPEAT=1`
+shows flakes instead of hiding them; record runs use it. The live tests sweep
+and create `EHEMTEST` keys on the module, so never run two live suites against
+one module at the same time.
+
+### Against any device
 
 ```sh
 export EHEM_TEST_URL="https://<device-host>"     # required — enables the suite
+export EHEM_TEST_PASSPHRASE="..."                 # the authenticated tests
 
 # TLS trust for the device certificate (pick one; default is system trust):
 export EHEM_TEST_INSECURE=1                       # skip verification (lab only)
 # or
 export EHEM_TEST_CACERT=/path/to/device-ca.pem    # verify against this CA/cert
 
-# From M2 onward, auth-bearing tests also read:
-# export EHEM_TEST_PASSPHRASE="..."
-
 ctest --test-dir build -L integration --output-on-failure
 ```
 
+| Variable | Meaning |
+|---|---|
+| `EHEM_TEST_URL` | device base URL; unset → every live test skips (exit 77), no request |
+| `EHEM_TEST_PASSPHRASE` | login passphrase; unset → the authenticated tests skip |
+| `EHEM_TEST_INSECURE=1` / `EHEM_TEST_CACERT` | TLS trust (also used by the firmware gate's probe) |
+| `EHEM_TEST_PACE_MS` | client-side request pacing (REQ-NET-006) |
+| `EHEM_TEST_HOSTNAME` | the host name the device is configured with, when the run wants it checked (REQ-TEST-009) |
+| `EHEM_TEST_ANY_FIRMWARE=1` | disable the firmware gate (REQ-TEST-008) |
+| `EHEM_TEST_REBOOT_EACH=1` | reboot the device before each test binary (REQ-TEST-005; `./dev test it --reboot-each`) |
+
 The gating and device-context setup live in
-`tests/support/integration_env.h` (one helper, not copy-pasted per test):
-`ehem_require_test_url()` performs the skip, `ehem_test_ctx()` builds a context
-from the environment.
+`tests/support/integration_env.h` (one helper, not copy-pasted per test;
+encedo-hem-tool's live suites include it from their SDK submodule):
+`ehem_require_test_url()` performs the skip, the firmware gate and the
+optional reboot, in that order; `ehem_test_ctx()` builds a context from the
+environment.
+
+**Firmware gate (REQ-TEST-008).** Before anything else talks to the device,
+every live binary reads `GET /api/system/version` (no token, any device
+state, plain HTTP allowed) and logs the reported `fwv` on stderr. It goes on
+only when the last `v<major>.<minor>.<patch>` token of `fwv` — optionally
+followed by a `-suffix` — has major 1 and minor 3: `Encedo nGINE FW v1.3.1`,
+`… v1.3.1-DIAG-DEBUG` and the virtual HEM's `… v1.3.1-sim` pass;
+`… v1.2.2-DIAG` or `… v1.4.0` end the test with **exit 1** (a failure, not a
+skip) and
+
+```
+[firmware-gate] target firmware "Encedo nGINE FW v1.2.2-DIAG" is not 1.3.x — the encedo-hem 2.x live suite refuses it (EHEM_TEST_ANY_FIRMWARE=1 overrides)
+```
+
+An unreachable target or a failed version GET is exit 1 as well, with the
+`ehem_rc` and the transport detail. The probe runs with the SDK's automatic
+check-in recovery off, so an expired device certificate is such a failure too
+(with a hint): the gate never starts a check-in, which would send the device
+a mutating request before its firmware is known — refresh the certificate
+with a check-in first, or set `EHEM_TEST_ANY_FIRMWARE=1` for a target known to
+be on 1.3.x. That one unauthenticated, read-only GET is the only request a
+refused run sends. `EHEM_TEST_ANY_FIRMWARE=1` prints
+`[firmware-gate] disabled by EHEM_TEST_ANY_FIRMWARE` and skips the probe. The
+gate is deliberately stricter than `ehem_system_check_firmware()`: a later
+minor is a contract this suite has not been checked against.
+
+**No device identity (REQ-TEST-009).** A live test asserts nothing about the
+device that the device has not reported in the same run: no host name pin,
+no key inventory beyond its own `EHEMTEST` keys, no build variant (PPA / EPA,
+DIAG, bootloader fields), no firmware patch level or suffix, no clock offset.
+A host name is compared only with `EHEM_TEST_HOSTNAME` when that is set —
+`test_config_live` compares the configured `hostname` with it,
+`test_checkin_live` checks a harvested certificate's CN against it (else
+against the name the device's config reports in the same run) by the
+device's own rule (exact, or a wildcard as the whole left-most label). The
+expected name is never derived from `EHEM_TEST_URL`: the virtual HEM is
+reached through a front end, and a device can be addressed by IP.
 
 `tests/integration/` holds one `test_*_live.c` per area — system and
 check-in, auth and config, key management, every crypto operation, ExtAuth
 and the notification broker, the logger; each names the REQs it verifies in
-its header. `./dev test it` runs them with the device credentials from
-`./hem.env`. (hem-tool's live tests moved to encedo-hem-tool with the tool.)
+its header. (hem-tool's live tests moved to encedo-hem-tool with the tool.)
+How the virtual HEM and the OpenAPI 1.3.1 differ, and the 2026-11-26
+baseline of this suite, is logged in
+[docs/FW-1.3.1-DIFFERENCES.md](../docs/FW-1.3.1-DIFFERENCES.md).
+
+**Reboot-each (REQ-TEST-005).** `EHEM_TEST_REBOOT_EACH=1` (or
+`./dev test it --reboot-each`) reboots the device once at the start of every
+live binary and waits — bounded at 180 s / 180 status probes — until it
+answers again; it needs the passphrase and fails fast when the device does
+not come back. It began as the mitigation for the fw-1.2.2 unit's stalls
+(its watchdog was disabled); firmware 1.3.1 arms a 16 s watchdog, so on 1.3.x
+it is an opt-in diagnostic for ruling out accumulated device state. A reboot
+invalidates every bearer token on the module: never use it against a module
+another run or person shares. The firmware gate runs first, so a non-1.3.x
+target is never logged into or rebooted.
 
 ## Running disruptive tests
 
 Disruptive tests mutate and **reboot** the device, so they carry a second gate
 on top of `EHEM_TEST_URL`: `EHEM_ALLOW_DISRUPTIVE=1`. Without it they skip (exit
-77), and they are excluded from `-L integration`. The helper
-`ehem_require_disruptive()` (in `integration_env.h`) enforces both gates.
+77, no request), and they are excluded from `-L integration`. The helper
+`ehem_require_disruptive()` (in `integration_env.h`) enforces both gates and
+then runs `ehem_require_test_url()` — the firmware gate applies to them too.
 
 ```sh
+./dev test it -d --virtual        # integration + disruptive on the virtual HEM
+# or by hand:
 export EHEM_TEST_URL="https://<device-host>"
 export EHEM_TEST_PASSPHRASE="..."
 EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
 ```
 
 The three disruptive tests: `test_storage_live` (REQ-SYS-010, the storage
-unlock/lock probe — the v1.2.2 handlers read an uninitialised pointer, so a
-hard fault would self-reset the device), `test_notify_register_live`
-(REQ-AUTH-008, a broker registration that stays dangling) and
-`test_keygen_matrix_live` (REQ-TEST-004, quarantined here because it
-reproducibly stalls the dev firmware — KNOWN-ISSUES). hem-tool's
+unlock/lock probe — gated because the fw-1.2.2 handlers read an uninitialised
+pointer, so a hard fault would self-reset the device; 1.3.1 fixed it, and
+STEP-M14-180 revisits it), `test_notify_register_live` (REQ-AUTH-008, a broker
+registration that stays dangling) and `test_keygen_matrix_live` (REQ-TEST-004,
+quarantined here because it reproducibly stalled the fw-1.2.2 unit —
+KNOWN-ISSUES; it stays disruptive on 1.3.x, STEP-M14-100). hem-tool's
 `cert-install` live test moved to encedo-hem-tool with the tool.
 
 > Disposable-device policy (ARCHITECTURE.md §9): from M3, tests that create

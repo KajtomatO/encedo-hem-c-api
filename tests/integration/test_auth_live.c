@@ -1,6 +1,6 @@
 /*
- * test_auth_live.c — live authenticated token acquisition against the real
- * dev-machine HEM.
+ * test_auth_live.c — live authenticated token acquisition against the
+ * configured live HEM (EHEM_TEST_URL).
  *
  * verifies: REQ-AUTH-001 / REQ-AUTH-002 / REQ-AUTH-003 end-to-end — a real
  *           passphrase login (challenge → PBKDF2/X25519/ECDH → eJWT POST)
@@ -171,10 +171,12 @@ int main(void)
 
     const struct CMUnitTest tests[] = {
         /* checkin_on_login runs FIRST deliberately: its check-in resyncs the
-         * ~8%-fast device RTC, so the TTL assertion in the scope-claim test is
-         * immune to accumulated drift (observed live: 24 min of drift shrank
-         * the device-stamped TTL to 2164 s — the exact pathology REQ-AUTH-005
-         * exists to heal). */
+         * device clock, so the TTL assertion in the scope-claim test holds
+         * whatever drift the target's RTC has accumulated — no unit's clock
+         * offset or speed is assumed (REQ-TEST-009). History: on the fw-1.2.2
+         * unit, whose RTC ran ~8 % fast, 24 min of drift shrank the
+         * device-stamped TTL to 2164 s — the pathology REQ-AUTH-005 exists to
+         * heal. */
         cmocka_unit_test(test_live_checkin_on_login),
         cmocka_unit_test(test_live_token_scope_claim),
     };
