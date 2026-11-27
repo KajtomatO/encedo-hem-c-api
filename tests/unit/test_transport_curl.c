@@ -7,7 +7,10 @@
  *           REQ-NET-004 / REQ-API-003 (CURLcode → ehem_rc class translation),
  *           REQ-NET-005 (the expired-certificate trigger classifies ONLY an
  *           expired peer certificate — not-yet-valid and every other
- *           verification failure stay unclassified; rev 2, STEP-M12-030)
+ *           verification failure stay unclassified; rev 2, STEP-M12-030),
+ *           REQ-API-014 (the response-body write callback grows by
+ *           malloc + copy + wipe + free: every block it gives up is all zero
+ *           when released, and ehem_curl_body_free wipes the last one)
  *
  * The CURLcode → ehem_rc mapping and the expired-certificate verdict are pure
  * functions (ehem_curl_map_error, ehem_curl_tls_expired), so they are tested
@@ -19,6 +22,8 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <setjmp.h>
+#include <stdint.h>
+#include <string.h>
 #include <cmocka.h>
 
 #include "ehem/ehem.h"
@@ -146,12 +151,89 @@ static void test_default_transport_per_mode(void **state)
     ehem_ctx_destroy(ctx);
 }
 
+/* What the body's `released` seam saw: every block the buffer gave up. */
+typedef struct released_log {
+    int    count;
+    int    all_zero;      /* 1 while every released block was all zero */
+    size_t bytes;
+} released_log;
+
+static void on_released(void *arg, const uint8_t *block, size_t cap)
+{
+    released_log *l = (released_log *)arg;
+    size_t i;
+
+    l->count++;
+    l->bytes += cap;
+    for (i = 0; i < cap; i++) {
+        if (block[i] != 0) {
+            l->all_zero = 0;
+            break;
+        }
+    }
+}
+
+/* The write callback outgrows its block three times for 7000 bytes in
+ * 700-byte chunks (1024 → 2048 → 4096 → 8192): each outgrown block is all
+ * zero when it is released (malloc + copy + wipe + free — a realloc could
+ * leave the old copy of a secret-bearing body behind), the body holds every
+ * byte in order and stays NUL-terminated, and ehem_curl_body_free wipes the
+ * last block. A size * nmemb that overflows aborts the transfer (0, oom).
+ * verifies: REQ-API-014 */
+static void test_write_cb_growth_wipes(void **state)
+{
+    ehem_curl_body b;
+    released_log log = { 0, 1, 0 };
+    char chunk[700];
+    size_t i;
+
+    (void)state;
+    memset(&b, 0, sizeof b);
+    b.released = on_released;
+    b.released_arg = &log;
+
+    for (i = 0; i < 10; i++) {
+        memset(chunk, 'A' + (int)i, sizeof chunk);
+        assert_int_equal(ehem_curl_write_cb(chunk, 1, sizeof chunk, &b),
+                         sizeof chunk);
+    }
+    assert_int_equal(b.len, 7000);
+    assert_int_equal(b.cap, 8192);
+    assert_int_equal(log.count, 3);              /* 1024, 2048, 4096 */
+    assert_int_equal(log.bytes, 1024 + 2048 + 4096);
+    assert_int_equal(log.all_zero, 1);
+    for (i = 0; i < b.len; i++) {
+        assert_int_equal(b.data[i], 'A' + (int)(i / 700));
+    }
+    assert_int_equal(b.data[b.len], '\0');
+    assert_int_equal(b.oom, 0);
+
+    /* Counted in nmemb units of size: 2 x 3 bytes. */
+    assert_int_equal(ehem_curl_write_cb(chunk, 2, 3, &b), 3);
+    assert_int_equal(b.len, 7006);
+
+    ehem_curl_body_free(&b);
+    assert_int_equal(log.count, 4);
+    assert_int_equal(log.all_zero, 1);
+    assert_null(b.data);
+    assert_int_equal(b.len, 0);
+    ehem_curl_body_free(&b);                     /* empty: no-op */
+    assert_int_equal(log.count, 4);
+
+    /* size * nmemb past SIZE_MAX: refused before anything is read. */
+    memset(&b, 0, sizeof b);
+    assert_int_equal(ehem_curl_write_cb(chunk, (size_t)-1, 2, &b), 0);
+    assert_int_equal(b.oom, 1);
+    assert_null(b.data);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_map_error_classes),
         cmocka_unit_test(test_tls_expired_classifier),
         cmocka_unit_test(test_default_transport_per_mode),
+        cmocka_unit_test(test_write_cb_growth_wipes),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

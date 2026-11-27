@@ -7,7 +7,8 @@
  *             lives in the common send path so every binding — M1 system, M2+
  *             auth/keymgmt — inherits it), REQ-API-013 (the device status
  *             table beside the generic cloud table, shared by all bindings)
- *             and REQ-NET-007 (the device request limits); REQ-SYS-017 (the
+ *             and REQ-NET-007 (the device request limits), REQ-API-014 (the
+ *             secret-bearing request flag EHEM_PROTO_SECRET); REQ-SYS-017 (the
  *             internal empty-2xx variant ehem_proto_request_any_2xx) and
  *             REQ-SYS-016 (its reply status on a failure).
  *
@@ -150,6 +151,30 @@ ehem_rc ehem_proto_request_json(ehem_ctx *ctx, ehem_http_method method,
                                 const char *scope,
                                 ehem_tls_req_override tls_override,
                                 ehem_json **root_out);
+
+/*
+ * Request flags (internal). EHEM_PROTO_SECRET marks a request whose reply
+ * carries secret material (REQ-API-014: a shared secret, a plaintext,
+ * unwrapped key material, a bearer token, random bytes): the reply is parsed
+ * with ehem_json_parse_secret (a malformed body is refused before the parser
+ * allocates), it is never copied into ehem_last_error()->device_payload (a
+ * non-2xx status and a malformed / non-object body record the path and the
+ * reason only — device_payload NULL), and the response body is zeroized
+ * before release on every path. The caller frees *root_out with
+ * ehem_json_free_secret. Every body the transport releases is wiped too
+ * (ehem_response_free), and so is every reply body this JSON path parsed,
+ * flag or not; a body ehem_proto_request_raw hands out is its caller's to
+ * free. The request body is the caller's to build and release through the
+ * secret JSON helpers (json.h).
+ */
+#define EHEM_PROTO_SECRET 0x1u
+
+/* ehem_proto_request_json with `flags` (0 = ehem_proto_request_json). */
+ehem_rc ehem_proto_request_json_flags(ehem_ctx *ctx, ehem_http_method method,
+                                      const char *path, const char *json_body,
+                                      const char *scope,
+                                      ehem_tls_req_override tls_override,
+                                      unsigned flags, ehem_json **root_out);
 
 /*
  * The three-leg check-in flow (REQ-SYS-003), shared by the public

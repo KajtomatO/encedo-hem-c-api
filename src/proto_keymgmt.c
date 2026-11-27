@@ -288,11 +288,17 @@ ehem_rc ehem_key_list(ehem_ctx *ctx, size_t offset, size_t limit,
     ehem_json *root = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before every other check (REQ-API-004: a refusal is this
+     * call's detail, http_status 0). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "keymgmt/list: out is NULL");
+    }
+    *out = NULL;
     rc = list_flags_ok(ctx, "keymgmt/list", flags);
     if (rc != EHEM_OK) {
         return rc;
@@ -366,11 +372,15 @@ ehem_rc ehem_key_list_all(ehem_ctx *ctx, unsigned flags, ehem_key_page **out)
     size_t offset = 0;
     ehem_rc rc = EHEM_OK;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "keymgmt/list: out is NULL");
+    }
+    *out = NULL;
     rc = list_flags_ok(ctx, "keymgmt/list", flags);
     if (rc != EHEM_OK) {
         return rc;
@@ -602,11 +612,11 @@ ehem_rc ehem_key_delete(ehem_ctx *ctx, const char *kid)
     long status;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
-    if (!ehem_proto_is_kid_hex(kid)) {
+    if (kid == NULL || !ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                              "keymgmt/delete: kid must be exactly 32 hex chars");
     }
@@ -1294,11 +1304,17 @@ ehem_rc ehem_key_get(ehem_ctx *ctx, const char *kid, ehem_key_details **out)
     ehem_json *root = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "keymgmt/get: kid and out are required");
+    }
     if (!ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                              "keymgmt/get: kid must be exactly 32 hex chars");

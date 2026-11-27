@@ -327,7 +327,11 @@ static void test_login_exp_is_requested_lifetime(void **state)
 }
 
 /* A 401 with an UN-DRIFTED challenge clock (wrong passphrase) fails straight
- * through — REQ-AUTH-004's gate must not spend a check-in on it. */
+ * through — REQ-AUTH-004's gate must not spend a check-in on it. The token
+ * POST is a secret-bearing request (its reply is the bearer), so the error
+ * body is not copied into device_payload (REQ-API-014; 1.3.1 error bodies
+ * are empty anyway, OAS 327).
+ * verifies: REQ-AUTH-004, REQ-API-014 */
 static void test_login_post_401_auth_failed(void **state)
 {
     (void)state;
@@ -352,8 +356,8 @@ static void test_login_post_401_auth_failed(void **state)
 
     const ehem_error *err = ehem_last_error(ctx);
     assert_int_equal(err->http_status, 401);
-    assert_non_null(err->device_payload);
-    assert_non_null(strstr(err->device_payload, "bad passphrase"));
+    assert_null(err->device_payload);
+    assert_non_null(strstr(err->message, "HTTP 401"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);

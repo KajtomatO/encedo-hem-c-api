@@ -3,7 +3,8 @@
  *
  * implements: REQ-BUILD-003 (single place all JSON parsing/serialization goes
  *             through; cJSON stays contained to the JSON codec component —
- *             ARCHITECTURE.md §3, §6 "tolerant parsing")
+ *             ARCHITECTURE.md §3, §6 "tolerant parsing"), REQ-API-014 (the
+ *             secret-bearing JSON helpers)
  *
  * INTERNAL header — not shipped in include/ehem/, never part of the public ABI.
  * The `ehem_json` node is an opaque handle: callers (protocol bindings) include
@@ -55,6 +56,66 @@ char *ehem_json_print(const ehem_json *node);
 
 /* Free a string returned by ehem_json_print. NULL-safe. */
 void ehem_json_string_free(char *s);
+
+/* --- secret-bearing JSON (REQ-API-014) ------------------------------------ */
+/*
+ * The one scrub path for request bodies, response trees and their strings
+ * that carry secret material (plaintext, key material, shared secrets,
+ * bearer tokens, single-use request JWTs). A binding on the REQ-API-014 list
+ * builds its body object and frees it with ehem_json_free_secret, prints it
+ * with ehem_json_print_secret and releases the string with
+ * ehem_json_string_free_secret; its reply tree (from
+ * ehem_proto_request_json_flags with EHEM_PROTO_SECRET, which parses with
+ * ehem_json_parse_secret) is released with ehem_json_free_secret on every
+ * path.
+ */
+
+/* Zeroize every string value of `root` and of everything nested in it
+ * (objects and arrays at any depth; keys and numbers are left as they are),
+ * each up to its NUL: whole for a built tree and for one from
+ * ehem_json_parse_secret, which refuses the \u0000 escape that would put a
+ * NUL inside a parsed value. The tree stays valid — free it afterwards.
+ * NULL-safe. */
+void ehem_json_wipe(ehem_json *root);
+
+/* ehem_json_wipe(root), then ehem_json_free(root). NULL-safe. */
+void ehem_json_free_secret(ehem_json *root);
+
+/*
+ * Serialize like ehem_json_print (byte-identical output) into ONE buffer
+ * allocated up front and sized from an exact walk of the tree — no realloc,
+ * so no outgrown copy of the body is ever freed. *len (may be NULL) is the
+ * string length. Returns NULL on allocation failure (or a tree no print can
+ * represent). Free with ehem_json_string_free_secret().
+ */
+char *ehem_json_print_secret(const ehem_json *node, size_t *len);
+
+/* Zeroize strlen(s) bytes, then free as ehem_json_string_free. For strings
+ * from ehem_json_print_secret (and ehem_json_print). NULL-safe. */
+void ehem_json_string_free_secret(char *s);
+
+/*
+ * True iff `len` bytes start with one well-formed JSON value (RFC 8259,
+ * after an optional UTF-8 BOM and JSON whitespace; trailing bytes ignored as
+ * by ehem_json_parse), checked without allocating anything. Stricter than
+ * cJSON wherever they differ (no raw control byte in a string, only the
+ * RFC escapes and paired surrogates, RFC numbers of at most 63 characters,
+ * at most 64 nested containers), so a body that passes parses to the end —
+ * and stricter than RFC 8259 in one point: the escape \u0000 is refused
+ * (cJSON would decode it to a NUL inside the string, past which
+ * ehem_json_wipe cannot reach).
+ */
+bool ehem_json_is_well_formed(const char *data, size_t len);
+
+/*
+ * ehem_json_parse for a secret-bearing body: the body is checked with
+ * ehem_json_is_well_formed first and NULL is returned without calling the
+ * parser when it fails — cJSON frees a half-built tree unwiped when it meets
+ * an error after copying a string (a reply cut short after its secret
+ * member). Ownership as ehem_json_parse; free with ehem_json_free_secret.
+ * The residue left is an allocation failure inside the parser itself.
+ */
+ehem_json *ehem_json_parse_secret(const char *data, size_t len);
 
 /* --- structural predicates ------------------------------------------------ */
 

@@ -4,7 +4,8 @@
  * token, and the confirm engine composing them with the broker client.
  *
  * implements: REQ-AUTH-006, REQ-AUTH-007, REQ-AUTH-009, REQ-AUTH-013,
- *             REQ-AUTH-014, REQ-API-005
+ *             REQ-AUTH-014, REQ-API-005, REQ-API-014 (ext/token: the
+ *             authreply body and the bearer reply through the secret path)
  *
  * Firmware ground truth (firmware 1.3.1, OAS 1068-1075, 1144-1147,
  * 1243-1247): the pairing trio checks FLS, initialised and busy (else 409)
@@ -146,11 +147,19 @@ ehem_rc ehem_ext_init(ehem_ctx *ctx, const char *epk_b64,
     char *body;
     ehem_rc rc;
 
-    if (ctx == NULL || epk_b64 == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    /* Cleared before every other check, so a refusal never shows the
+     * previous call's detail (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (epk_b64 == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "ext/init: epk and out are required");
+    }
 
     /* REQ-AUTH-010: fail fast instead of firing a doomed push. */
     if (ehem_auth_is_mobile(ctx)) {
@@ -219,11 +228,18 @@ ehem_rc ehem_ext_validate(ehem_ctx *ctx, const char *pid_b64,
     char *body = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || pid_b64 == NULL || reply_jwt == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (pid_b64 == NULL || reply_jwt == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "ext/validate: pid, reply JWT and out are "
+                             "required");
+    }
 
     /* REQ-AUTH-010: fail fast instead of firing a doomed push. */
     if (ehem_auth_is_mobile(ctx)) {
@@ -356,11 +372,17 @@ ehem_rc ehem_ext_mac(ehem_ctx *ctx, const char *epk_b64,
     char *body;
     ehem_rc rc;
 
-    if (ctx == NULL || epk_b64 == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (epk_b64 == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "ext/mac: epk and out are required");
+    }
 
     /* REQ-AUTH-010: fail fast instead of firing a doomed push. */
     if (ehem_auth_is_mobile(ctx)) {
@@ -441,10 +463,12 @@ void ehem_ext_mac_free(ehem_ext_mac_info *info)
  *             REQ-API-013 (a busy 409 met by the recovery's check-in)
  */
 static ehem_rc ext_login_post(ehem_ctx *ctx, const char *path,
-                              const char *body, ehem_json **root_out)
+                              const char *body, unsigned flags,
+                              ehem_json **root_out)
 {
-    ehem_rc rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, path, body,
-                                         NULL, EHEM_TLS_REQ_DEFAULT, root_out);
+    ehem_rc rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, path, body,
+                                               NULL, EHEM_TLS_REQ_DEFAULT,
+                                               flags, root_out);
     if (rc == EHEM_OK) {
         return EHEM_OK;
     }
@@ -471,8 +495,9 @@ static ehem_rc ext_login_post(ehem_ctx *ctx, const char *path,
                                  "%s: HTTP 403 (device RTC not set; automatic "
                                  "check-in failed: %s)", path, checkin_detail);
         }
-        rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, path, body,
-                                     NULL, EHEM_TLS_REQ_DEFAULT, root_out);
+        rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, path, body,
+                                           NULL, EHEM_TLS_REQ_DEFAULT, flags,
+                                           root_out);
     }
     return rc;
 }
@@ -486,11 +511,17 @@ ehem_rc ehem_ext_request(ehem_ctx *ctx, const char *epk_b64, const char *scope,
     char *body = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || epk_b64 == NULL || scope == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (epk_b64 == NULL || scope == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "ext/request: epk, scope and out are required");
+    }
 
     /* implements: REQ-AUTH-007 (strict epk before any I/O) */
     if (!is_b64_of_32(epk_b64)) {
@@ -533,7 +564,7 @@ ehem_rc ehem_ext_request(ehem_ctx *ctx, const char *epk_b64, const char *scope,
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
 
-    rc = ext_login_post(ctx, "/api/auth/ext/request", body, &root);
+    rc = ext_login_post(ctx, "/api/auth/ext/request", body, 0u, &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
         /* A 400 after the client checks: the device refused the scope (a
@@ -587,28 +618,38 @@ ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
     const char *s;
     ehem_rc rc;
 
-    if (ctx == NULL || authreply_jwt == NULL || token_out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *token_out = NULL;
+    if (token_out != NULL) {
+        *token_out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (authreply_jwt == NULL || token_out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "ext/token: authreply JWT and token_out are "
+                             "required");
+    }
 
     if (authreply_jwt[0] == '\0') {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                              "ext/token: authreply JWT is empty");
     }
 
+    /* The countersigned authreply redeems a bearer once and the reply IS a
+     * bearer: both through the secret path (REQ-API-014). */
     obj = ehem_json_new_object();
     if (obj != NULL && ehem_json_add_string(obj, "authreply", authreply_jwt)) {
-        body = ehem_json_print(obj);
+        body = ehem_json_print_secret(obj, NULL);
     }
-    ehem_json_free(obj);
+    ehem_json_free_secret(obj);
     if (body == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
 
-    rc = ext_login_post(ctx, "/api/auth/ext/token", body, &root);
-    ehem_json_string_free(body);
+    rc = ext_login_post(ctx, "/api/auth/ext/token", body, EHEM_PROTO_SECRET,
+                        &root);
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
         /* Firmware 1.3.1 (OAS 1417-1458): 401 = the JWT (signature, alg, an
          * exp passed or <= 0 other than -1, nbf), the jti (format, MAC, 24 h
@@ -652,12 +693,12 @@ ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
      * DEV-519 fix of the 1.2.2 200 without "token"); this stays as a guard
      * against a 200 that still lacks it. */
     if (!ehem_json_get_string(root, "token", &s)) {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "auth/ext/token: response missing 'token'");
     }
     *token_out = dup_str(s);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
     if (*token_out == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
@@ -666,7 +707,10 @@ ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
 
 void ehem_ext_token_free(char *token)
 {
-    free(token);
+    if (token != NULL) {
+        ehem_zeroize(token, strlen(token));   /* a bearer (REQ-API-014) */
+        free(token);
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -752,10 +796,17 @@ ehem_rc ehem_ext_confirm_begin(ehem_ctx *ctx, const char *notify_url,
     char *epk = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || scope == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (scope == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "confirm: scope and out are required");
+    }
 
     /* A refused scope, ctx or note fires no leg — no broker session, no
      * device authreq, no push (the device would 400 the ext/request). A set
@@ -841,8 +892,13 @@ ehem_rc ehem_ext_confirm_poll(ehem_ctx *ctx, ehem_ext_confirm *c,
     char *token = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || c == NULL || status_out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (c == NULL || status_out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "confirm: handle and status_out are required");
     }
     *status_out = EHEM_CONFIRM_PENDING;
     if (c->terminal) {
@@ -894,8 +950,14 @@ ehem_rc ehem_ext_confirm_wait(ehem_ctx *ctx, ehem_ext_confirm *c,
 {
     long elapsed = 0;
 
-    if (ctx == NULL || c == NULL || timeout_ms <= 0) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (c == NULL || timeout_ms <= 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "confirm: a handle and a positive timeout_ms "
+                             "are required");
     }
 
     for (;;) {

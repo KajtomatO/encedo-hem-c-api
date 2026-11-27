@@ -55,11 +55,16 @@ ehem_rc ehem_logger_key(ehem_ctx *ctx, ehem_logger_key_info **out)
     ehem_logger_key_info *info;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "logger/key: out is NULL");
+    }
+    *out = NULL;
 
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, "/api/logger/key",
                                  NULL, LOGGER_SCOPE, EHEM_TLS_REQ_DEFAULT,
@@ -108,11 +113,15 @@ ehem_rc ehem_logger_list(ehem_ctx *ctx, size_t offset, ehem_logger_page **out)
     size_t i;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "logger/list: out is NULL");
+    }
+    *out = NULL;
 
     snprintf(path, sizeof path, "/api/logger/list/%lu", (unsigned long)offset);
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, path, NULL, LOGGER_SCOPE,
@@ -189,13 +198,21 @@ ehem_rc ehem_logger_get(ehem_ctx *ctx, const char *id,
     size_t i;
     ehem_rc rc;
 
-    if (ctx == NULL || id == NULL || id[0] == '\0' || data == NULL ||
-        len == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *data = NULL;
-    *len = 0;
+    if (data != NULL) {
+        *data = NULL;
+    }
+    if (len != NULL) {
+        *len = 0;
+    }
     ehem_ctx_clear_error(ctx);
+    if (id == NULL || id[0] == '\0' || data == NULL || len == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "logger/get: a non-empty id, data and len are "
+                             "required");
+    }
 
     /* The id is a hex filename from logger/list; reject anything that could
      * change the path shape (defense against "list" aliasing and separators). */

@@ -55,26 +55,80 @@ opt-in, D7) and pinned HTTP/1.1, the device's contract (OAS 50). The
 "latency" argument above is the reason an opt-in stays on the BACKLOG.
 
 **Acceptance criteria:**
-- [ ] Public headers contain no libcurl types and compile without libcurl
-      development headers installed.
-- [ ] One curl easy handle per context, created lazily or at context
+- [x] Public headers contain no libcurl types and compile without libcurl
+      development headers installed. — 2026-11-27 (STEP-M14-190): the
+      `public_headers_dep_free` gate Passed on every leg of `./dev ci` (gcc,
+      clang), `./dev ci --openssl` and `./dev test asan`; libcurl stays
+      confined to src/transport_curl.c and its internal header.
+- [x] One curl easy handle per context, created lazily or at context
       create, freed at context destroy (no handle leaks under ASan).
-- [ ] HTTP status and response body are returned for both 2xx and non-2xx
-      responses (error mapping happens above the transport).
-- [ ] Rev 2 (STEP-M14-190): `ehem_transport_default_new` sets
+      — 2026-11-27 (STEP-M14-190): code review — `curl_easy_init` once in
+      `ehem_transport_default_new` (at context create), `curl_easy_cleanup`
+      in `curl_destroy` (context destroy) and on every create failure path;
+      test_transport_curl `test_default_transport_per_mode` (a default
+      transport per TLS mode, created and destroyed) green under
+      `./dev test asan` with no LeakSanitizer report.
+- [x] HTTP status and response body are returned for both 2xx and non-2xx
+      responses (error mapping happens above the transport). — 2026-11-27
+      (STEP-M14-190): code review — `curl_send` hands back
+      `CURLINFO_RESPONSE_CODE` and the whole body for every completed
+      transfer, whatever the status (only a transport failure returns an
+      rc); the mapping is `fail_http_status` in proto_common.c. Live on
+      the virtual HEM (`./dev test it --virtual`): the device 404 of a
+      deleted KID arrives as `EHEM_ERR_NOT_FOUND` / `http_status` 404
+      (test_keymgmt_mutate_live), 400s as `EHEM_ERR_ARG` / 400.
+- [x] Rev 2 (STEP-M14-190): `ehem_transport_default_new` sets
       `CURLOPT_FORBID_REUSE` 1 and `CURLOPT_HTTP_VERSION`
       `CURL_HTTP_VERSION_1_1`; no request header list the SDK builds
       contains a `Connection:` header (code review and grep recorded — the
       curl options are not observable through the fake transport).
-- [ ] Rev 2: on the virtual HEM, libcurl's verbose output (a diagnostic
+      — 2026-11-27 (STEP-M14-190): both `curl_easy_setopt` calls in
+      `ehem_transport_default_new` (src/transport_curl.c), each with its
+      1.3.1 reason; the SDK builds two header lists — `do_send` in
+      proto_common.c (Accept, Content-Type for a body, Authorization for a
+      bearer; every device and check-in request) and `notify_send` in
+      proto_notify.c (Accept, Content-Type for a body; the notification
+      broker) — both turned into a curl_slist by `build_headers`
+      (`git grep -n 'header_count\|ehem_transport_send(' src` finds no
+      other); neither adds `Connection`; `git grep -n -i 'connection:'
+      src` finds three comment lines (transport_curl.c), `git grep -n
+      '"Connection' src` one comment (the quoted curl message "Connection
+      died") — no header string.
+      The live wire log (next criterion) confirms both options as set on
+      the handle and no `Connection` header in any request.
+- [x] Rev 2: on the virtual HEM, libcurl's verbose output (a diagnostic
       build or an interposed `curl_easy_setopt` — no public option is
       added) shows two sequential requests on one context each opening
       their own connection and each speaking HTTP/1.1; the ALPN outcome
       before and after the pin is recorded in
-      docs/FW-1.3.1-DIFFERENCES.md.
-- [ ] Rev 2: the comments in `src/transport_curl.c`, ARCHITECTURE.md §7
+      docs/FW-1.3.1-DIFFERENCES.md. — 2026-11-27 (STEP-M14-190): an
+      LD_PRELOAD logger interposing `curl_easy_setopt` /
+      `curl_easy_perform` (metadata only: method, path, status, the two
+      options, `CURLINFO_HTTP_VERSION`, `CURLINFO_NUM_CONNECTS`, the
+      request-line protocol, any `Connection` header, libcurl's ALPN and
+      connection lines; no body, no host) over test_system_live and
+      test_keymgmt_live on `v1.3.1-sim` (13:25Z, both green): all 34
+      transfers `HTTP_VERSION=1.1 FORBID_REUSE=1 | info HTTP_VERSION=1.1
+      NUM_CONNECTS=1 | reqline HTTP/1.1 | Connection hdr out: no`, each
+      followed by "Closing connection" — consecutive requests on one
+      context (version, version, status, version; login, list pages,
+      creates, deletes) each dial their own. ALPN: before the pin the SDK
+      offered `h2,http/1.1` (5 of 5 transfers of a pre-change
+      test_system_live, 12:34Z), after it `http/1.1` only; the front end
+      accepted `http/1.1` both times (raw `curl --http2` the same) — the
+      difference-log row "HTTP version (ALPN) and connection lifetime".
+- [x] Rev 2: the comments in `src/transport_curl.c`, ARCHITECTURE.md §7
       and docs/API-GUIDE.md no longer claim connection reuse; they state
       the 1.3.x keep-alive rule and that the SDK does not ask for it.
+      — 2026-11-27 (STEP-M14-190): transport_curl.c — the file header, the
+      `curl_state` handle comment, the FORBID_REUSE and HTTP_VERSION
+      comments and the FRESH_CONNECT comment (no "pooled connections");
+      ARCHITECTURE.md §7 — the first bullet ("one connection per request,
+      HTTP/1.1 only") and a new "Connections" bullet; docs/API-GUIDE.md —
+      it had no reuse claim (grep `reuse|keep-alive` found none), and a
+      "Connections" paragraph under "TLS trust" now states the rule.
+      `grep -n -i 'connection reuse' ARCHITECTURE.md docs/API-GUIDE.md
+      src/transport_curl.c` finds nothing.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] ~~Two sequential requests on one context reuse the connection

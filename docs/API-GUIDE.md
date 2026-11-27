@@ -161,7 +161,11 @@ maps a non-2xx status through one table, firmware 1.3.x's status classes
 `http_status` always carries the device status, so a device rejection
 (`EHEM_ERR_ARG`, `http_status` 400 / 413 / 418) is told apart from the
 SDK's own argument validation (`EHEM_ERR_ARG`, `http_status` 0); a body
-the device does send (rare on 1.3.x) is kept in `device_payload`. On
+the device does send (rare on 1.3.x) is kept in `device_payload`, except
+for the requests whose reply carries secret material ("Memory and
+ownership": `device_payload` stays NULL there). Every call — an argument
+refusal included — replaces the previous call's detail, so
+`ehem_last_error()` always describes the last call. On
 `/api/auth/ext/init`, `ext/validate` and `ext/mac` — which check no clock —
 a 403 is a scope / role refusal like any other (`EHEM_ERR_SCOPE_DENIED`).
 
@@ -250,7 +254,32 @@ by the library and released with their matching `ehem_*_free()` — all
 NULL-safe. Byte buffers are
 `(uint8_t *ptr, size_t len)` pairs; strings are NUL-terminated UTF-8.
 Secret material (passphrase-derived keys, shared secrets, plaintexts,
-tokens) is zeroized on free. Strings returned by `ehem_version()` and
+tokens) is zeroized on free.
+
+The SDK's own wire copies of that material are wiped too, before it gives
+the memory back, on success and failure alike (REQ-API-014): the JSON
+request string a call builds and the base64 encodings it makes on the way
+(the plaintext of `ehem_encrypt()`, the key material of `ehem_wrap()`, the
+message of `ehem_hmac()` / `ehem_hmac_verify()`, the signed request JWT of
+the login, `ehem_device_init()` and `ehem_ext_token()`), the response body
+of the replies listed next (and every block the default transport's
+buffer outgrows on the way, for any reply), the parsed reply and every
+string in it, and the decode scratch buffers. The replies covered are those
+carrying a shared secret (`ehem_ecdh()`, `ehem_mlkem_encaps()` /
+`_decaps()`, `ehem_xwing_encaps()` / `_decaps()`), a plaintext or key
+material (`ehem_decrypt()`, `ehem_unwrap()`), a MAC (`ehem_hmac()`),
+random bytes (`ehem_random()`, and the IV of `ehem_encrypt()`) and bearer
+tokens (the login, `ehem_device_init()`, `ehem_ext_token()`); the
+`Authorization` header copies of a bearer are wiped as well. A failure of
+one of these requests never copies the reply into
+`ehem_last_error()->device_payload` (it reads NULL — 1.3.x error bodies
+are empty anyway); `http_status` and the message still say what happened.
+Out of scope: buffers inside libcurl, the TLS library and the operating
+system (socket and TLS record buffers), your own input buffers (wipe
+them yourself when they hold secrets), and the output structs, which
+their `ehem_*_free()` already zeroize.
+
+Strings returned by `ehem_version()` and
 `ehem_rc_str()` are static — never free them. Two outputs are allocated by
 the caller instead. `ehem_build_info` (1.2): `ehem_build_info_get()` fills
 your struct with static strings and cannot fail; its size is fixed for all
@@ -454,6 +483,15 @@ serves them only over HTTPS — "Device request limits" in the error model);
 every other call (status, version, the login, the check-in, the system,
 logger and storage calls) works over plain HTTP.
 
+**Connections.** The default transport speaks HTTP/1.1 only (the device
+accepts no other request line; libcurl builds that offer HTTP/2 by ALPN
+are pinned to 1.1) and opens one connection per request. Firmware 1.3.x
+keeps a connection open only when the request asks for it with
+`Connection: keep-alive`; the SDK never asks, so each reply closes its
+connection and the next call dials (and handshakes) again — the same
+model as with firmware 1.2.2. A TLS front end in between (a virtual HEM)
+may answer `Connection: keep-alive` on its own; the SDK closes anyway.
+
 ### Automatic recoveries
 
 The SDK heals the known device pathologies with bounded, opt-out-able
@@ -631,6 +669,8 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_mldsa_sign()` / `ehem_mldsa_verify()` signatures | `ehem_mldsa_sign(ctx, kid, msg, msg_len, sig_ctx, sig_ctx_len, out)`, `ehem_mldsa_verify(ctx, kid, msg, msg_len, sig_ctx, sig_ctx_len, sig, sig_len)`: pure ML-DSA only | `const char *mode` right after `kid`: NULL = pure ML-DSA (the request body byte-identical to 1.x), or one of `EHEM_MLDSA_MODE_PURE`, `_HASH_SHA256` / `_SHA384` / `_SHA512` (HashML-DSA: `msg` = the host's digest, exactly 32 / 48 / 64 B) and `EHEM_MLDSA_MODE_MU` (`msg` = mu, exactly 64 B, no `sig_ctx`); those lengths and an empty `mode` are `EHEM_ERR_ARG` with no I/O, any other string is sent verbatim. The symbol names are unchanged — the name-only export gate cannot see this break; the SONAME bump does | Insert `NULL` after `kid` (a 1.x call does not compile against the 2.0 header). A PKCS#11 `CKM_HASH_ML_DSA` consumer passes the HashML-DSA mode with its digest; messages over 2 KB (or over the verify body limit) go through mu |
 | ML-DSA statuses and keys | sign: 400 and 406 (not ML-DSA / not found / signing failure, one 406) → `EHEM_ERR_DEVICE`; verify needed a device-generated key; a busy ML-DSA lock was `{"verified": false}` before firmware 1.3.1 | sign: 400 (bad input, a length that does not fit the mode, a context with mu, not an ATTESTED ML-DSA private key) → `EHEM_ERR_ARG`; 404 → `EHEM_ERR_NOT_FOUND` (also a seed-format key whose regeneration did not get the ML-DSA lock within 30 s); 406 = the signing call failed → `EHEM_ERR_DEVICE`; 409 → `EHEM_ERR_STATE` (also the ML-DSA lock not obtained within 30 s); verify 409 → `EHEM_ERR_STATE` for the lock as well. Verify takes imported ML-DSA public keys (1312 / 1952 / 2592 B) | Read "not found" from `EHEM_ERR_NOT_FOUND` and "busy" from `EHEM_ERR_STATE` (retry later); with concurrent ML-DSA sessions raise `total_timeout_ms` to at least 65 s ([the ML-DSA lock](#error-model)) |
 | `ehem_mlkem_decaps()` / `ehem_mlkem_encaps()` | decaps sent any `ct_len` of 1..1568 B; a ciphertext of the wrong size, a kid that does not exist and a wrong key type were all the device's 406 → `EHEM_ERR_DEVICE`; the decaps `alg` was unreliable on firmware 1.2.2 (an uninitialised buffer echoed); encaps needed a device-generated key | decaps `ct_len` must be 768, 1088 or 1568 B — any other length is `EHEM_ERR_ARG`, `http_status` 0, nothing sent; one of the three that is not the key's size, a wrong key type, an `HPKE`-mode or public-only key → 400 → `EHEM_ERR_ARG`; 404 → `EHEM_ERR_NOT_FOUND`; 406 now only means the KEM call failed (`EHEM_ERR_DEVICE`); 409 → `EHEM_ERR_STATE`. `alg` is reliable on both calls. Encaps also takes imported ML-KEM public keys (800 / 1184 / 1568 B) and `HPKE`-mode keys. The result types are shared with the new X-Wing calls | Pass the ciphertext length you received; read "wrong size" from `EHEM_ERR_ARG` (`http_status` 0 local, 400 device), not from `EHEM_ERR_DEVICE`. Decaps still applies implicit rejection: authenticate what you derive from `ss` |
+| `device_payload` of the secret-bearing calls (`ehem_ecdh`, `ehem_hmac`, `ehem_encrypt` / `_decrypt`, `ehem_unwrap`, `ehem_mlkem_encaps` / `_decaps`, `ehem_xwing_encaps` / `_decaps`, `ehem_random`, the login's token `POST`, `ehem_device_init`, `ehem_ext_token`) | a non-2xx or malformed reply was copied into `ehem_last_error()->device_payload` (a login 401 carried the device's body) | `device_payload` NULL: the reply may carry the secret, and it is wiped before release (REQ-API-014); `http_status` and the message are unchanged | Read `http_status` / the message — firmware 1.3.x error bodies are empty anyway (OAS 327) |
+| `ehem_last_error()` after an argument refusal | many calls returned `EHEM_ERR_ARG` for a NULL argument before clearing the detail, so `ehem_last_error()` still described the PREVIOUS call (its `http_status`, `device_payload`, message) | every call clears first: a refusal reads `http_status` 0, no `device_payload` and a message naming the call | Nothing, unless your code read the earlier call's detail after a refused one |
 
 ## Module index
 

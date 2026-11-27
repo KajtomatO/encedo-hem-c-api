@@ -8,6 +8,10 @@ ehem_add_unit_test(test_json SOURCES test_json.c)
 # REQ-API-001..004: context lifecycle, options, error enum, last-error.
 ehem_add_unit_test(test_context SOURCES test_context.c)
 
+# REQ-API-004: an argument refusal replaces the previous call's detail — one
+# case per module (STEP-M14-190's sweep; key update / derive have their own).
+ehem_add_unit_test(test_arg_refusal SOURCES test_arg_refusal.c)
+
 # REQ-API-010: crypto-backend compatibility check at ehem_global_init — the
 # seam-forced refusals, implicit-init propagation, idempotency across a refusal.
 ehem_add_unit_test(test_backend_compat SOURCES test_backend_compat.c)
@@ -96,6 +100,18 @@ ehem_add_unit_test(test_pqc SOURCES test_pqc.c)
 # REQ-OPS-014: X-Wing encaps / decaps — bodies, the two-value scope set (one
 # acquisition, the 401 set re-acquisition), guards, replies, statuses.
 ehem_add_unit_test(test_xwing SOURCES test_xwing.c)
+
+# REQ-API-014: no block released during a secret-bearing call holds the
+# secret — every binding on the list, success / malformed / refused / device
+# error. Linux only: its own binary, linked with GNU ld's --wrap around free
+# and realloc (the wrappers log each released block; malloc_usable_size is
+# glibc's) — the static SDK and the test support are linked into it, so the
+# SDK's (and vendored cJSON's) calls are the wrapped ones.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  ehem_add_unit_test(test_secret_wire SOURCES test_secret_wire.c)
+  target_link_options(test_secret_wire PRIVATE
+    "LINKER:--wrap=free" "LINKER:--wrap=realloc")
+endif()
 
 # REQ-OPS-002: ehem_random encrypt-IV harvest — request count, concat, tail.
 ehem_add_unit_test(test_random SOURCES test_random.c)

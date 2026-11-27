@@ -3,13 +3,14 @@
  * (REQ-AUTH-003), the automatic expired-certificate recovery (REQ-NET-005), the
  * HTTP→rc mapping (the device table of REQ-API-013 beside the generic 1.x
  * table for the cloud legs), the device request limits checked before
- * anything is sent (REQ-NET-007), and the optional client-side request pace
- * (REQ-NET-006).
+ * anything is sent (REQ-NET-007), the optional client-side request pace
+ * (REQ-NET-006), and the secret-bearing request flag (REQ-API-014).
  */
 #define _POSIX_C_SOURCE 199309L   /* nanosleep / struct timespec under -std=c99 */
 
 #include "proto_common.h"
 #include "proto_auth.h"
+#include "crypto_shim.h"          /* ehem_zeroize */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,11 +133,14 @@ static bool is_device_path(const char *path)
 
 /* Record a non-2xx response on the context: the device table with its message
  * class (and, on a scope 403, the declared scope — 1.3.1 error bodies are
- * empty, OAS 327) for a device request, the generic table for a cloud leg. */
+ * empty, OAS 327) for a device request, the generic table for a cloud leg.
+ * A secret-bearing request records no device_payload (REQ-API-014). */
 static ehem_rc fail_http_status(ehem_ctx *ctx, const char *path,
-                                const char *scope, const ehem_response *resp)
+                                const char *scope, const ehem_response *resp,
+                                unsigned flags)
 {
-    const char *payload = (const char *)resp->body;
+    const char *payload = ((flags & EHEM_PROTO_SECRET) != 0u)
+                              ? NULL : (const char *)resp->body;
     const char *cls;
 
     if (!is_device_path(path)) {
@@ -212,7 +216,8 @@ bool ehem_proto_is_kid_hex(const char *s)
     return s[EHEM_PROTO_KID_HEX_LEN] == '\0';
 }
 
-/* Build an "Authorization: Bearer <token>" header value (heap, caller frees). */
+/* Build an "Authorization: Bearer <token>" header value (heap; release with
+ * free_bearer). */
 static char *make_bearer(const char *token)
 {
     size_t n = strlen(token);
@@ -222,6 +227,27 @@ static char *make_bearer(const char *token)
         memcpy(v + 7, token, n + 1);
     }
     return v;
+}
+
+/* The header value is a copy of a bearer: wiped like the cache's own copy
+ * (REQ-AUTH-002) before it is released. NULL-safe. */
+static void free_bearer(char *value)
+{
+    if (value != NULL) {
+        ehem_zeroize(value, strlen(value));
+        free(value);
+    }
+}
+
+/* Release a response body handed out by the request path: zeroized first —
+ * for a secret-bearing request that is the reply's secret, for any other a
+ * few bytes of hygiene (REQ-API-014). NULL-safe. */
+static void free_body(char *body, size_t len)
+{
+    if (body != NULL) {
+        ehem_zeroize(body, len);
+        free(body);
+    }
 }
 
 /* One transport send with the request assembled from ctx + args. `bearer`, when
@@ -269,18 +295,24 @@ static ehem_rc do_send(ehem_ctx *ctx, const ehem_transport *t,
     return ehem_transport_send(t, &req, resp);
 }
 
-/* The shared request path behind ehem_proto_request_raw (an empty 2xx body is
- * EHEM_ERR_PROTOCOL) and ehem_proto_request_any_2xx (`empty_2xx_ok`: an empty
- * 2xx body is success, *body_out NULL). `status_out`, when non-NULL, receives
- * the status of `path`'s own final reply: the 2xx of a success, or the
- * non-2xx status the device table mapped; it is left alone when the failure
- * did not come from such a reply (precheck, auth layer, transport, recovery). */
-static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
-                            const char *path, const char *json_body,
-                            const char *scope,
-                            ehem_tls_req_override tls_override,
-                            bool empty_2xx_ok, char **body_out,
-                            long *status_out)
+/* The shared request path behind ehem_proto_request_raw / _json / _json_flags
+ * and ehem_proto_request_any_2xx: the body handed out in *body_out, its length
+ * (body_len, the NUL excluded) in *len_out. `flags` EHEM_PROTO_SECRET keeps
+ * the reply out of device_payload. `empty_2xx_ok`: an empty 2xx body is
+ * success (*body_out NULL, *len_out 0) instead of EHEM_ERR_PROTOCOL.
+ * `status_out`, when non-NULL, receives the status of `path`'s own final
+ * reply: the 2xx of a success, or the non-2xx status the device table mapped;
+ * it is left alone when the failure did not come from such a reply
+ * (precheck, auth layer, transport, recovery).
+ * implements: REQ-API-014 (the request path's part: no device_payload for a
+ *             secret-bearing request, every bearer copy wiped) */
+static ehem_rc request_raw(ehem_ctx *ctx, ehem_http_method method,
+                           const char *path, const char *json_body,
+                           const char *scope,
+                           ehem_tls_req_override tls_override,
+                           unsigned flags, bool empty_2xx_ok,
+                           char **body_out, size_t *len_out,
+                           long *status_out)
 {
     const ehem_transport *t = ehem_ctx_transport(ctx);
     ehem_response resp;
@@ -349,7 +381,7 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
             long checkin_status = ehem_last_error(ctx)->http_status;
             snprintf(checkin_detail, sizeof checkin_detail, "%s",
                      ehem_last_error(ctx)->message);
-            free(bearer);
+            free_bearer(bearer);
             rc = ehem_ctx_fail(ctx, busy ? EHEM_ERR_STATE : orig_rc,
                                busy ? checkin_status : 0, NULL,
                                "%s: %s (automatic check-in recovery failed: %s)",
@@ -363,7 +395,7 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
             /* The retry verified against the device: the refresh took effect. */
             ctx->cert_refreshed = true;
         } else if (ehem_transport_last_tls_expired(t)) {
-            free(bearer);
+            free_bearer(bearer);
             rc = ehem_ctx_fail(ctx, orig_rc, 0, NULL,
                                "%s: %s (check-in completed and the device "
                                "accepted a certificate update, but it still "
@@ -377,7 +409,7 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
 
     if (rc != EHEM_OK) {
         int expired = ehem_transport_last_tls_expired(t);
-        free(bearer);
+        free_bearer(bearer);
         rc = ehem_ctx_fail(ctx, rc, 0, NULL, "%s: %s",
                            path, ehem_transport_last_detail(t));
         /* Public classification of the one recoverable TLS failure
@@ -406,7 +438,7 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
         /* `bearer` is "Bearer <token>": the cache entry is found by the
          * token it sent. */
         rc = ehem_auth_reacquire(ctx, scope, bearer + 7, &token);
-        free(bearer);
+        free_bearer(bearer);
         bearer = NULL;
         if (rc != EHEM_OK) {
             return rc;
@@ -418,13 +450,13 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
         rc = do_send(ctx, t, method, path, json_body, bearer, tls_override,
                      /*fresh_connection=*/1, &resp);
         if (rc != EHEM_OK) {
-            free(bearer);
+            free_bearer(bearer);
             return ehem_ctx_fail(ctx, rc, 0, NULL, "%s: %s",
                                  path, ehem_transport_last_detail(t));
         }
     }
 
-    free(bearer);
+    free_bearer(bearer);
 
     /* A device request maps through the 2.0 device table, a cloud leg
      * (absolute URL) through the generic 1.x table (REQ-API-013). */
@@ -432,7 +464,7 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
         if (status_out != NULL) {
             *status_out = resp.status;   /* this path's own refusal */
         }
-        rc = fail_http_status(ctx, path, scope, &resp);
+        rc = fail_http_status(ctx, path, scope, &resp, flags);
         ehem_response_free(&resp);
         return rc;
     }
@@ -443,7 +475,7 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
                 *status_out = resp.status;
             }
             ehem_response_free(&resp);
-            return EHEM_OK;          /* *body_out stays NULL */
+            return EHEM_OK;          /* *body_out stays NULL, *len_out 0 */
         }
         rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, resp.status, NULL,
                            "%s: empty response body", path);
@@ -456,6 +488,7 @@ static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
         *status_out = resp.status;
     }
     *body_out = (char *)resp.body;
+    *len_out = resp.body_len;
     resp.body = NULL;
     resp.body_len = 0;
     ehem_response_free(&resp);
@@ -468,8 +501,9 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
                                ehem_tls_req_override tls_override,
                                char **body_out)
 {
-    return request_core(ctx, method, path, json_body, scope, tls_override,
-                        false, body_out, NULL);
+    size_t len = 0;
+    return request_raw(ctx, method, path, json_body, scope, tls_override, 0u,
+                       false, body_out, &len, NULL);
 }
 
 /* implements: REQ-SYS-017 (the internal empty-2xx variant: a 202 or 200 with
@@ -482,10 +516,54 @@ ehem_rc ehem_proto_request_any_2xx(ehem_ctx *ctx, ehem_http_method method,
                                    ehem_tls_req_override tls_override,
                                    char **body_out, long *status_out)
 {
+    size_t len = 0;
     *body_out = NULL;
     *status_out = 0;
-    return request_core(ctx, method, path, json_body, scope, tls_override,
-                        true, body_out, status_out);
+    return request_raw(ctx, method, path, json_body, scope, tls_override, 0u,
+                       true, body_out, &len, status_out);
+}
+
+/* implements: REQ-API-014 (EHEM_PROTO_SECRET: the reply parsed with the
+ *             pre-check, never copied into device_payload, the body wiped
+ *             before release on every path) */
+ehem_rc ehem_proto_request_json_flags(ehem_ctx *ctx, ehem_http_method method,
+                                      const char *path, const char *json_body,
+                                      const char *scope,
+                                      ehem_tls_req_override tls_override,
+                                      unsigned flags, ehem_json **root_out)
+{
+    bool secret = (flags & EHEM_PROTO_SECRET) != 0u;
+    char *body = NULL;
+    size_t body_len = 0;
+    ehem_json *root;
+    ehem_rc rc;
+
+    rc = request_raw(ctx, method, path, json_body, scope, tls_override, flags,
+                     false, &body, &body_len, NULL);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+
+    root = secret ? ehem_json_parse_secret(body, strlen(body))
+                  : ehem_json_parse(body, strlen(body));
+    if (root == NULL || !ehem_json_is_object(root)) {
+        /* A secret-bearing reply names the path and the reason only. */
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, secret ? NULL : body,
+                           "%s: %s", path,
+                           (root == NULL) ? "malformed JSON response"
+                                          : "response is not a JSON object");
+        if (secret) {
+            ehem_json_free_secret(root);   /* NULL-safe */
+        } else {
+            ehem_json_free(root);
+        }
+        free_body(body, body_len);
+        return rc;
+    }
+
+    free_body(body, body_len);
+    *root_out = root;
+    return EHEM_OK;
 }
 
 ehem_rc ehem_proto_request_json(ehem_ctx *ctx, ehem_http_method method,
@@ -494,27 +572,6 @@ ehem_rc ehem_proto_request_json(ehem_ctx *ctx, ehem_http_method method,
                                 ehem_tls_req_override tls_override,
                                 ehem_json **root_out)
 {
-    char *body = NULL;
-    ehem_json *root;
-    ehem_rc rc;
-
-    rc = ehem_proto_request_raw(ctx, method, path, json_body, scope,
-                                tls_override, &body);
-    if (rc != EHEM_OK) {
-        return rc;
-    }
-
-    root = ehem_json_parse(body, strlen(body));
-    if (root == NULL || !ehem_json_is_object(root)) {
-        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, body, "%s: %s", path,
-                           (root == NULL) ? "malformed JSON response"
-                                          : "response is not a JSON object");
-        ehem_json_free(root);   /* NULL-safe */
-        free(body);
-        return rc;
-    }
-
-    free(body);
-    *root_out = root;
-    return EHEM_OK;
+    return ehem_proto_request_json_flags(ctx, method, path, json_body, scope,
+                                         tls_override, 0u, root_out);
 }

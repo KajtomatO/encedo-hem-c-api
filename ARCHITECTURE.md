@@ -351,8 +351,34 @@ sequenceDiagram
 - Interface: a single vtable —
   `send(request{method, path, headers, body, timeouts}) →
   response{status, headers, body}` plus create/destroy. The default
-  implementation wraps libcurl (one curl easy handle per context,
-  connection reuse); unit tests inject a fake returning canned responses.
+  implementation wraps libcurl (one curl easy handle per context, one
+  connection per request, HTTP/1.1 only); unit tests inject a fake
+  returning canned responses.
+- **Connections (REQ-NET-002 rev 2, D7):** firmware 1.3.x keeps a
+  connection open only when the request carries `Connection: keep-alive`,
+  the body was read whole and the status is 2xx or 400 / 404 / 406 / 409 /
+  418 (OAS 298-319, 425). The SDK does not ask — libcurl sends no
+  `Connection` header and the SDK adds none — and sets
+  `CURLOPT_FORBID_REUSE`, so every request dials its own connection (the
+  model the transport has had since STEP-M3-020, when firmware 1.2.2 closed
+  after every reply). `CURLOPT_HTTP_VERSION` is pinned to 1.1: the device
+  accepts only an `HTTP/1.<digit>` request line (OAS 50), and libcurl builds
+  with nghttp2 would otherwise offer h2 by ALPN to a TLS front end. A
+  keep-alive opt-in is a BACKLOG item, to be measured on hardware first.
+- **Wire buffers (REQ-API-014, D19):** the transport zeroizes every body
+  block it releases (the write callback grows by malloc + copy + wipe,
+  never `realloc`; `ehem_response_free` wipes the body it frees), and the
+  shared JSON request path wipes every reply body it parsed before
+  releasing it. A binding whose request carries secret material (the
+  binding list in REQ-API-014) builds, prints and frees its JSON through
+  the secret helpers of the JSON codec; one whose reply carries it
+  requests with `EHEM_PROTO_SECRET` — the reply is pre-checked before
+  cJSON allocates, wiped with every string of its tree, and never copied
+  into `device_payload`. The bindings whose only secret is in the request
+  (`ehem_wrap`, `ehem_hmac_verify`) take a plain reply path, and the raw
+  path's replies (verify, key delete / update, the check-in legs, reboot /
+  config / shutdown, the TLS recovery, storage, logger) carry no secret and
+  are freed normally.
 - **TLS trust:** HEM devices may present self-signed or device-specific
   certificates; the context options support system trust (default), a
   caller-supplied CA/pinned certificate, and an explicit opt-in insecure

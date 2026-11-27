@@ -567,8 +567,11 @@ ehem_rc ehem_auth_cache_seed(ehem_ctx *ctx, const char *scope,
     return EHEM_OK;
 }
 
-/* Serialize the login POST body: {"auth":"<ejwt>"}. Returns a cJSON-allocated
- * string (free with ehem_json_string_free), or NULL on allocation failure. */
+/* Serialize the login POST body: {"auth":"<ejwt>"}. The eJWT is a single-use
+ * credential, so the tree and the printed body go through the secret JSON
+ * helpers (REQ-API-014). Returns a cJSON-allocated string (free with
+ * ehem_json_string_free_secret), or NULL on allocation failure.
+ * implements: REQ-API-014 (the auth/token request body) */
 static char *build_auth_body(const char *ejwt)
 {
     ehem_json *obj = ehem_json_new_object();
@@ -577,11 +580,11 @@ static char *build_auth_body(const char *ejwt)
         return NULL;
     }
     if (!ehem_json_add_string(obj, "auth", ejwt)) {
-        ehem_json_free(obj);
+        ehem_json_free_secret(obj);
         return NULL;
     }
-    body = ehem_json_print(obj);
-    ehem_json_free(obj);
+    body = ehem_json_print_secret(obj, NULL);
+    ehem_json_free_secret(obj);
     return body;
 }
 
@@ -802,13 +805,17 @@ static ehem_rc acquire_token(ehem_ctx *ctx, struct ehem_auth *a,
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, AUTH_TOKEN_PATH,
-                                 body, NULL, EHEM_TLS_REQ_DEFAULT, &result);
-    ehem_zeroize(body, strlen(body));
-    ehem_json_string_free(body);
+    /* The reply carries the bearer (REQ-API-014): parsed, kept out of
+     * device_payload and wiped through the secret path; the cache keeps its
+     * own copy (scrubbed by cache_clear / entry_free). */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, AUTH_TOKEN_PATH,
+                                       body, NULL, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &result);
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
-        /* POST 401 → EHEM_ERR_AUTH_FAILED with the device payload already in
-         * last-error (proto_common mapping); pass it through. A 409 gets the
+        /* POST 401 → EHEM_ERR_AUTH_FAILED, already in last-error
+         * (proto_common mapping; no device_payload — a secret-bearing
+         * request, REQ-API-014); pass it through. A 409 gets the
          * login-exchange detail (not initialised, then busy, OAS 716-717);
          * a 403 is the table's RTC row as it stands — the POST has no
          * recovery of its own. A 400 is the residual scope refusal: after
@@ -828,7 +835,7 @@ static ehem_rc acquire_token(ehem_ctx *ctx, struct ehem_auth *a,
     }
 
     if (!ehem_json_get_string(result, "token", &token)) {
-        ehem_json_free(result);
+        ehem_json_free_secret(result);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              AUTH_TOKEN_PATH ": response has no 'token'");
     }
@@ -840,7 +847,7 @@ static ehem_rc acquire_token(ehem_ctx *ctx, struct ehem_auth *a,
         real_exp = now + AUTH_TOKEN_LIFETIME;
     }
     entry = cache_put(a, scope, token, real_exp - AUTH_TOKEN_SKEW, now);
-    ehem_json_free(result);
+    ehem_json_free_secret(result);
     if (entry == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
@@ -1148,10 +1155,16 @@ ehem_rc ehem_login(ehem_ctx *ctx, const char *passphrase)
     char *copy;
     size_t n;
 
-    if (ctx == NULL || passphrase == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
+    /* Cleared before the argument check, so a refusal never shows the
+     * previous call's detail (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (passphrase == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "login: passphrase is required");
+    }
 
     /* Copy the passphrase first, so a failure leaves any prior session intact. */
     n = strlen(passphrase);
@@ -1246,13 +1259,16 @@ ehem_rc ehem_mnemonic_generate(ehem_ctx *ctx, char **words_out)
     char *copy;
     ehem_rc rc;
 
+    if (ctx != NULL) {
+        ehem_ctx_clear_error(ctx);   /* first, so a refusal is this call's */
+    }
     if (words_out == NULL) {
-        return EHEM_ERR_ARG;
+        return ctx != NULL
+            ? ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                            "mnemonic: words_out is required")
+            : EHEM_ERR_ARG;
     }
     *words_out = NULL;
-    if (ctx != NULL) {
-        ehem_ctx_clear_error(ctx);
-    }
     /* The DRBG needs wolfCrypt's process-global init (idempotent). */
     rc = ehem_global_init();
     if (rc == EHEM_OK) {
@@ -1293,7 +1309,10 @@ ehem_rc ehem_master_secret_from_mnemonic(ehem_ctx *ctx, const char *words,
         ehem_ctx_clear_error(ctx);
     }
     if (words == NULL || secret == NULL) {
-        return EHEM_ERR_ARG;
+        return ctx != NULL
+            ? ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                            "mnemonic: words and secret are required")
+            : EHEM_ERR_ARG;
     }
     rc = ehem_bip39_to_master_secret(words, secret, reason, sizeof reason);
     if (rc != EHEM_OK && ctx != NULL) {
@@ -1370,6 +1389,11 @@ static bool init_add_cfg(ehem_json *root, const ehem_init_params *p,
            ehem_json_add_bool  (cfg, "gen_csr", p->gen_csr != 0);
 }
 
+/* The commit body {"init":"<jwt>"}: the signed init JWT is a single-use
+ * credential (the cfg keys inside are public X25519 keys), so the tree and
+ * the printed body go through the secret JSON helpers; free the string with
+ * ehem_json_string_free_secret.
+ * implements: REQ-API-014 (the auth/init request body) */
 static char *build_init_body(const char *jwt)
 {
     ehem_json *obj = ehem_json_new_object();
@@ -1378,11 +1402,11 @@ static char *build_init_body(const char *jwt)
         return NULL;
     }
     if (!ehem_json_add_string(obj, "init", jwt)) {
-        ehem_json_free(obj);
+        ehem_json_free_secret(obj);
         return NULL;
     }
-    body = ehem_json_print(obj);
-    ehem_json_free(obj);
+    body = ehem_json_print_secret(obj, NULL);
+    ehem_json_free_secret(obj);
     return body;
 }
 
@@ -1520,15 +1544,17 @@ ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
     if (body == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, AUTH_INIT_PATH,
-                                 body, NULL, EHEM_TLS_REQ_DEFAULT, &result);
-    ehem_json_string_free(body);
+    /* The reply carries the system:config bearer (REQ-API-014). */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, AUTH_INIT_PATH,
+                                       body, NULL, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &result);
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
         return init_explain(ctx, rc, "commit");
     }
     if (!ehem_json_get_string(result, "token", &token) ||
         !ehem_json_get_string(result, "instanceid", &s)) {
-        ehem_json_free(result);
+        ehem_json_free_secret(result);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL, AUTH_INIT_PATH
                              ": init reply lacks token/instanceid");
     }
@@ -1541,14 +1567,14 @@ ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
         rc = ehem_auth_cache_seed(ctx, "system:config", token);
     }
     if (rc != EHEM_OK) {
-        ehem_json_free(result);
+        ehem_json_free_secret(result);
         return rc;                  /* NOMEM, recorded */
     }
 
     if (out != NULL) {
         info = calloc(1, sizeof *info);
         if (info == NULL) {
-            ehem_json_free(result);
+            ehem_json_free_secret(result);
             return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         }
         info->instanceid = auth_strdup(s);
@@ -1561,12 +1587,12 @@ ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
         ehem_json_get_bool(result, "reboot_required", &info->reboot_required);
         if (info->instanceid == NULL) {
             ehem_init_info_free(info);
-            ehem_json_free(result);
+            ehem_json_free_secret(result);
             return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         }
         *out = info;
     }
-    ehem_json_free(result);
+    ehem_json_free_secret(result);
     return EHEM_OK;
 }
 

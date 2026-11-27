@@ -157,11 +157,16 @@ ehem_rc ehem_system_status(ehem_ctx *ctx, ehem_status_info **out)
     ehem_json *root = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/status: out is NULL");
+    }
+    *out = NULL;
 
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, "/api/system/status",
                                  NULL, NULL, EHEM_TLS_REQ_DEFAULT, &root);
@@ -332,11 +337,16 @@ ehem_rc ehem_system_version(ehem_ctx *ctx, ehem_version_info **out)
     ehem_json *root = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/version: out is NULL");
+    }
+    *out = NULL;
 
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, "/api/system/version",
                                  NULL, NULL, EHEM_TLS_REQ_DEFAULT, &root);
@@ -618,11 +628,16 @@ done:
 
 ehem_rc ehem_system_checkin(ehem_ctx *ctx, ehem_checkin_info **out)
 {
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/checkin: out is NULL");
+    }
+    *out = NULL;
 
     /* Explicit check-in exists precisely to repair a stale certificate, so the
      * device legs always run relaxed (matches the reference python client). */
@@ -711,11 +726,17 @@ ehem_rc ehem_cert_inspect(ehem_ctx *ctx, const char *crt_b64,
     ehem_cert_info *info;
     ehem_rc rc;
 
-    if (ctx == NULL || crt_b64 == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (crt_b64 == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "cert_inspect: crt and out are required");
+    }
 
     switch (canonical_chain(crt_b64, &b64, &b64_len)) {
     case CHAIN_OK:
@@ -908,11 +929,16 @@ ehem_rc ehem_system_config(ehem_ctx *ctx, ehem_config_info **out)
     ehem_json *root = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/config: out is NULL");
+    }
+    *out = NULL;
 
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, "/api/system/config",
                                  NULL, "system:config", EHEM_TLS_REQ_DEFAULT, &root);
@@ -960,13 +986,17 @@ ehem_rc ehem_system_config_install_cert(ehem_ctx *ctx, const char *crt_b64,
     char *body;
     ehem_rc rc;
 
-    if (ctx == NULL || crt_b64 == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
     if (out != NULL) {
         *out = NULL;
     }
     ehem_ctx_clear_error(ctx);
+    if (crt_b64 == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/config: crt is required");
+    }
 
     switch (canonical_chain(crt_b64, &chain, &chain_len)) {
     case CHAIN_OK:
@@ -1426,11 +1456,16 @@ ehem_rc ehem_system_selftest(ehem_ctx *ctx, ehem_selftest_info **out)
     ehem_selftest_info *info;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/selftest: out is NULL");
+    }
+    *out = NULL;
 
     /* The firmware checks no scope here ("allowed JTW Scope: any") — the SDK
      * requests system:config: a real firmware scope family, future-proof if
@@ -1495,11 +1530,16 @@ ehem_rc ehem_system_attestation(ehem_ctx *ctx, ehem_attestation_info **out)
     const char *s;
     ehem_rc rc;
 
-    if (ctx == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/config/attestation: out is NULL");
+    }
+    *out = NULL;
 
     /* No firmware scope check (limits tracking, not capability) — same
      * system:config token choice and rationale as selftest. PPA-only route:

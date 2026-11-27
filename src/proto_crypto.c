@@ -5,7 +5,13 @@
  * X-Wing M14).
  *
  * implements: REQ-OPS-001, REQ-OPS-003, REQ-OPS-004, REQ-OPS-005, REQ-OPS-009,
- *             REQ-OPS-006, REQ-OPS-007, REQ-OPS-008, REQ-OPS-014
+ *             REQ-OPS-006, REQ-OPS-007, REQ-OPS-008, REQ-OPS-014,
+ *             REQ-API-014 (the secret-bearing bindings below: ecdh, hmac,
+ *             encrypt / decrypt, wrap / unwrap, ML-KEM and X-Wing encaps /
+ *             decaps, random — their request bodies built, printed and
+ *             released through the secret JSON helpers and / or their
+ *             replies requested with EHEM_PROTO_SECRET and freed with
+ *             ehem_json_free_secret)
  *
  * Follows the proto_keymgmt.c template: pre-validate → build the JSON body →
  * send through the shared request path (proto_common — per-KID bearer,
@@ -27,17 +33,28 @@
 #include "proto_common.h"
 #include "transport.h"
 
-/* Base64-encode `raw` into a fresh NUL-terminated string (caller frees), or
- * NULL on allocation failure. */
+/* Base64-encode `raw` into a fresh NUL-terminated string (caller frees — with
+ * b64_free_secret when `raw` is secret), or NULL on allocation failure. */
 static char *b64_dup(const uint8_t *raw, size_t raw_len)
 {
     size_t enc = ehem_b64_std_encoded_len(raw_len);
     char *s = malloc(enc + 1);
     if (s != NULL && ehem_b64_std_encode(raw, raw_len, s, enc + 1) == (size_t)-1) {
+        ehem_zeroize(s, enc + 1);
         free(s);
         s = NULL;
     }
     return s;
+}
+
+/* Release a b64_dup string that encodes secret bytes (a plaintext, key
+ * material, a message to MAC): zeroized first (REQ-API-014). NULL-safe. */
+static void b64_free_secret(char *s)
+{
+    if (s != NULL) {
+        ehem_zeroize(s, strlen(s));
+        free(s);
+    }
 }
 
 /*
@@ -106,7 +123,9 @@ static ehem_rc verify_result(ehem_ctx *ctx, const char *path,
 
     rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST, path, body, scope,
                                 EHEM_TLS_REQ_DEFAULT, &resp);
-    ehem_json_string_free(body);
+    /* The hmac/verify body carries the message (REQ-API-014); the others are
+     * wiped too — the same call either way. */
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
         return rc;   /* empty 200 → PROTOCOL / 200; non-2xx → the table */
     }
@@ -192,12 +211,20 @@ ehem_rc ehem_sign(ehem_ctx *ctx, const char *kid, const char *alg,
     size_t n;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || alg == NULL || msg == NULL ||
-        out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
+    /* Cleared before every other check, so a refusal never shows the
+     * previous call's detail (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || alg == NULL || msg == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/sign: kid, alg, msg and out are "
+                             "required");
+    }
 
     if (!ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
@@ -338,11 +365,15 @@ ehem_rc ehem_verify(ehem_ctx *ctx, const char *kid, const char *alg,
     char *body;
     ehem_json *body_obj;
 
-    if (ctx == NULL || kid == NULL || alg == NULL || msg == NULL ||
-        sig == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || alg == NULL || msg == NULL || sig == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/verify: kid, alg, msg and sig are "
+                             "required");
+    }
 
     if (!ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
@@ -437,11 +468,17 @@ ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
     size_t n;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/ecdh: kid and out are required");
+    }
 
     if (!ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
@@ -476,15 +513,18 @@ ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, "/api/crypto/ecdh",
-                                 body, scope, EHEM_TLS_REQ_DEFAULT, &root);
+    /* The reply is the shared secret (REQ-API-014); the body {kid, peer} is
+     * public. */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, "/api/crypto/ecdh",
+                                       body, scope, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
-        return rc;   /* 403 → SCOPE_DENIED; 400/406 → DEVICE with payload */
+        return rc;   /* the device table; no device_payload (secret reply) */
     }
 
     if (!ehem_json_get_string(root, "ecdh", &ecdh_b64) || ecdh_b64[0] == '\0') {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "crypto/ecdh: response missing 'ecdh'");
     }
@@ -496,11 +536,11 @@ ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
     }
     if (result == NULL || result->secret == NULL) {
         ehem_ecdh_secret_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     n = ehem_b64_std_decode(ecdh_b64, b64_len, result->secret, b64_len);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
     if (n == (size_t)-1 || n == 0) {
         ehem_zeroize(result->secret, b64_len);   /* partial decode residue */
         ehem_ecdh_secret_free(result);
@@ -520,8 +560,8 @@ void ehem_ecdh_secret_free(ehem_ecdh_secret *s)
     }
     if (s->secret != NULL) {
         /* The response carried key material — scrub before releasing
-         * (ARCHITECTURE §4; the JSON/transport buffers holding the base64
-         * copy are freed by their owners above). */
+         * (ARCHITECTURE §4; the reply body and tree holding the base64 copy
+         * were wiped by the secret request path, REQ-API-014). */
         ehem_zeroize(s->secret, s->secret_len);
         free(s->secret);
     }
@@ -591,18 +631,20 @@ static char *hmac_build(ehem_ctx *ctx, const char *what,
     if (!ehem_json_add_string(body_obj, "kid", kid)) {
         goto oom;
     }
+    /* The message (and the MAC) is the caller's data: every copy goes
+     * through the secret helpers (REQ-API-014). */
     if ((field = b64_dup(msg, msg_len)) == NULL ||
         !ehem_json_add_string(body_obj, "msg", field)) {
         goto oom;
     }
-    free(field);
+    b64_free_secret(field);
     field = NULL;
     if (mac != NULL) {
         if ((field = b64_dup(mac, mac_len)) == NULL ||
             !ehem_json_add_string(body_obj, "mac", field)) {
             goto oom;
         }
-        free(field);
+        b64_free_secret(field);
         field = NULL;
     }
     if (alg != NULL && !ehem_json_add_string(body_obj, "alg", alg)) {
@@ -612,8 +654,8 @@ static char *hmac_build(ehem_ctx *ctx, const char *what,
         goto oom;
     }
 
-    body = ehem_json_print(body_obj);
-    ehem_json_free(body_obj);
+    body = ehem_json_print_secret(body_obj, NULL);
+    ehem_json_free_secret(body_obj);
     if (body == NULL) {
         ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         return NULL;
@@ -622,8 +664,8 @@ static char *hmac_build(ehem_ctx *ctx, const char *what,
     return body;
 
 oom:
-    free(field);
-    ehem_json_free(body_obj);
+    b64_free_secret(field);
+    ehem_json_free_secret(body_obj);
     ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     return NULL;
 }
@@ -643,11 +685,18 @@ ehem_rc ehem_hmac(ehem_ctx *ctx, const char *kid, const char *alg,
     size_t n;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || msg == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || msg == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/hmac/hash: kid, msg and out are "
+                             "required");
+    }
 
     body = hmac_build(ctx, "crypto/hmac/hash", kid, alg, msg, msg_len,
                       NULL, 0, ext_kid, pubkey, pubkey_len, &rc);
@@ -657,15 +706,17 @@ ehem_rc ehem_hmac(ehem_ctx *ctx, const char *kid, const char *alg,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, "/api/crypto/hmac/hash",
-                                 body, scope, EHEM_TLS_REQ_DEFAULT, &root);
-    ehem_json_string_free(body);
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST,
+                                       "/api/crypto/hmac/hash", body, scope,
+                                       EHEM_TLS_REQ_DEFAULT, EHEM_PROTO_SECRET,
+                                       &root);
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
         return rc;
     }
 
     if (!ehem_json_get_string(root, "mac", &mac_b64) || mac_b64[0] == '\0') {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "crypto/hmac/hash: response missing 'mac'");
     }
@@ -674,16 +725,19 @@ ehem_rc ehem_hmac(ehem_ctx *ctx, const char *kid, const char *alg,
     b64_len = strlen(mac_b64);
     if (result != NULL) {
         result->mac = malloc(b64_len);   /* decoded ≤ encoded */
+        if (result->mac != NULL) {
+            result->mac_len = b64_len;   /* the whole block, for the wipe */
+        }
     }
     if (result == NULL || result->mac == NULL) {
         ehem_mac_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     n = ehem_b64_std_decode(mac_b64, b64_len, result->mac, b64_len);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
     if (n == (size_t)-1 || n == 0) {
-        ehem_mac_free(result);
+        ehem_mac_free(result);           /* wipes the partial decode */
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "crypto/hmac/hash: 'mac' is not valid base64");
     }
@@ -698,7 +752,10 @@ void ehem_mac_free(ehem_mac *m)
     if (m == NULL) {
         return;
     }
-    free(m->mac);
+    if (m->mac != NULL) {
+        ehem_zeroize(m->mac, m->mac_len);   /* a MAC under a device key */
+        free(m->mac);
+    }
     free(m);
 }
 
@@ -719,10 +776,15 @@ ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid, const char *alg,
     char *body;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || msg == NULL || mac == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || msg == NULL || mac == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/hmac/verify: kid, msg and mac are "
+                             "required");
+    }
 
     body = hmac_build(ctx, "crypto/hmac/verify", kid, alg, msg, msg_len,
                       mac, mac_len, ext_kid, pubkey, pubkey_len, &rc);
@@ -801,7 +863,7 @@ static bool add_b64_field(ehem_json *body_obj, const char *name,
     }
     field = b64_dup(data, len);
     ok = (field != NULL) && ehem_json_add_string(body_obj, name, field);
-    free(field);
+    b64_free_secret(field);   /* the cipher msg is a plaintext (REQ-API-014) */
     return ok;
 }
 
@@ -977,13 +1039,15 @@ static char *cipher_body(ehem_ctx *ctx, const char *kid, const char *alg,
         !add_b64_field(body_obj, "tag", tag, tag_len) ||
         !add_b64_field(body_obj, "aad", aad, aad_len) ||
         !add_derive_fields(body_obj, derive)) {
-        ehem_json_free(body_obj);
+        ehem_json_free_secret(body_obj);
         ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         return NULL;
     }
 
-    body = ehem_json_print(body_obj);
-    ehem_json_free(body_obj);
+    /* The encrypt msg is the plaintext: the tree and the printed body go
+     * through the secret helpers (REQ-API-014) — decrypt's too, one path. */
+    body = ehem_json_print_secret(body_obj, NULL);
+    ehem_json_free_secret(body_obj);
     if (body == NULL) {
         ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         return NULL;
@@ -1006,9 +1070,11 @@ static bool decode_reply_exact(ehem_json *root, const char *name,
     }
     n = ehem_b64_std_decode(b64, strlen(b64), buf, sizeof buf);
     if (n != want_len) {
+        ehem_zeroize(buf, sizeof buf);
         return false;   /* (size_t)-1 (bad / too long) never equals */
     }
     memcpy(out, buf, want_len);
+    ehem_zeroize(buf, sizeof buf);   /* an IV ehem_random hands out */
     return true;
 }
 
@@ -1037,12 +1103,17 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     size_t n;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || alg == NULL || msg == NULL ||
-        out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || alg == NULL || msg == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, alg, msg and out are required", what);
+    }
 
     if (cipher_check(ctx, what, kid, alg, &a, msg_len, EHEM_CIPHER_MSG_MAX,
                      aad, aad_len, derive) != EHEM_OK) {
@@ -1057,17 +1128,20 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST,
-                                 "/api/crypto/cipher/encrypt",
-                                 body, scope, EHEM_TLS_REQ_DEFAULT, &root);
-    ehem_json_string_free(body);
+    /* Secret both ways (REQ-API-014): the body carries the plaintext, and
+     * the reply's IV is what ehem_random hands out. */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST,
+                                       "/api/crypto/cipher/encrypt", body,
+                                       scope, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &root);
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
         return rc;
     }
 
     if (!ehem_json_get_string(root, "ciphertext", &ct_b64) ||
         ct_b64[0] == '\0') {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: response missing 'ciphertext'", what);
     }
@@ -1079,13 +1153,13 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     }
     if (result == NULL || result->ciphertext == NULL) {
         ehem_ciphertext_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     n = ehem_b64_std_decode(ct_b64, b64_len, result->ciphertext, b64_len);
     if (n == (size_t)-1 || n == 0) {
         ehem_ciphertext_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: 'ciphertext' is not valid base64", what);
     }
@@ -1097,7 +1171,7 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     iv_len = cipher_reply_iv_len(a->mode);
     if (!decode_reply_exact(root, "iv", result->iv, iv_len)) {
         ehem_ciphertext_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: response 'iv' missing or not %d bytes "
                              "for %s", what, (int)iv_len, a->name);
@@ -1110,7 +1184,7 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
         if (!decode_reply_exact(root, "tag", result->tag,
                                 EHEM_CIPHER_TAG_LEN)) {
             ehem_ciphertext_free(result);
-            ehem_json_free(root);
+            ehem_json_free_secret(root);
             return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                                  "%s: response 'tag' missing or not %d "
                                  "bytes for %s", what, EHEM_CIPHER_TAG_LEN,
@@ -1118,7 +1192,7 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
         }
         result->tag_len = EHEM_CIPHER_TAG_LEN;
     }
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
 
     *out = result;
     return EHEM_OK;
@@ -1161,12 +1235,17 @@ ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     size_t n;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || alg == NULL || msg == NULL ||
-        out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || alg == NULL || msg == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, alg, msg and out are required", what);
+    }
 
     if (cipher_check(ctx, what, kid, alg, &a, msg_len, EHEM_CIPHER_CT_MAX,
                      aad, aad_len, derive) != EHEM_OK) {
@@ -1211,16 +1290,18 @@ ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST,
-                                 "/api/crypto/cipher/decrypt",
-                                 body, scope, EHEM_TLS_REQ_DEFAULT, &root);
-    ehem_json_string_free(body);
+    /* The reply is the plaintext (REQ-API-014). */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST,
+                                       "/api/crypto/cipher/decrypt", body,
+                                       scope, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &root);
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
         return rc;
     }
 
     if (!ehem_json_get_string(root, "plaintext", &pt_b64)) {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: response missing 'plaintext'", what);
     }
@@ -1234,7 +1315,7 @@ ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     }
     if (result == NULL || result->plaintext == NULL) {
         ehem_plaintext_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     if (b64_len > 0) {
@@ -1242,13 +1323,13 @@ ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
         if (n == (size_t)-1) {
             ehem_zeroize(result->plaintext, b64_len);
             ehem_plaintext_free(result);
-            ehem_json_free(root);
+            ehem_json_free_secret(root);
             return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                                  "%s: 'plaintext' is not valid base64", what);
         }
         result->plaintext_len = n;
     }
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
 
     *out = result;
     return EHEM_OK;
@@ -1337,11 +1418,13 @@ static char *build_wrap_body(ehem_ctx *ctx, const char *what,
     if (!ehem_json_add_string(body_obj, "kid", kid)) {
         goto oom;
     }
+    /* The wrap msg is key material: every copy goes through the secret
+     * helpers (REQ-API-014) — unwrap's too, one path. */
     if ((field = b64_dup(msg, msg_len)) == NULL ||
         !ehem_json_add_string(body_obj, "msg", field)) {
         goto oom;
     }
-    free(field);
+    b64_free_secret(field);
     field = NULL;
     if (alg != NULL && !ehem_json_add_string(body_obj, "alg", alg)) {
         goto oom;
@@ -1366,8 +1449,8 @@ static char *build_wrap_body(ehem_ctx *ctx, const char *what,
         field = NULL;
     }
 
-    body = ehem_json_print(body_obj);
-    ehem_json_free(body_obj);
+    body = ehem_json_print_secret(body_obj, NULL);
+    ehem_json_free_secret(body_obj);
     if (body == NULL) {
         ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         return NULL;
@@ -1376,15 +1459,19 @@ static char *build_wrap_body(ehem_ctx *ctx, const char *what,
     return body;
 
 oom:
-    free(field);
-    ehem_json_free(body_obj);
+    b64_free_secret(field);
+    ehem_json_free_secret(body_obj);
     ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     return NULL;
 }
 
-/* POST + decode the single base64 response field into a heap buffer. */
+/* POST + decode the single base64 response field into a heap buffer. The
+ * body (built by build_wrap_body) is released here through the secret
+ * helper; `flags` EHEM_PROTO_SECRET for unwrap, whose reply is the key
+ * material (REQ-API-014). */
 static ehem_rc wrap_request(ehem_ctx *ctx, const char *path, const char *scope,
                             char *body, const char *resp_field,
+                            unsigned flags,
                             uint8_t **data_out, size_t *len_out)
 {
     ehem_json *root = NULL;
@@ -1393,26 +1480,27 @@ static ehem_rc wrap_request(ehem_ctx *ctx, const char *path, const char *scope,
     uint8_t *buf;
     ehem_rc rc;
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, path, body, scope,
-                                 EHEM_TLS_REQ_DEFAULT, &root);
-    ehem_json_string_free(body);
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, path, body, scope,
+                                       EHEM_TLS_REQ_DEFAULT, flags, &root);
+    ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
-        return rc;   /* 400 / 406 (width, alignment, integrity) with payload */
+        return rc;   /* 400 / 406 (width, alignment, integrity) */
     }
     if (!ehem_json_get_string(root, resp_field, &b64) || b64[0] == '\0') {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: response missing '%s'", path, resp_field);
     }
     b64_len = strlen(b64);
     buf = malloc(b64_len);              /* decoded ≤ encoded */
     if (buf == NULL) {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     n = ehem_b64_std_decode(b64, b64_len, buf, b64_len);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
     if (n == (size_t)-1 || n == 0) {
+        ehem_zeroize(buf, b64_len);     /* partial decode residue */
         free(buf);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: '%s' is not valid base64", path, resp_field);
@@ -1435,11 +1523,17 @@ ehem_rc ehem_wrap(ehem_ctx *ctx, const char *kid, const char *alg,
     ehem_wrapped *w;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/cipher/wrap: kid and out are required");
+    }
 
     body = build_wrap_body(ctx, "crypto/cipher/wrap", kid, alg, msg, msg_len,
                            ext_kid, pubkey, pubkey_len, hkdf_ctx, hkdf_ctx_len,
@@ -1449,12 +1543,12 @@ ehem_rc ehem_wrap(ehem_ctx *ctx, const char *kid, const char *alg,
     }
     w = calloc(1, sizeof *w);
     if (w == NULL) {
-        ehem_json_string_free(body);
+        ehem_json_string_free_secret(body);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
     rc = wrap_request(ctx, "/api/crypto/cipher/wrap", scope, body,
-                      "wrapped", &w->data, &w->data_len);
+                      "wrapped", 0u, &w->data, &w->data_len);
     if (rc != EHEM_OK) {
         free(w);
         return rc;
@@ -1485,11 +1579,17 @@ ehem_rc ehem_unwrap(ehem_ctx *ctx, const char *kid, const char *alg,
     ehem_unwrapped *u;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/cipher/unwrap: kid and out are required");
+    }
 
     body = build_wrap_body(ctx, "crypto/cipher/unwrap", kid, alg, msg, msg_len,
                            ext_kid, pubkey, pubkey_len, hkdf_ctx, hkdf_ctx_len,
@@ -1499,12 +1599,12 @@ ehem_rc ehem_unwrap(ehem_ctx *ctx, const char *kid, const char *alg,
     }
     u = calloc(1, sizeof *u);
     if (u == NULL) {
-        ehem_json_string_free(body);
+        ehem_json_string_free_secret(body);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
     rc = wrap_request(ctx, "/api/crypto/cipher/unwrap", scope, body,
-                      "unwrapped", &u->data, &u->data_len);
+                      "unwrapped", EHEM_PROTO_SECRET, &u->data, &u->data_len);
     if (rc != EHEM_OK) {
         free(u);
         return rc;
@@ -1608,16 +1708,18 @@ ehem_rc ehem_mlkem_encaps(ehem_ctx *ctx, const char *kid,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST,
-                                 "/api/crypto/pqc/mlkem/encaps",
-                                 body, scope, EHEM_TLS_REQ_DEFAULT, &root);
+    /* The reply carries the shared secret ss (REQ-API-014). */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST,
+                                       "/api/crypto/pqc/mlkem/encaps", body,
+                                       scope, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
         return rc;
     }
 
     if (!ehem_json_get_string(root, "ct", &ct_b64) || ct_b64[0] == '\0') {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "crypto/mlkem/encaps: response missing 'ct'");
     }
@@ -1629,19 +1731,19 @@ ehem_rc ehem_mlkem_encaps(ehem_ctx *ctx, const char *kid,
     }
     if (result == NULL || result->ct == NULL) {
         ehem_mlkem_encaps_result_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     n = ehem_b64_std_decode(ct_b64, b64_len, result->ct, b64_len);
     if (n == (size_t)-1 || n == 0 || !decode_ss(root, result->ss)) {
         ehem_mlkem_encaps_result_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "crypto/mlkem/encaps: malformed 'ct'/'ss'");
     }
     result->ct_len = n;
     copy_alg(root, result->alg);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
 
     *out = result;
     return EHEM_OK;
@@ -1719,9 +1821,12 @@ ehem_rc ehem_mlkem_decaps(ehem_ctx *ctx, const char *kid,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST,
-                                 "/api/crypto/pqc/mlkem/decaps",
-                                 body, scope, EHEM_TLS_REQ_DEFAULT, &root);
+    /* The reply is the shared secret ss (REQ-API-014); the ct sent is
+     * public. */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST,
+                                       "/api/crypto/pqc/mlkem/decaps", body,
+                                       scope, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
         return rc;
@@ -1729,17 +1834,17 @@ ehem_rc ehem_mlkem_decaps(ehem_ctx *ctx, const char *kid,
 
     result = calloc(1, sizeof *result);
     if (result == NULL) {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     if (!decode_ss(root, result->ss)) {
         ehem_mlkem_secret_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "crypto/mlkem/decaps: response missing/bad 'ss'");
     }
     copy_alg(root, result->alg);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
 
     *out = result;
     return EHEM_OK;
@@ -1826,7 +1931,10 @@ static ehem_rc xwing_begin(ehem_ctx *ctx, const char *what,
 }
 
 /* Print the body object (consumed), send it with the pair's scope set and
- * hand back the parsed reply. Returns the request's rc. */
+ * hand back the parsed reply — requested with EHEM_PROTO_SECRET: both
+ * replies carry the X-Wing shared secret ss (REQ-API-014; the caller frees
+ * *root_out with ehem_json_free_secret). The bodies {kid, ext_kid[, ct]}
+ * are public. Returns the request's rc. */
 static ehem_rc xwing_send(ehem_ctx *ctx, const char *path,
                           ehem_json *body_obj, const char *scope,
                           ehem_json **root_out)
@@ -1838,8 +1946,9 @@ static ehem_rc xwing_send(ehem_ctx *ctx, const char *path,
     if (body == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_POST, path, body, scope,
-                                 EHEM_TLS_REQ_DEFAULT, root_out);
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, path, body, scope,
+                                       EHEM_TLS_REQ_DEFAULT, EHEM_PROTO_SECRET,
+                                       root_out);
     ehem_json_string_free(body);
     return rc;
 }
@@ -1849,7 +1958,8 @@ static ehem_rc xwing_send(ehem_ctx *ctx, const char *path,
  * bearer for the two-value scope set; reply `ss` exactly 32 B and `ct`
  * exactly EHEM_XWING_CT_LEN B (else PROTOCOL, nothing in *out); `alg`
  * copied as for ML-KEM; the device statuses through the table. The ss is a
- * secret response: STEP-M14-190 retrofits its wiping path (REQ-API-014).
+ * secret response: the reply body and tree are wiped (xwing_send,
+ * REQ-API-014).
  */
 ehem_rc ehem_xwing_encaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
                           ehem_mlkem_encaps_result **out)
@@ -1887,7 +1997,7 @@ ehem_rc ehem_xwing_encaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
     }
 
     if (!ehem_json_get_string(root, "ct", &ct_b64) || ct_b64[0] == '\0') {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: response missing 'ct'", what);
     }
@@ -1898,27 +2008,27 @@ ehem_rc ehem_xwing_encaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
     }
     if (result == NULL || result->ct == NULL) {
         ehem_mlkem_encaps_result_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     n = ehem_b64_std_decode(ct_b64, b64_len, result->ct, b64_len);
     if (n != EHEM_XWING_CT_LEN) {
         ehem_mlkem_encaps_result_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: 'ct' is not %d bytes of base64", what,
                              EHEM_XWING_CT_LEN);
     }
     if (!decode_ss(root, result->ss)) {
         ehem_mlkem_encaps_result_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: response missing/bad 'ss' (32 bytes of "
                              "base64)", what);
     }
     result->ct_len = n;
     copy_alg(root, result->alg);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
 
     *out = result;
     return EHEM_OK;
@@ -1927,8 +2037,8 @@ ehem_rc ehem_xwing_encaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
 /*
  * implements: REQ-OPS-014 — pqc/xwing/decaps: ct exactly EHEM_XWING_CT_LEN
  * B (else ARG, no I/O), body {kid, ext_kid, ct}, the same scope set; reply
- * `ss` exactly 32 B (else PROTOCOL). A secret response (REQ-API-014,
- * STEP-M14-190's retrofit list).
+ * `ss` exactly 32 B (else PROTOCOL). A secret response (REQ-API-014: the
+ * reply body and tree wiped through xwing_send / ehem_json_free_secret).
  */
 ehem_rc ehem_xwing_decaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
                           const uint8_t *ct, size_t ct_len,
@@ -1979,18 +2089,18 @@ ehem_rc ehem_xwing_decaps(ehem_ctx *ctx, const char *kid, const char *ext_kid,
 
     result = calloc(1, sizeof *result);
     if (result == NULL) {
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     if (!decode_ss(root, result->ss)) {
         ehem_mlkem_secret_free(result);
-        ehem_json_free(root);
+        ehem_json_free_secret(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
                              "%s: response missing/bad 'ss' (32 bytes of "
                              "base64)", what);
     }
     copy_alg(root, result->alg);
-    ehem_json_free(root);
+    ehem_json_free_secret(root);
 
     *out = result;
     return EHEM_OK;
@@ -2303,10 +2413,14 @@ ehem_rc ehem_random(ehem_ctx *ctx, const char *kid, uint8_t *buf, size_t len)
     size_t filled = 0;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || buf == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
+    if (kid == NULL || buf == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/random: kid and buf are required");
+    }
 
     if (!ehem_proto_is_kid_hex(kid)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
@@ -2338,6 +2452,10 @@ ehem_rc ehem_random(ehem_ctx *ctx, const char *kid, uint8_t *buf, size_t len)
         }
         memcpy(buf + filled, ct->iv, take);
         filled += take;
+        /* The IV is the random output (REQ-API-014): wiped before the
+         * ciphertext struct goes back to the heap; the reply carrying it was
+         * wiped by ehem_encrypt's secret path. */
+        ehem_zeroize(ct->iv, sizeof ct->iv);
         ehem_ciphertext_free(ct);
     }
     return EHEM_OK;

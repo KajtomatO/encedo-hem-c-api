@@ -574,7 +574,8 @@ EHEM_API void ehem_ext_request_free(ehem_ext_request_info *info);
 EHEM_API ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
                                 char **token_out);
 
-/* Release a token returned by ehem_ext_token. NULL is a no-op. */
+/* Release a token returned by ehem_ext_token, zeroized first (a bearer).
+ * NULL is a no-op. */
 EHEM_API void ehem_ext_token_free(char *token);
 
 /* --------------------------------------------------------------------------

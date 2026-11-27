@@ -184,11 +184,16 @@ ehem_rc ehem_notify_session(ehem_ctx *ctx, const char *notify_url,
     char *body = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || epk_out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *epk_out = NULL;
+    /* Cleared before the argument check (REQ-API-004). */
     ehem_ctx_clear_error(ctx);
+    if (epk_out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "notify/session: epk_out is NULL");
+    }
+    *epk_out = NULL;
 
     if (eid_b64 != NULL) {
         obj = ehem_json_new_object();
@@ -225,12 +230,19 @@ ehem_rc ehem_notify_register_init(ehem_ctx *ctx, const char *notify_url,
     char *body = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || epk_b64 == NULL || eid_b64 == NULL ||
-        request_jwt == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (epk_b64 == NULL || eid_b64 == NULL || request_jwt == NULL ||
+        out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "notify/register/init: epk, eid, request JWT "
+                             "and out are required");
+    }
 
     obj = ehem_json_new_object();
     if (obj != NULL && ehem_json_add_string(obj, "epk", epk_b64) &&
@@ -288,11 +300,18 @@ ehem_rc ehem_notify_register_check(ehem_ctx *ctx, const char *notify_url,
     int m;
     ehem_rc rc;
 
-    if (ctx == NULL || rid == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (rid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "notify/register/check: rid and out are "
+                             "required");
+    }
 
     m = snprintf(subpath, sizeof subpath, "/register/check/%s", rid);
     if (m <= 0 || (size_t)m >= sizeof subpath) {
@@ -365,10 +384,15 @@ ehem_rc ehem_notify_register_finalise(ehem_ctx *ctx, const char *notify_url,
     int m;
     ehem_rc rc;
 
-    if (ctx == NULL || rid == NULL || kid_hex == NULL || code_b64 == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
+    if (rid == NULL || kid_hex == NULL || code_b64 == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "notify/register/finalise: rid, kid and code "
+                             "are required");
+    }
 
     m = snprintf(subpath, sizeof subpath, "/register/finalise/%s", rid);
     if (m <= 0 || (size_t)m >= sizeof subpath) {
@@ -406,12 +430,18 @@ ehem_rc ehem_notify_event_new(ehem_ctx *ctx, const char *notify_url,
     char *body = NULL;
     ehem_rc rc;
 
-    if (ctx == NULL || authreq_jwt == NULL || epk_b64 == NULL ||
-        eventid_out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *eventid_out = NULL;
+    if (eventid_out != NULL) {
+        *eventid_out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (authreq_jwt == NULL || epk_b64 == NULL || eventid_out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "notify/event/new: authreq JWT, epk and "
+                             "eventid_out are required");
+    }
 
     /* The device's /ext/request result, passed through verbatim. */
     obj = ehem_json_new_object();
@@ -445,11 +475,18 @@ ehem_rc ehem_notify_event_check(ehem_ctx *ctx, const char *notify_url,
     int m;
     ehem_rc rc;
 
-    if (ctx == NULL || eventid == NULL || out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
-    *out = NULL;
+    if (out != NULL) {
+        *out = NULL;
+    }
     ehem_ctx_clear_error(ctx);
+    if (eventid == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "notify/event/check: eventid and out are "
+                             "required");
+    }
 
     m = snprintf(subpath, sizeof subpath, "/event/check/%s", eventid);
     if (m <= 0 || (size_t)m >= sizeof subpath) {

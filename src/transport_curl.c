@@ -3,9 +3,18 @@
  *
  * implements: REQ-NET-002, REQ-NET-003, REQ-NET-004
  *
- * One curl easy handle per context (connection reuse across requests). All
- * libcurl usage in the library is confined to this file; the vtable it fills
- * (transport.h) is what the rest of the code sees.
+ * One curl easy handle per context, one connection per request (FORBID_REUSE,
+ * no `Connection: keep-alive` sent) and HTTP/1.1 only — the firmware 1.3.x
+ * contract (REQ-NET-002 rev 2, decision D7; the reasons at the options in
+ * ehem_transport_default_new). Every body block the transport releases is
+ * wiped first — each block the write callback outgrows, a failed transfer's
+ * body, and the body ehem_response_free releases (REQ-API-014); a body
+ * handed on to the request path is released there.
+ * All libcurl usage in the library is confined to this file; the vtable it
+ * fills (transport.h) is what the rest of the code sees.
+ *
+ * implements: REQ-API-014 (the transport's part: the wiping write callback,
+ *             ehem_response_free in transport.c)
  */
 #include "transport.h"
 #include "transport_curl.h"
@@ -15,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "crypto_shim.h"   /* ehem_zeroize */
+
 #ifndef EHEM_VERSION_STRING
 /* Normally injected by the build from PROJECT_VERSION (see CMakeLists). */
 #define EHEM_VERSION_STRING "0.0.0-dev"
@@ -22,7 +33,8 @@
 
 /* Per-context transport state. */
 typedef struct curl_state {
-    CURL  *handle;                 /* reused across sends → connection reuse */
+    CURL  *handle;                 /* one per context; every send dials a
+                                    * fresh connection (FORBID_REUSE) */
     char  *base_url;               /* owned; requests append their path to this */
     ehem_tls_mode tls_mode;        /* context TLS mode (per-request overridable) */
     char  *ca_file;                /* owned pinned-CA path (CA_FILE mode), or NULL */
@@ -68,14 +80,6 @@ int ehem_curl_tls_expired(CURLcode code, long verify_result, const char *detail)
     return 0;
 }
 
-/* Growable byte buffer for the response body write callback. */
-typedef struct body_buf {
-    uint8_t *data;
-    size_t   len;
-    size_t   cap;
-    bool     oom;
-} body_buf;
-
 /* -------------------------------------------------------------------------- */
 /* Error translation (REQ-API-003, REQ-NET-004) — pure, unit-tested directly  */
 /* -------------------------------------------------------------------------- */
@@ -119,21 +123,50 @@ ehem_rc ehem_curl_map_error(CURLcode code, double connect_time)
 /* libcurl callbacks                                                          */
 /* -------------------------------------------------------------------------- */
 
-static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+/*
+ * The response-body write callback. Growth is malloc + copy + wipe + free,
+ * never realloc: realloc may move the block and leave the old copy of a
+ * secret-bearing body (a shared secret, a plaintext, a bearer) in freed heap
+ * (REQ-API-014). The transport cannot tell which responses carry secrets, so
+ * every body is handled this way — a few KB at most from a device.
+ * implements: REQ-API-014 (the default transport's growth wipe)
+ */
+size_t ehem_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
-    body_buf *b = (body_buf *)userdata;
-    size_t add = size * nmemb;
+    ehem_curl_body *b = (ehem_curl_body *)userdata;
+    size_t add;
 
+    if (size != 0 && nmemb > ((size_t)-1 - 1) / size) {
+        b->oom = 1;
+        return 0;
+    }
+    add = size * nmemb;
+    if (add > (size_t)-1 - 1 - b->len) {
+        b->oom = 1;
+        return 0;
+    }
     if (b->len + add + 1 > b->cap) {
-        size_t newcap = (b->cap != 0) ? b->cap * 2 : 1024;
+        size_t newcap = (b->cap != 0) ? b->cap : 1024;
         uint8_t *grown;
         while (newcap < b->len + add + 1) {
+            if (newcap > ((size_t)-1) / 2) {
+                newcap = b->len + add + 1;
+                break;
+            }
             newcap *= 2;
         }
-        grown = realloc(b->data, newcap);
+        grown = malloc(newcap);
         if (grown == NULL) {
-            b->oom = true;
+            b->oom = 1;
             return 0;   /* signals write error → curl aborts the transfer */
+        }
+        if (b->data != NULL) {
+            memcpy(grown, b->data, b->len);
+            ehem_zeroize(b->data, b->cap);
+            if (b->released != NULL) {
+                b->released(b->released_arg, b->data, b->cap);
+            }
+            free(b->data);
         }
         b->data = grown;
         b->cap  = newcap;
@@ -142,6 +175,23 @@ static size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
     b->len += add;
     b->data[b->len] = '\0';   /* keep the body NUL-terminated for convenience */
     return nmemb;
+}
+
+void ehem_curl_body_free(ehem_curl_body *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    if (b->data != NULL) {
+        ehem_zeroize(b->data, b->cap);
+        if (b->released != NULL) {
+            b->released(b->released_arg, b->data, b->cap);
+        }
+        free(b->data);
+    }
+    b->data = NULL;
+    b->len  = 0;
+    b->cap  = 0;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -201,8 +251,27 @@ static char *join_url(const char *base, const char *path)
 /* vtable ops                                                                 */
 /* -------------------------------------------------------------------------- */
 
+/* Release a header list built by build_headers, every line zeroized first:
+ * the Authorization line is a copy of a bearer (REQ-AUTH-002 scrubs the
+ * cache's own copy; REQ-API-014 the wire copies). NULL-safe. */
+static void free_headers(struct curl_slist *list)
+{
+    struct curl_slist *s;
+
+    for (s = list; s != NULL; s = s->next) {
+        if (s->data != NULL) {
+            ehem_zeroize(s->data, strlen(s->data));
+        }
+    }
+    curl_slist_free_all(list);
+}
+
 /* Build a curl_slist from the request headers. On success *out is the list (may
- * be NULL for zero headers); returns false only on allocation failure. */
+ * be NULL for zero headers); returns false only on allocation failure. The
+ * SDK builds two header lists: Accept / Content-Type / Authorization for the
+ * device and check-in requests (do_send in proto_common.c) and Accept /
+ * Content-Type for the notification broker (notify_send in proto_notify.c)
+ * — never a `Connection` header (REQ-NET-002). */
 static bool build_headers(const ehem_request *req, struct curl_slist **out)
 {
     struct curl_slist *list = NULL;
@@ -220,7 +289,7 @@ static bool build_headers(const ehem_request *req, struct curl_slist **out)
         n = strlen(h->name) + 2 + (h->value ? strlen(h->value) : 0) + 1;
         line = malloc(n);
         if (line == NULL) {
-            curl_slist_free_all(list);
+            free_headers(list);
             return false;
         }
         if (h->value != NULL) {
@@ -229,9 +298,10 @@ static bool build_headers(const ehem_request *req, struct curl_slist **out)
             snprintf(line, n, "%s:", h->name);   /* header with empty value */
         }
         tmp = curl_slist_append(list, line);
+        ehem_zeroize(line, n);   /* a bearer line is a credential copy */
         free(line);
         if (tmp == NULL) {
-            curl_slist_free_all(list);
+            free_headers(list);
             return false;
         }
         list = tmp;
@@ -320,12 +390,13 @@ static ehem_rc curl_send(void *state, const ehem_request *req, ehem_response *re
     curl_state *st = (curl_state *)state;
     CURL *h = st->handle;
     struct curl_slist *hdrs = NULL;
-    body_buf body = { NULL, 0, 0, false };
+    ehem_curl_body body;
     char *url;
     CURLcode cc;
     ehem_rc rc;
 
     memset(resp, 0, sizeof *resp);
+    memset(&body, 0, sizeof body);
     st->errbuf[0] = '\0';
     st->detail[0] = '\0';
     st->tls_expired = false;
@@ -343,7 +414,10 @@ static ehem_rc curl_send(void *state, const ehem_request *req, ehem_response *re
     apply_method(h, req);
     apply_tls_verify(h, st, req->tls_override);
     /* Force a re-handshake when asked (retry after a cert refresh) or when
-     * this request's TLS posture differs from the pooled connections'. */
+     * this request's TLS posture differs from the context's. FORBID_REUSE
+     * already leaves no connection in the pool between sends (one connection
+     * per request, REQ-NET-002 rev 2); FRESH_CONNECT states the retry's
+     * intent on its own, whatever the pool does. */
     curl_easy_setopt(h, CURLOPT_FRESH_CONNECT,
                      (req->fresh_connection ||
                       req->tls_override != EHEM_TLS_REQ_DEFAULT) ? 1L : 0L);
@@ -355,12 +429,12 @@ static ehem_rc curl_send(void *state, const ehem_request *req, ehem_response *re
     if (req->total_timeout_ms > 0) {
         curl_easy_setopt(h, CURLOPT_TIMEOUT_MS, (long)req->total_timeout_ms);
     }
-    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(h, CURLOPT_WRITEFUNCTION, ehem_curl_write_cb);
     curl_easy_setopt(h, CURLOPT_WRITEDATA, &body);
 
     cc = curl_easy_perform(h);
 
-    curl_slist_free_all(hdrs);
+    free_headers(hdrs);
     free(url);
 
     if (cc != CURLE_OK) {
@@ -369,10 +443,10 @@ static ehem_rc curl_send(void *state, const ehem_request *req, ehem_response *re
         curl_easy_getinfo(h, CURLINFO_CONNECT_TIME, &connect_time);
         /* A write-callback OOM abort surfaces as CURLE_WRITE_ERROR. */
         if (body.oom) {
-            free(body.data);
+            ehem_curl_body_free(&body);
             return EHEM_ERR_NOMEM;
         }
-        free(body.data);
+        ehem_curl_body_free(&body);
         msg = (st->errbuf[0] != '\0') ? st->errbuf : curl_easy_strerror(cc);
         snprintf(st->detail, sizeof st->detail, "%s", msg);
         if (cc == CURLE_PEER_FAILED_VERIFICATION || cc == CURLE_SSL_CONNECT_ERROR) {
@@ -487,14 +561,33 @@ ehem_transport *ehem_transport_default_new(const char *base_url,
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);          /* thread-safe timeouts */
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 0L);    /* device API: no redirects */
     curl_easy_setopt(h, CURLOPT_USERAGENT, "encedo-hem/" EHEM_VERSION_STRING);
-    /* The HEM device closes the TCP connection after every response (it does not
-     * keep-alive; the reference python client forces Connection: close for the
-     * same reason). Never pool a device connection for reuse: a reused socket is
-     * already dead, and curl's silent retry on a dead-reused connection can
-     * exhaust ("Connection died, tried N times") — observed on DELETE after a
-     * request sequence. FORBID_REUSE closes each connection after use so the next
-     * request always dials fresh, matching the device's one-shot model. */
+    /* One connection per request (REQ-NET-002 rev 2, decision D7). Firmware
+     * 1.3.x keeps a connection open only when the request carries the
+     * `Connection: keep-alive` token, the whole body was read and the status
+     * is 2xx or 400 / 404 / 406 / 409 / 418; 401 / 403 / 405 / 411-414 and
+     * 5xx always close (OAS 298-319, 425; Firmware/src/api.c:1634-1646,
+     * 345-356). The SDK does not ask: libcurl sends no `Connection` header by
+     * default and the SDK adds none (its two header lists — do_send in
+     * proto_common.c, notify_send in proto_notify.c — carry only Accept /
+     * Content-Type / Authorization), so every reply closes and the
+     * next request dials fresh — the one-shot model the SDK has used since
+     * STEP-M3-020 against 1.2.x, which closed after every response (a pooled
+     * socket was already dead there, and curl's silent retry on it could
+     * exhaust: "Connection died, tried N times"). FORBID_REUSE closes each
+     * connection after use, whatever a TLS front end in between answers. A
+     * keep-alive opt-in (send the token, drop FORBID_REUSE, honour the
+     * device's `Connection: close`) is BACKLOG item 13, to be measured on
+     * physical 1.3.1 first; it would clash with request_pace_ms >= 2000 (the
+     * device's 2 s idle close, OAS 52). */
     curl_easy_setopt(h, CURLOPT_FORBID_REUSE, 1L);
+    /* HTTP/1.1 only: the device accepts only an `HTTP/1.<digit>` request line
+     * and drops anything else without a reply (OAS 50). Its wolfSSL offers no
+     * ALPN, so hardware always ends on HTTP/1.1 — but the dev host's and
+     * MSYS2's libcurl carry nghttp2 and offer h2 by ALPN, and a virtual HEM
+     * sits behind a TLS front end that could accept it. The pin makes every
+     * build (the release libcurl has no nghttp2) and every target speak the
+     * device's protocol. */
+    curl_easy_setopt(h, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
 
     t->ops   = &CURL_OPS;
     t->state = st;

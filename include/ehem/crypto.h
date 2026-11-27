@@ -303,7 +303,7 @@ EHEM_API ehem_rc ehem_hmac(ehem_ctx *ctx, const char *kid, const char *alg,
                            const uint8_t *pubkey, size_t pubkey_len,
                            ehem_mac **out);
 
-/* Release a MAC from ehem_hmac(). NULL is a no-op. */
+/* Release a MAC from ehem_hmac(), zeroized first (2.0.0). NULL is a no-op. */
 EHEM_API void ehem_mac_free(ehem_mac *m);
 
 /*

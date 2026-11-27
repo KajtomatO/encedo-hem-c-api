@@ -58,23 +58,117 @@ empty on 1.3.x (OAS 327), so keeping secret bodies out of the error detail
 costs no diagnostics.
 
 **Acceptance criteria:**
-- [ ] One internal scrub path exists (e.g. a zeroize-then-free helper for
+- [x] One internal scrub path exists (e.g. a zeroize-then-free helper for
       strings and a JSON free that wipes every string node before
       `cJSON_Delete`), and every binding in the list above releases its
       request body, response body and JSON tree through it (code review
-      recorded; `grep` lists the call sites).
-- [ ] Unit (Linux, a dedicated test binary with a link-time wrapper around
+      recorded; `grep` lists the call sites). — 2026-11-27
+      (STEP-M14-190): src/json.c / json.h `ehem_json_wipe`,
+      `ehem_json_free_secret`, `ehem_json_print_secret` (one buffer sized
+      by an exact walk, `cJSON_PrintPreallocated`, no realloc),
+      `ehem_json_string_free_secret` and `ehem_json_parse_secret` (an
+      allocation-free RFC 8259 pre-check, so cJSON never frees a
+      half-built tree of a cut-short secret reply); src/proto_common.h
+      `EHEM_PROTO_SECRET` with `ehem_proto_request_json_flags` (secret
+      parse, no `device_payload`, the body zeroized before release on
+      every path — `free_body` wipes every reply body the JSON path
+      parsed, flag or not); the transport wipes every body it releases
+      (`ehem_response_free`) and every outgrown block
+      (`ehem_curl_write_cb`), and the bearer copies (`free_bearer`, the
+      curl header list). The raw path (`ehem_proto_request_raw`) hands its
+      body to the caller, and its callers (verify, key delete / update,
+      the check-in legs, reboot / config / shutdown, the TLS recovery,
+      storage, logger) free it plainly — none of those replies is on the
+      list. The pre-check also refuses the escape `\u0000` (RFC-valid,
+      but cJSON decodes it to a NUL inside the value, past which the
+      strlen-bounded wipe cannot reach — a review finding), so every
+      string of a secret reply's tree is wiped whole. Per binding
+      (request / response), from
+      `git grep -n 'EHEM_PROTO_SECRET\|_secret(' src`:
+      `ehem_encrypt` — the plaintext body (`b64_free_secret`,
+      `cipher_body` print / free secret, `ehem_json_string_free_secret`)
+      / `EHEM_PROTO_SECRET` (the IV `ehem_random` harvests);
+      `ehem_decrypt` — the same body path / `EHEM_PROTO_SECRET`
+      (plaintext; partial decode wiped); `ehem_wrap` — the key-material
+      body (`build_wrap_body`) / plain reply, tree freed secret;
+      `ehem_unwrap` — the same body path / `EHEM_PROTO_SECRET`;
+      `ehem_ecdh` — public body / `EHEM_PROTO_SECRET`; `ehem_hmac` — the
+      message body (`hmac_build`) / `EHEM_PROTO_SECRET` (the MAC; and
+      `ehem_mac_free` now wipes); `ehem_hmac_verify` — the message + MAC
+      body / plain `{verified}`; `ehem_mlkem_encaps` / `_decaps`,
+      `ehem_xwing_encaps` / `_decaps` (`xwing_send`) — public bodies /
+      `EHEM_PROTO_SECRET` (`ss`); `ehem_random` — through `ehem_encrypt`,
+      the harvested IV zeroized before `ehem_ciphertext_free`; the login
+      `auth/token` (`build_auth_body`, `acquire_token`) and `auth/init`
+      (`build_init_body`, `ehem_device_init`) — the signed JWT body /
+      `EHEM_PROTO_SECRET` (bearer); `ehem_ext_token` — the authreply body
+      / `EHEM_PROTO_SECRET` via `ext_login_post` (and
+      `ehem_ext_token_free` now wipes). Not in the tree yet (their steps
+      use the path from their first commit): `ehem_ecdh_hkdf`
+      (STEP-M14-170), `ehem_hpke_seal` / `_open`, `ehem_kdf`,
+      `ehem_otp_generate`, the native random endpoint.
+- [x] Unit (Linux, a dedicated test binary with a link-time wrapper around
       `free` and `realloc`, fake transport): for one request of each listed
       binding — success, a malformed reply (PROTOCOL) and a device error —
       no block released during the call contains the test's marker bytes,
-      raw or as base64.
-- [ ] Unit: a secret-bearing request that fails with a malformed body
+      raw or as base64. — 2026-11-27 (STEP-M14-190), for the bindings in
+      the tree (the later ones add their cases with STEP-M14-170 and
+      STEP-M14-200 … 230): tests/unit/test_secret_wire.c 18/18 (its own
+      binary, `-Wl,--wrap=free -Wl,--wrap=realloc`, Linux only) — one case
+      per binding (`ehem_encrypt`, `_decrypt`, `ehem_wrap`, `_unwrap`,
+      `ehem_ecdh`, `ehem_hmac`, `_hmac_verify`, `ehem_mlkem_encaps` /
+      `_decaps`, `ehem_xwing_encaps` / `_decaps`, `ehem_random`, the
+      `auth/token` login, `ehem_device_init`, `ehem_ext_token`), each run
+      on success, a malformed reply, a well-formed reply the binding
+      refuses (PROTOCOL) and a device 409 carrying the secret in its body:
+      no released (or realloc-moved) block holds the request / reply
+      marker raw or as base64, nor the bearer's signature segment (the
+      Authorization copy), nor the output after its `ehem_*_free`;
+      `test_harness_detects_leaks` proves the wrappers see an unwiped
+      free, a moved block, an unwiped tree and a realloc-grown print;
+      `test_wire_escaped_nul` — an `ehem_decrypt` and an `ehem_ecdh`
+      reply whose value starts with `\u0000` → PROTOCOL / 0, `malformed
+      JSON response`, `device_payload` NULL, no output, the secret in no
+      released block (before the scanner refused the escape, the decrypt
+      returned `EHEM_OK` with an empty plaintext and the ecdh failed as
+      `response missing 'ecdh'` / 200 with the secret's base64 in a
+      released block — scratchpad step-m14-190/logs/nul_prefix.log,
+      nul_prefix_ecdh.log).
+      Mutation check (scratch copy rsynced from the worktree after the
+      review fixes, scratchpad step-m14-190/mut/mut3.log, 2026-11-27
+      14:06Z): 22 mutants, each reverting one wipe or check (the
+      `\u0000` refusal run against test_secret_wire and test_json): 21
+      killed; the survivor is `decode_reply_exact`'s stack buffer, which
+      no heap wrapper can see (kept as defence in depth). Green under
+      `./dev test asan` (gcc) as well.
+- [x] Unit: a secret-bearing request that fails with a malformed body
       leaves `ehem_last_error()->device_payload` NULL; a non-secret request
-      keeps today's payload copy.
-- [ ] The default transport's response buffer growth wipes the old block
+      keeps today's payload copy. — 2026-11-27 (STEP-M14-190):
+      test_secret_wire `test_payload_secret_vs_normal` (`ehem_ecdh` on a
+      malformed body → PROTOCOL, payload NULL, message
+      `/api/crypto/ecdh: malformed JSON response`; a non-object reply the
+      same; `ehem_sign` on the same body → PROTOCOL with the body in
+      `device_payload`), and every secret case's failure variants
+      (payload NULL) beside the plain-reply cases (`ehem_wrap`,
+      `ehem_hmac_verify`: payload kept); test_auth
+      `test_login_post_401_auth_failed` now asserts NULL.
+- [x] The default transport's response buffer growth wipes the old block
       (unit test of the write callback through the existing curl seam, or
-      code review recorded when no seam reaches it).
-- [ ] `./dev ci` (gcc + clang), `./dev ci --openssl` and `./dev test asan`
+      code review recorded when no seam reaches it). — 2026-11-27
+      (STEP-M14-190): the callback is `ehem_curl_write_cb` in
+      transport_curl.h (the `ehem_curl_map_error` seam) with a `released`
+      test hook; test_transport_curl `test_write_cb_growth_wipes` — 7000 B
+      in 700-B chunks outgrow 1024 → 2048 → 4096 → 8192, every released
+      block all zero, the body intact and NUL-terminated,
+      `ehem_curl_body_free` wipes the last block, an overflowing size ×
+      nmemb aborts; mutants without either wipe fail it.
+- [x] `./dev ci` (gcc + clang), `./dev ci --openssl` and `./dev test asan`
       green with the scrub path in place (no leak, no use after free).
-- [ ] docs/API-GUIDE.md "Conventions" states what is wiped and what is out
-      of scope.
+      — 2026-11-27 (STEP-M14-190): gcc 43/43, clang 43/43, OpenSSL gcc /
+      clang 43/43, ASan 43/43 with no AddressSanitizer / LeakSanitizer
+      report; 0 warning lines.
+- [x] docs/API-GUIDE.md "Conventions" states what is wiped and what is out
+      of scope. — 2026-11-27 (STEP-M14-190): "Memory and ownership" (the
+      wire copies, the reply list, `device_payload` NULL, the out-of-scope
+      list), "Error model" (the payload exception), a "Migrating from 1.x"
+      row for the payload change.
