@@ -15,6 +15,8 @@
  * EHEM_ERR_PROTOCOL).
  */
 #include "ehem/keymgmt.h"
+#include "ehem/crypto.h"     /* EHEM_ECDH_PUBKEY_MAX, EHEM_HKDF_SALT_MAX —
+                              * the shared peer / salt caps of derive */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -811,79 +813,160 @@ ehem_rc ehem_key_import(ehem_ctx *ctx, const ehem_key_import_params *params,
 /* derive (REQ-KEY-009)                                                       */
 /* -------------------------------------------------------------------------- */
 
-/* Longest derive `type` literal the firmware matches is 16 chars
- * (isvalid_label(str, 16), api_keymgmt.c) — pre-validate the length only; the
- * literal itself stays device-validated (no SDK allowlist, as create). */
+/* Longest derive `type` the firmware takes is 16 printable chars
+ * (isvalid_label(str, 16): 1..16 bytes of 0x20..0x7E, Firmware/src/misc.c
+ * :1056 at tag 1.3.1; OAS 1.3.1 11592-11596, 5243-5244) — a deterministic
+ * device 400, checked locally; the name itself stays device-validated (no
+ * SDK allowlist, as create: an ML-KEM / ML-DSA / unknown target is the
+ * device's 400 after the IKM). */
 #define KEYMGMT_TYPE_MAX 16
 
-/* Peer pubkey cap shared with the crypto peer-argument rule (REQ-OPS-004):
- * 67 bytes fits a compressed P-521 point. */
-#define KEYMGMT_PEER_PUBKEY_MAX 67
+/*
+ * Pre-validate an ehem_key_derive_params (decision D8) in the device's check
+ * order (OAS 1.3.1 5178-5183: kid → label → type → peer → descr →
+ * hkdf_salt; `mode` is a pass-through). Every rule is a deterministic device
+ * 400, so it is refused here with EHEM_ERR_ARG, http_status 0, no I/O:
+ *   - kid not 32 hex chars;
+ *   - the label policy (check_label);
+ *   - type empty, above 16 chars or not printable ASCII 0x20..0x7E;
+ *   - the peer: AT MOST ONE of ext_kid / pubkey (both → the device's 400,
+ *     api_keymgmt.c:2031-2034 at tag 1.3.1; NEITHER is valid since 1.3.0 —
+ *     the HMAC SHA2 parent, DEV-481, OAS 5150-5153), a given ext_kid of 32
+ *     hex chars, a pubkey of 1..EHEM_ECDH_PUBKEY_MAX bytes with no NULL
+ *     pointer behind a length (the device takes 70 decoded bytes, the
+ *     largest real peer is a 67-byte compressed P-521 point);
+ *   - the descr policy (check_descr, the reserved EXTAID included);
+ *   - hkdf_salt: 1..EHEM_HKDF_SALT_MAX (128) bytes when given, no NULL
+ *     pointer behind a length (OAS 11629-11636, 5249-5250: an empty salt is a
+ *     400).
+ *
+ * implements: REQ-KEY-009 (the pre-validation; the optional peer)
+ */
+static ehem_rc derive_params_ok(ehem_ctx *ctx,
+                                const ehem_key_derive_params *p)
+{
+    static const char what[] = "keymgmt/derive";
+    bool have_ext = (p->ext_kid != NULL);
+    bool have_pub = (p->pubkey != NULL || p->pubkey_len != 0);
+    size_t n;
+    size_t i;
+    bool ok;
+    ehem_rc rc;
 
-ehem_rc ehem_key_derive(ehem_ctx *ctx, const char *kid,
-                        const char *label, const char *type,
-                        const char *ext_kid,
-                        const uint8_t *pubkey, size_t pubkey_len,
-                        const char *mode,
-                        const uint8_t *descr, size_t descr_len,
+    if (!ehem_proto_is_kid_hex(p->kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid must be exactly 32 hex chars", what);
+    }
+    rc = check_label(ctx, what, p->label);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    n = strlen(p->type);
+    ok = (n >= 1 && n <= KEYMGMT_TYPE_MAX);
+    for (i = 0; ok && i < n; i++) {
+        unsigned char c = (unsigned char)p->type[i];
+        ok = (c >= 0x20 && c <= 0x7E);
+    }
+    if (!ok) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: type must be 1..16 printable ASCII chars",
+                             what);
+    }
+    if (have_ext && have_pub) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: give at most one peer (ext_kid or pubkey), "
+                             "not both", what);
+    }
+    if (have_ext && !ehem_proto_is_kid_hex(p->ext_kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: ext_kid must be exactly 32 hex chars", what);
+    }
+    if (have_pub &&
+        (p->pubkey == NULL || p->pubkey_len == 0 ||
+         p->pubkey_len > EHEM_ECDH_PUBKEY_MAX)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: pubkey must be 1..%d bytes", what,
+                             EHEM_ECDH_PUBKEY_MAX);
+    }
+    rc = check_descr(ctx, what, p->descr, p->descr_len);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    if ((p->hkdf_salt == NULL && p->hkdf_salt_len != 0) ||
+        (p->hkdf_salt != NULL &&
+         (p->hkdf_salt_len == 0 || p->hkdf_salt_len > EHEM_HKDF_SALT_MAX))) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: hkdf_salt must be 1..%d bytes (NULL / 0 "
+                             "omits it)", what, EHEM_HKDF_SALT_MAX);
+    }
+    return EHEM_OK;
+}
+
+/*
+ * POST /api/keymgmt/derive: the device stores HKDF-SHA512(salt = hkdf_salt
+ * or none, IKM, info "encedo-derive:v1:<type lowercase>") — IKM the full
+ * ECDH Z of kid and the peer, or the HMAC SHA2 parent's secret with no peer
+ * (OAS 1.3.1 5142-5162; Firmware/src/api_keymgmt.c:47-75, 2025-2056 at tag
+ * 1.3.1). The SDK builds the body and maps the outcome; the KDF is the
+ * device's.
+ *
+ * implements: REQ-KEY-009
+ */
+ehem_rc ehem_key_derive(ehem_ctx *ctx, const ehem_key_derive_params *params,
                         char *kid_out)
 {
     ehem_json *body_obj;
     ehem_json *root = NULL;
     char *body;
     const char *rkid;
-    bool have_ext = (ext_kid != NULL);
-    bool have_pub = (pubkey != NULL && pubkey_len > 0);
+    bool have_ext;
+    bool have_pub;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || label == NULL || type == NULL ||
-        kid_out == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
+    /* Cleared before every other check, so a refusal never shows the previous
+     * call's status (the header's http_status 0). */
     ehem_ctx_clear_error(ctx);
-    if (!ehem_proto_is_kid_hex(kid)) {
+    if (params == NULL || kid_out == NULL || params->kid == NULL ||
+        params->label == NULL || params->type == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "keymgmt/derive: kid must be exactly 32 hex chars");
+                             "keymgmt/derive: params, kid, label, type and "
+                             "kid_out are required");
     }
-    rc = check_label(ctx, "keymgmt/derive", label);
+    rc = derive_params_ok(ctx, params);
     if (rc != EHEM_OK) {
         return rc;
     }
-    if (type[0] == '\0' || strlen(type) > KEYMGMT_TYPE_MAX) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "keymgmt/derive: type must be 1..16 chars");
-    }
-    /* Exactly one peer (the REQ-OPS-004 rule, mirrored). */
-    if (have_ext == have_pub) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "keymgmt/derive: exactly one of ext_kid / pubkey");
-    }
-    if (have_ext && !ehem_proto_is_kid_hex(ext_kid)) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "keymgmt/derive: ext_kid must be exactly 32 hex chars");
-    }
-    if (have_pub && pubkey_len > KEYMGMT_PEER_PUBKEY_MAX) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "keymgmt/derive: pubkey must be at most 67 bytes");
-    }
-    rc = check_descr(ctx, "keymgmt/derive", descr, descr_len);
-    if (rc != EHEM_OK) {
-        return rc;
-    }
+    have_ext = (params->ext_kid != NULL);
+    have_pub = (params->pubkey != NULL);
 
-    /* Body {kid,label,type,ext_kid|pubkey(b64)[,mode][,descr(b64)]}. */
+    /* Body {kid,label,type[,ext_kid|pubkey(b64)][,mode][,descr(b64)]
+     * [,hkdf_salt(b64)]} in that order (the JSON layer preserves insertion
+     * order — REQ-BUILD-003). No peer member at all selects the HMAC parent
+     * (the device tests the members' presence, api_keymgmt.c:2046-2049 at tag
+     * 1.3.1). `type` and `mode` pass through verbatim. */
     body_obj = ehem_json_new_object();
     if (body_obj == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
-    if (!ehem_json_add_string(body_obj, "kid", kid) ||
-        !ehem_json_add_string(body_obj, "label", label) ||
-        !ehem_json_add_string(body_obj, "type", type) ||
-        (have_ext && !ehem_json_add_string(body_obj, "ext_kid", ext_kid)) ||
-        (have_pub && !add_b64_field(body_obj, "pubkey", pubkey, pubkey_len)) ||
-        (mode != NULL && !ehem_json_add_string(body_obj, "mode", mode)) ||
-        (descr != NULL && descr_len > 0 &&
-         !add_b64_field(body_obj, "descr", descr, descr_len))) {
+    if (!ehem_json_add_string(body_obj, "kid", params->kid) ||
+        !ehem_json_add_string(body_obj, "label", params->label) ||
+        !ehem_json_add_string(body_obj, "type", params->type) ||
+        (have_ext &&
+         !ehem_json_add_string(body_obj, "ext_kid", params->ext_kid)) ||
+        (have_pub &&
+         !add_b64_field(body_obj, "pubkey", params->pubkey,
+                        params->pubkey_len)) ||
+        (params->mode != NULL &&
+         !ehem_json_add_string(body_obj, "mode", params->mode)) ||
+        (params->descr != NULL && params->descr_len > 0 &&
+         !add_b64_field(body_obj, "descr", params->descr,
+                        params->descr_len)) ||
+        (params->hkdf_salt != NULL &&
+         !add_b64_field(body_obj, "hkdf_salt", params->hkdf_salt,
+                        params->hkdf_salt_len))) {
         ehem_json_free(body_obj);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
@@ -898,7 +981,16 @@ ehem_rc ehem_key_derive(ehem_ctx *ctx, const char *kid,
                                  &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
-        return rc;   /* device table: 400 → ARG, 409 (exists) → STATE, 406 → DEVICE */
+        /* The device table (REQ-API-013), no remap: 400 (a malformed field,
+         * an unknown printable mode; after the IKM an ML-KEM / ML-DSA /
+         * unknown target or a misplaced HPKE mode) → ARG; 406 (the IKM
+         * failed — unusable parent or peer —, or an HKDF / storage / memory
+         * failure) → DEVICE; 409 (the derived key is already stored — the
+         * same KID, OAS 1.3.1 5170-5171, 5273-5277; 406 on fw 1.2.2 — or the
+         * user storage full, FLS, busy, not initialised) → STATE; 500 (the
+         * reply could not be built; the key is stored) → DEVICE.
+         * implements: REQ-KEY-009 (the 1.3.1 derive statuses) */
+        return rc;
     }
 
     if (!ehem_json_get_string(root, "kid", &rkid)) {

@@ -55,8 +55,12 @@ HKDF-SHA512(salt = `hkdf_salt`, IKM, info =
   P-521), CURVE25519 / CURVE448 take `ECDH_RAW` or `HPKE`, ED25519 takes
   `ECDH` / `ECDH_RAW`, the others ignore it (OAS 5164-5169, 11616-11621),
   except that `HPKE` with any other target (SECP256K1, Edwards, symmetric)
-  is a device 400 after the IKM (OAS 5250-5252); a derived key never
-  carries `ATT`, and a derived symmetric key carries no flag.
+  is a device 400 after the IKM (OAS 5250-5252); another printable value
+  of 1..16 characters is a device 400 before the IKM, and an empty,
+  non-printable or longer-than-16-character mode is silently ignored (the
+  key is derived without those flags — a SECP* target then has none), as
+  for create; a derived key never carries `ATT`, and a derived symmetric
+  key carries no flag.
 - **Pre-validation** (`EHEM_ERR_ARG`, no network I/O): NULL `ctx`,
   `params` or `kid_out`; `kid` or a given `ext_kid` not 32 hex; both
   `ext_kid` and `pubkey`; `pubkey` NULL with a nonzero length, or given
@@ -129,45 +133,117 @@ fields (decision D16); the scope stays `keymgmt:gen` (exact match on
 "secret shorter than the target" derives (e.g. X25519 → SECP521R1).
 
 **Acceptance criteria:**
-- [ ] Rev 4, unit (fake transport): byte-exact bodies for an `ext_kid`
+- [x] Rev 4, unit (fake transport): byte-exact bodies for an `ext_kid`
       peer, a `pubkey` peer, no peer (no `ext_kid` / `pubkey` member), a
       given `hkdf_salt` (base64), and `mode` / `descr` only when given;
       `{"kid"}` parsed into `kid_out`; scope `keymgmt:gen` declared.
-- [ ] Rev 4, unit: every pre-validation case above → `EHEM_ERR_ARG` with
+      — 2026-11-27 (STEP-M14-120): tests/unit/test_keymgmt.c
+      `test_derive_ext_kid_body` (`{"kid","label","type","ext_kid"}` —
+      no mode / descr member when not given —, kid parsed, the token eJWT
+      `keymgmt:gen`), `test_derive_pubkey_full_body` (`pubkey`, `mode`,
+      `descr` as std base64, in order), `test_derive_hmac_parent_body`
+      (no peer: exactly `{"kid","label","type"}`, no `ext_kid` / `pubkey`
+      member, scope `keymgmt:gen`), `test_derive_salt_body` (`hkdf_salt`
+      last, `"c2FsdA=="` for the OAS example salt — with a pubkey peer,
+      mode and descr, and with the HMAC parent).
+- [x] Rev 4, unit: every pre-validation case above → `EHEM_ERR_ARG` with
       zero transport calls (both peers; a 68-byte pubkey; a NULL pubkey
       with a length; a 17-char type; a 65-byte label; a 129-byte or
       `EXTAID…` descr; a salt of length 0 given, a NULL salt with a length,
       a 129-byte salt; a malformed `ext_kid`); neither peer, a 67-byte
       pubkey and a 128-byte salt reach the device.
-- [ ] Rev 4, unit: 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE`, 409 →
+      — 2026-11-27 (STEP-M14-120): test_keymgmt `test_derive_arg_guards`
+      (NULL ctx / params / kid_out / kid / label / type; both peers — also
+      an ext_kid with a NULL pubkey that has a length; a 68-byte pubkey, a
+      NULL pubkey with a length, a given pubkey of length 0; kid `xyz` and
+      33 chars, ext_kid `xyz` and a non-hex 32; type 17 chars, empty, a TAB,
+      0x7F; a 65-byte label; a 129-byte and an `EXTAID…` descr; a given
+      salt of length 0, a NULL salt with a length, a 129-byte salt → ARG,
+      http_status 0, each with its own message, 0 requests; after a device
+      409 a refusal carries http_status 0 and a `keymgmt/derive` message; a
+      kid-less or malformed-kid 200 → PROTOCOL); `test_derive_bounds_sent`
+      (a 67-byte pubkey with a 128-byte salt and a 1-byte salt with a
+      64-byte label sent byte-exact) and `test_derive_hmac_parent_body`
+      (neither peer sent). Mutation (scratchpad step-m14-120/mut: the 1.x
+      exactly-one-peer rule, no salt in the body, no type printable check,
+      a zero-length salt accepted): 4 of 81 fail
+      (`test_derive_arg_guards`, `_bounds_sent`, `_hmac_parent_body`,
+      `_salt_body`).
+- [x] Rev 4, unit: 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE`, 409 →
       `EHEM_ERR_STATE`, 500 → `EHEM_ERR_DEVICE`, 403 →
       `EHEM_ERR_SCOPE_DENIED`, each with `http_status` set.
-- [ ] Rev 4, live on the virtual HEM (byte-exact, `EHEMTEST` keys,
+      — 2026-11-27 (STEP-M14-120): test_keymgmt `test_derive_409_duplicate`
+      (STATE / 409, "HTTP 409", one request), `test_derive_status_table`
+      (400 → ARG / 400 "rejected input", 500 → DEVICE / 500, 403 →
+      SCOPE_DENIED / 403 naming the declared scope `keymgmt:gen`) and
+      `test_derive_406_device` (DEVICE / 406 with the payload).
+- [x] Rev 4, live on the virtual HEM (byte-exact, `EHEMTEST` keys,
       cleanup per REQ-TEST-003): derive a `SHA2-256` key from a device
       CURVE25519 key and a local X25519 public key, with and without a
       `hkdf_salt`; the device's HMAC over a message with the derived key
       (`ehem_hmac`) equals HMAC-SHA256 keyed with
       HKDF-SHA512(Z, salt, "encedo-derive:v1:sha2-256", 32) computed
       locally (`tests/support/crypto_ref` HKDF-SHA512, decision D13).
-- [ ] Rev 4, live: an HMAC-parent derive — a `SHA2-256` parent derived as
+      — 2026-11-27 (STEP-M14-120), `v1.3.1-sim`, test_derive_live alone
+      under the hem.lock, wolfSSL build (11:33-11:35Z) and OpenSSL build
+      (11:36-11:38Z), and in both full runs: `test_hkdf_pipeline_byteexact`
+      — a random local X25519 key, a fresh EHEMTEST CURVE25519 parent, Z =
+      X25519(local, the parent's get pubkey); the derived SHA2-256 key's
+      `ehem_hmac` over a message equals HMAC-SHA256 keyed with
+      `ref_hkdf(REF_SHA512, Z, none, "encedo-derive:v1:sha2-256", 32)`, and
+      the KID is the first 16 bytes of SHA-1 of that output (`ref_sha1`);
+      with a random 16-byte salt the same, a different KID and output.
+      Failure injection (a scratch copy with info `…:v2:`): the function
+      fails at the HMAC assert (`DIFFERS FROM`); every key deleted.
+- [x] Rev 4, live: an HMAC-parent derive — a `SHA2-256` parent derived as
       above (secret known locally), then a `SHA2-256` child from it with no
       peer and a salt — is byte-exact against
       HKDF-SHA512(parent secret, salt, "encedo-derive:v1:sha2-256", 32); an
       HMAC parent of `SHA3-256` → `EHEM_ERR_DEVICE` with http_status 406.
-- [ ] Rev 4, live: a CURVE25519 target derived from an X25519 agreement has
+      — 2026-11-27 (STEP-M14-120), `v1.3.1-sim`, both builds:
+      `test_hmac_parent_byteexact` — the parent SHA2-256 derived as above
+      (its KID = SHA-1 of the local output), a child with no peer member and
+      a random 24-byte salt: device HMAC = local HMAC-SHA256 under
+      HKDF-SHA512(parent secret, salt, "encedo-derive:v1:sha2-256", 32),
+      KID = SHA-1 of it; an EHEMTEST `SHA3-256` parent with no peer →
+      DEVICE / 406.
+- [x] Rev 4, live: a CURVE25519 target derived from an X25519 agreement has
       the public key X25519(HKDF output, 9) computed locally (via the crypto
       shim's keypair-from-seed), compared through `ehem_key_get`; SECP*
       targets are checked for determinism only (a second identical derive →
       `EHEM_ERR_STATE` with http_status 409) — the shim has no local
       scalar × G.
-- [ ] Rev 4, live: SECP521R1 derived from an X25519 agreement succeeds
+      — 2026-11-27 (STEP-M14-120), `v1.3.1-sim`, both builds:
+      `test_curve25519_target` (with a 32-byte salt) — get type
+      `PKEY,ECDH,CURVE25519` (no ATT), the 32-byte public key equal to
+      `ehem_x25519_keypair_from_seed(HKDF output)`'s, KID = SHA-1 of it;
+      `test_secp_targets_determinism` — SECP256R1 / 384R1 / 521R1 / 256K1
+      (mode ExDSA, a salt): points of 33 / 49 / 67 / 33 B, the second
+      identical derive (another label) → STATE / 409, and after a delete
+      the same KID and point again. Also `test_sha1_target` (the 20-byte
+      seed: KID = SHA-1 of HKDF-SHA512(Z, salt, "encedo-derive:v1:sha1",
+      20), get type `SHA1`) and `test_ext_kid_peer_byteexact` (AES256 by
+      `ext_kid` = the imported local key, KID byte-exact; the same derive
+      by `pubkey` → STATE / 409).
+- [x] Rev 4, live: SECP521R1 derived from an X25519 agreement succeeds
       (1.2.2 refused it with 406); an HPKE-only parent → `EHEM_ERR_DEVICE`
       with http_status 406; a target `MLKEM768` → `EHEM_ERR_ARG` with
       http_status 400.
-- [ ] Live: the exact scope `keymgmt:derive` is accepted (200) by the
+      — 2026-11-27 (STEP-M14-120), `v1.3.1-sim`, both builds:
+      `test_secp_targets_determinism` (SECP521R1 from a 32-byte X25519 Z
+      → OK, a 67-byte point); `test_derive_refusals` — a CURVE25519
+      `HPKE` parent → DEVICE / 406, target `MLKEM768` → ARG / 400, mode
+      `HPKE` with target AES256 → ARG / 400, no peer with a CURVE25519
+      parent → DEVICE / 406, an AES128 derive twice → STATE / 409.
+- [x] Live: the exact scope `keymgmt:derive` is accepted (200) by the
       derive endpoint through the internal request path; the SDK keeps
       `keymgmt:gen` for token sharing with create (re-prove on fw
       1.3.1, virtual HEM; the baseline run of 2026-11-26 saw 200).
+      — 2026-11-27 (STEP-M14-120), `v1.3.1-sim`, both builds:
+      `test_exact_derive_scope_probe` — a derive body through
+      `ehem_proto_request_json` with the scope `keymgmt:derive` → 200 (the
+      probe key tracked and deleted); the binding's token is `keymgmt:gen`
+      (the unit bodies' eJWT).
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): body carries `{kid, label, type}` + exactly

@@ -1,9 +1,9 @@
 /*
  * crypto_ref.h — reference computations for the live tests: what the device
  * computes (HKDF, AES-GCM, AES-CBC, ChaCha20-Poly1305, AES key wrap,
- * SHA-256, SHA3-256 / SHAKE256, X25519, ML-KEM, ML-DSA, the X-Wing KEM),
- * reproduced with the build's crypto library directly — not through the
- * SDK's crypto shim, so a local result is an independent check of the
+ * SHA-256, SHA-1, SHA3-256 / SHAKE256, X25519, ML-KEM, ML-DSA, the X-Wing
+ * KEM), reproduced with the build's crypto library directly — not through
+ * the SDK's crypto shim, so a local result is an independent check of the
  * device's. One implementation per backend (crypto_ref_wolfssl.c /
  * crypto_ref_openssl.c, EHEM_CRYPTO_BACKEND); they are the only files under
  * tests/ that include a crypto library header (the tests_backend_free gate).
@@ -33,6 +33,11 @@
 const char *ref_backend(void);
 
 int ref_sha256(const uint8_t *in, size_t len, uint8_t out[32]);
+
+/* SHA-1 (FIPS 180-4) — the device's KID is the first 16 bytes of SHA-1 of
+ * the stored key's public part or secret; CRYPTO_REF_UNSUPPORTED on a library
+ * built without SHA-1. */
+int ref_sha1(const uint8_t *in, size_t len, uint8_t out[20]);
 
 /* The hash of ref_hkdf. */
 typedef enum ref_hash {

@@ -34,6 +34,13 @@ int ref_sha256(const uint8_t *in, size_t len, uint8_t out[32])
                ? 0 : -1;
 }
 
+int ref_sha1(const uint8_t *in, size_t len, uint8_t out[20])
+{
+    unsigned int n = 0;
+    return (EVP_Digest(in, len, out, &n, EVP_sha1(), NULL) == 1 && n == 20)
+               ? 0 : -1;
+}
+
 int ref_hkdf(ref_hash h, const uint8_t *ikm, size_t ikm_len,
              const uint8_t *salt, size_t salt_len,
              const uint8_t *info, size_t info_len,

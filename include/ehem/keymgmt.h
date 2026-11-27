@@ -2,7 +2,7 @@
  * keymgmt.h — Encedo HEM C SDK, key-management protocol bindings.
  *
  * implements: REQ-KEY-001, REQ-KEY-002, REQ-KEY-003, REQ-KEY-005, REQ-KEY-006,
- *             REQ-KEY-008, REQ-API-005
+ *             REQ-KEY-008, REQ-KEY-009, REQ-API-005
  *
  * The key repository is the M3 foundation (ARCHITECTURE.md §6, §11): every key
  * the device holds — including its own TLS material and paired-authenticator
@@ -530,56 +530,143 @@ EHEM_API ehem_rc ehem_key_import(ehem_ctx *ctx,
  * ========================================================================== */
 
 /*
- * Derive a NEW stored key from an ECDH agreement:
- * POST /api/keymgmt/derive. The device computes
- *
- *   secret = ECDH(kid's private key, peer public)
- *   seed   = HKDF-SHA256(secret, salt=∅, info="encedo-<type lowercase>")
- *
- * and stores a fresh key of `type` generated from that seed, returning its
- * kid. The derivation is DETERMINISTIC (same inputs → identical stored
- * material; the repo even dedup-rejects an exact repeat with 406), so two
- * HEM devices agreeing on inputs converge — but NOTE (live-proven
- * 2026-07-18, REQ-KEY-009): the stored key is NOT the raw HKDF output; the
- * repo applies an additional undisclosed transformation to the seed, so an
- * EXTERNAL party implementing the documented pipeline does NOT arrive at
- * the same key. Treat derive as device-side key agreement only. The derived
- * private key never leaves the device.
- *
- * `kid` must reference an ECDH-capable asymmetric key held privately by the
- * device. The peer is EXACTLY ONE of `ext_kid` (a repo key, e.g. imported via
- * ehem_key_import) or `pubkey`/`pubkey_len` (raw algorithm-native public
- * bytes, ≤ 67). `type` is the DERIVED key's family — the 17 non-PQC create
- * literals (NIST curves, CURVE/ED 25519/448, the SHA2-/SHA3- HMAC names,
- * AES128/192/256); ML-KEM/ML-DSA are not derivable. `mode` (NIST-P only)
- * and `descr` are optional, as create.
- *
- * Scope: the SDK requests "keymgmt:gen" — accepted by the firmware alongside
- * the never-observed-necessary exact "keymgmt:derive", and shared with the
- * create/import token (hem-api-tester-proven; python OQ-23).
- *
- * DETERMINISM CAVEAT (REQ-KEY-009): the firmware feeds HKDF an input length
- * equal to the TARGET key length, not the ECDH secret's length — deriving a
- * key LONGER than the source secret (e.g. SECP521R1 or SHA2-512 from an
- * X25519 agreement) reads past the secret into stale memory and must be
- * treated as potentially non-deterministic. Safe combos keep the derived
- * key's native length ≤ the ECDH secret length (32 for X25519/P-256 sources).
- *
- * On success writes the new kid (32 hex + NUL) into `kid_out`
- * (≥ EHEM_KID_HEX_SIZE bytes). EHEM_ERR_ARG (no I/O) on missing required
- * args, malformed kids, a label outside 1..EHEM_KEY_LABEL_MAX printable
- * bytes, a type longer than 16 chars, both or neither peer, pubkey_len > 67,
- * or a descr above EHEM_KEY_DESCR_MAX or starting with the reserved
- * "EXTAID" (the create policy). 406 (source not
- * ECDH-capable, wrong-curve peer, HKDF/repo failure) → EHEM_ERR_DEVICE with
- * payload; 400 → EHEM_ERR_DEVICE; 401/403 map per REQ-AUTH-003.
+ * Parameters for ehem_key_derive(). Caller-allocated; zero it before setting
+ * the fields (a later 2.0 field — `return_pubkey` of REQ-KEY-012 — is
+ * appended and reads 0 as "not set"). `kid`, `label` and `type` are
+ * required; every other field is optional (NULL / 0 omits it). The limits
+ * below are checked client-side before any I/O (EHEM_ERR_ARG, http_status 0).
  */
-EHEM_API ehem_rc ehem_key_derive(ehem_ctx *ctx, const char *kid,
-                                 const char *label, const char *type,
-                                 const char *ext_kid,
-                                 const uint8_t *pubkey, size_t pubkey_len,
-                                 const char *mode,
-                                 const uint8_t *descr, size_t descr_len,
+typedef struct ehem_key_derive_params {
+    /* The parent key, 32 hex chars. With a peer: a stored PRIVATE key with
+     * the ECDH flag — SECP*, CURVE25519, CURVE448, or ED25519 with ECDH (used
+     * as X25519); an HPKE-only or an imported key has no usable private part
+     * (the device's 406). Without a peer: an HMAC "SHA2-256" / "SHA2-384" /
+     * "SHA2-512" key, whose secret is the input (SHA3, SHA1 and any other
+     * key → 406). No "keymgmt:use:<kid>" scope is needed for it. */
+    const char    *kid;
+
+    /* Label of the derived key: 1..EHEM_KEY_LABEL_MAX (64) bytes of printable
+     * ASCII, as create. */
+    const char    *label;
+
+    /* Target type, case-sensitive — one of the 18 derivable names (OAS 1.3.1
+     * 11592): "SECP256R1", "SECP384R1", "SECP521R1", "SECP256K1",
+     * "CURVE25519", "CURVE448", "ED25519", "ED448", "SHA2-256", "SHA2-384",
+     * "SHA2-512", "SHA3-256", "SHA3-384", "SHA3-512", "SHA1" (the 20-byte OTP
+     * seed), "AES128", "AES192", "AES256". The SDK checks 1..16 printable
+     * ASCII only (no allowlist): an ML-KEM / ML-DSA / unknown name is the
+     * device's 400, answered after the input keying material was obtained
+     * (so an unusable parent answers 406 first). */
+    const char    *type;
+
+    /* The peer — AT MOST ONE of `ext_kid` and `pubkey`; neither selects the
+     * HMAC parent:
+     *   - ext_kid: a stored key, 32 hex chars, of the parent's curve with
+     *     ECDH (X25519 and Ed25519+ECDH mix), e.g. one imported with
+     *     ehem_key_import();
+     *   - pubkey / pubkey_len: the raw peer public key, 1..
+     *     EHEM_ECDH_PUBKEY_MAX (67, <ehem/crypto.h>) bytes, exact for the
+     *     parent — SECP* the compressed point (1 + n bytes), an X25519 or
+     *     Ed25519 parent 32 bytes (X25519, little-endian), X448 56 bytes (a
+     *     wrong length or a point off the curve is the device's 406). A NULL
+     *     pubkey with a nonzero length is EHEM_ERR_ARG. */
+    const char    *ext_kid;
+    const uint8_t *pubkey;
+    size_t         pubkey_len;
+
+    /* Optional mode of the derived key, passed verbatim (case-sensitive; the
+     * six literals of ehem_key_create_params.mode); NULL omits it. It sets
+     * the flags of a SECP*, CURVE25519 / CURVE448 or ED25519 target (see
+     * ehem_key_derive); ED448 and the symmetric targets ignore it. Any other
+     * printable value of 1..16 characters is a device 400 before the input
+     * keying material; "HPKE" with a target that does not take it (SECP256K1,
+     * ED25519, ED448, symmetric) is a device 400 after it. The device
+     * silently IGNORES an empty, non-printable or longer-than-16-character
+     * mode: the key is derived without those flags, and a SECP* target then
+     * has NONE — it can neither sign nor agree (OAS 1.3.1 11616-11621). */
+    const char    *mode;
+
+    /* Optional opaque blob stored with the key, as create (raw bytes, at
+     * most EHEM_KEY_DESCR_MAX, not starting with the reserved "EXTAID"; the
+     * SDK base64-encodes it). NULL / 0 omits it. */
+    const uint8_t *descr;
+    size_t         descr_len;
+
+    /* Optional HKDF salt, 1..EHEM_HKDF_SALT_MAX (128, <ehem/crypto.h>) raw
+     * bytes (the SDK base64-encodes it); NULL / 0 = no salt (HKDF's HashLen
+     * zeros). A NULL salt with a nonzero length, or a given salt of length 0,
+     * is EHEM_ERR_ARG — the device refuses an empty `hkdf_salt` (400). The
+     * salt diversifies the derived key: one parent and peer give a key per
+     * salt. */
+    const uint8_t *hkdf_salt;
+    size_t         hkdf_salt_len;
+} ehem_key_derive_params;
+
+/*
+ * Derive a NEW key inside the device and store it: POST /api/keymgmt/derive
+ * (scope "keymgmt:gen"). The device computes (OAS 1.3.1 5142-5162)
+ *
+ *   IKM = Z = ECDH(the private key `kid`, the peer)      — a peer given: the
+ *             full shared secret (the SP 800-56A x-coordinate, or the
+ *             RFC 7748 X25519 / X448 output), exactly as long as Z
+ *   IKM = the secret of the HMAC SHA2 key `kid`          — no peer
+ *   OKM = HKDF-SHA512(salt = hkdf_salt (none when absent), IKM,
+ *                     info = "encedo-derive:v1:" ‖ <type, lowercase>)
+ *
+ * (info e.g. "encedo-derive:v1:sha2-256", "encedo-derive:v1:secp256r1",
+ * "encedo-derive:v1:sha1", "encedo-derive:v1:aes256") and stores OKM as the
+ * key of `type`: a SECP* target reduces L + 8 bytes of output to a scalar in
+ * [1, n - 1] (FIPS 186-5 A.2.1); every other target is the output as is —
+ * X25519 32 bytes, X448 56, Ed25519 32, Ed448 57, HMAC the digest size, SHA1
+ * 20 (the OTP seed), AES 16 / 24 / 32. The pipeline is the documented one,
+ * so it is REPRODUCIBLE off the device: whoever holds the other half of the
+ * agreement (or the HMAC parent's secret), the target and the salt computes
+ * the same key — two parties that exchange public keys converge on one key
+ * without transporting it. The KID follows the stored material as for
+ * create (the first 16 bytes of SHA-1 of the public key, or of the secret
+ * for a symmetric target), so the same inputs give the same KID. Keys
+ * derived by firmware 1.2.x (HKDF-SHA256, info "encedo-<type>") are NOT
+ * reproduced by 1.3.x. The derived key never carries ATT, and its private
+ * part never leaves the device.
+ *
+ * The derived key's flags: SECP* — exactly the mode's (none without a mode;
+ * "HPKE" alone for P-256 / P-384 / P-521); CURVE25519 / CURVE448 — ECDH,
+ * plus ECDH_RAW with an "ECDH_RAW…" mode, or HPKE alone with "HPKE";
+ * ED25519 — ExDSA, plus ECDH / ECDH_RAW from the mode; ED448 — ExDSA; a
+ * symmetric target carries no flag (OAS 1.3.1 5164-5169).
+ *
+ * On success writes the new key id (32 hex chars + NUL) into `kid_out` — a
+ * caller-provided buffer of at least EHEM_KID_HEX_SIZE bytes — and returns
+ * EHEM_OK. EHEM_ERR_ARG (no network I/O, http_status 0) on a NULL params or
+ * kid_out; a NULL kid / label / type; a kid, or a given ext_kid, that is not
+ * 32 hex chars; both peers; a NULL pubkey with a nonzero length, or a given
+ * pubkey of length 0 or above EHEM_ECDH_PUBKEY_MAX; a type that is empty,
+ * longer than 16 chars or not printable ASCII; a label / descr outside the
+ * create policy (the reserved "EXTAID" included); a NULL hkdf_salt with a
+ * nonzero length, or a given one of length 0 or above EHEM_HKDF_SALT_MAX.
+ * Neither peer is a valid request (the HMAC parent).
+ *
+ * Device statuses (the 2.0 table, docs/API-GUIDE.md "Error model"): 400 (a
+ * malformed field, the reserved descr, an unknown printable mode; after the
+ * input keying material, an ML-KEM / ML-DSA / unknown target or "HPKE" with
+ * a target that does not take it) → EHEM_ERR_ARG with http_status 400; 406
+ * (the input keying material failed — `kid` not found or not a private key
+ * with ECDH, an HPKE-only or an imported key included; ext_kid not found,
+ * of another curve or without ECDH; a peer of the wrong length or not a
+ * valid point; a peerless `kid` that is not an HMAC SHA2 key —; or an HKDF,
+ * storage or memory failure) → EHEM_ERR_DEVICE; 409 (the derived key is
+ * already stored — the same KID: deriving the same key twice —, the user
+ * part of the storage full, self-test failure state (FLS), busy, not
+ * initialised) → EHEM_ERR_STATE; 500 (out of memory for the reply; the key
+ * is stored) → EHEM_ERR_DEVICE; 401/403 map per REQ-AUTH-003. `http_status`
+ * in ehem_last_error() carries the device status.
+ *
+ * Scope: the SDK requests the exact "keymgmt:gen", shared with
+ * ehem_key_create() (one cached token); the device also accepts
+ * "keymgmt:derive" (OAS 1.3.1 5174-5176).
+ */
+EHEM_API ehem_rc ehem_key_derive(ehem_ctx *ctx,
+                                 const ehem_key_derive_params *params,
                                  char *kid_out);
 
 /* ==========================================================================

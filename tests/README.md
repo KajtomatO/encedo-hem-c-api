@@ -24,7 +24,7 @@ REQ-BUILD-007); every suite runs on both — `./dev test <suite> --openssl` and
 `./dev ci --openssl` build in their own `-openssl` directories, and CI has an
 OpenSSL leg per platform. No test knows the backend: where a live test checks
 the device's crypto locally (HKDF-SHA256 / -384 / -512, AES-GCM, AES-CBC,
-ChaCha20-Poly1305, AES key wrap, SHA-256), it calls
+ChaCha20-Poly1305, AES key wrap, SHA-256, SHA-1 — the device's KID), it calls
 `tests/support/crypto_ref.h`, implemented once per backend
 (`crypto_ref_wolfssl.c` / `crypto_ref_openssl.c`) — the only test sources that
 include a crypto library header. The `tests_backend_free` gate (label `unit`)

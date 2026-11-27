@@ -29,6 +29,15 @@
  *     → DEVICE, per-kid scope cache;
  *   - ehem_key_import: body bytes, the 2592-byte pubkey cap, the label / descr
  *     policy, 409 (duplicate) → STATE, 400 → ARG, 406 → DEVICE, 500 → DEVICE;
+ *   - ehem_key_derive (the params struct): body bytes for an ext_kid peer, a
+ *     pubkey peer, NO peer (the HMAC parent — no peer member) and a given
+ *     hkdf_salt (base64, last), mode / descr only when given, scope
+ *     keymgmt:gen; every pre-validation case → ARG with no I/O (both peers,
+ *     68-byte / NULL-with-length / zero-length pubkey, type 17 / empty /
+ *     non-printable, label 65, descr 129 / EXTAID, salt 0 / NULL-with-length
+ *     / 129, malformed kid / ext_kid); neither peer, a 67-byte pubkey and a
+ *     128-byte salt sent; 409 (duplicate) → STATE, 400 → ARG, 406 → DEVICE,
+ *     500 → DEVICE, 403 → SCOPE_DENIED;
  *   - create / import / search / search_all pre-check refusals clear the
  *     previous call's detail (http_status 0, their own message);
  *   - ehem_key_page_free / ehem_key_details_free NULL-safe.
@@ -46,6 +55,7 @@
 
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
+#include "ehem/crypto.h"     /* EHEM_ECDH_PUBKEY_MAX, EHEM_HKDF_SALT_MAX */
 #include "ehem/keymgmt.h"
 #include "proto_auth.h"       /* internal: clock/KDF seams */
 #include "ejwt.h"             /* internal: base64url encoder for crafted tokens */
@@ -1848,8 +1858,21 @@ static void test_arg_refusal_clears_detail(void **state)
 
 #define PEER_KID "aabbccddeeff00112233445566778899"
 
+/* Zeroed derive params with the three required fields; the peer, mode,
+ * descr and salt are left for the test. */
+static ehem_key_derive_params derive_params(const char *type)
+{
+    ehem_key_derive_params p;
+    memset(&p, 0, sizeof p);
+    p.kid = PEER_KID;
+    p.label = "d";
+    p.type = type;
+    return p;
+}
+
 /* ext_kid peer: body carries {kid,label,type,ext_kid}; response kid lands in
- * kid_out; scope is keymgmt:gen (shared with create). */
+ * kid_out; scope is keymgmt:gen (shared with create).
+ * verifies: REQ-KEY-009 */
 static void test_derive_ext_kid_body(void **state)
 {
     (void)state;
@@ -1863,9 +1886,10 @@ static void test_derive_ext_kid_body(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     char kid[EHEM_KID_HEX_SIZE] = {0};
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "derived", "SHA2-256",
-                                     TEST_KID, NULL, 0, NULL, NULL, 0, kid),
-                     EHEM_OK);
+    ehem_key_derive_params p = derive_params("SHA2-256");
+    p.label = "derived";
+    p.ext_kid = TEST_KID;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_OK);
     assert_string_equal(kid, TEST_KID);
 
     const fake_captured_request *post = fake_transport_request(fake, 2);
@@ -1880,7 +1904,8 @@ static void test_derive_ext_kid_body(void **state)
     fake_transport_free(fake);
 }
 
-/* pubkey peer + mode + descr: pubkey and descr ride as std base64. */
+/* pubkey peer + mode + descr: pubkey and descr ride as std base64, in order.
+ * verifies: REQ-KEY-009 */
 static void test_derive_pubkey_full_body(void **state)
 {
     (void)state;
@@ -1896,9 +1921,14 @@ static void test_derive_pubkey_full_body(void **state)
     const uint8_t pub[]   = {0x01, 0x02, 0x03};
     const uint8_t descr[] = {0x01, 0x02, 0x03};
     char kid[EHEM_KID_HEX_SIZE] = {0};
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "SECP256R1",
-                                     NULL, pub, sizeof pub, "ECDH,ExDSA",
-                                     descr, sizeof descr, kid), EHEM_OK);
+    ehem_key_derive_params p = derive_params("SECP256R1");
+    p.pubkey = pub;
+    p.pubkey_len = sizeof pub;
+    p.mode = "ECDH,ExDSA";
+    p.descr = descr;
+    p.descr_len = sizeof descr;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_OK);
+    assert_string_equal(kid, TEST_KID);
     assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
         "{\"kid\":\"" PEER_KID "\",\"label\":\"d\",\"type\":\"SECP256R1\","
         "\"pubkey\":\"AQID\",\"mode\":\"ECDH,ExDSA\",\"descr\":\"AQID\"}");
@@ -1907,7 +1937,161 @@ static void test_derive_pubkey_full_body(void **state)
     fake_transport_free(fake);
 }
 
-/* 406 (ECDH/HKDF/repo failure) stays EHEM_ERR_DEVICE with the payload. */
+/* No peer (firmware 1.3.x's HMAC SHA2 parent, OAS 1.3.1 5150-5152): the
+ * body carries NO ext_kid and NO pubkey member — exactly {kid,label,type} —
+ * and the reply's kid is parsed.
+ * verifies: REQ-KEY-009 */
+static void test_derive_hmac_parent_body(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kvh");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\",\"created\":1794824000,"
+        "\"type\":\"SHA2-256\",\"label\":\"d\"}"), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_derive_params p = derive_params("SHA2-256");
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_OK);
+    assert_string_equal(kid, TEST_KID);
+
+    const char *body = (const char *)fake_transport_request(fake, 2)->body;
+    assert_string_equal(body,
+        "{\"kid\":\"" PEER_KID "\",\"label\":\"d\",\"type\":\"SHA2-256\"}");
+    assert_null(strstr(body, "ext_kid"));
+    assert_null(strstr(body, "pubkey"));
+    assert_token_scope(fake, 1, "keymgmt:gen");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* hkdf_salt rides as std base64, last: with a pubkey peer, mode and descr
+ * (the OAS example salt "salt" = "c2FsdA==", OAS 1.3.1 5207) and with the
+ * HMAC parent (no peer).
+ * verifies: REQ-KEY-009 */
+static void test_derive_salt_body(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kvs");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\"}"), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    const uint8_t pub[]   = {0x01, 0x02, 0x03};
+    const uint8_t descr[] = {0x01, 0x02, 0x03};
+    const uint8_t salt[]  = {'s', 'a', 'l', 't'};
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_derive_params p = derive_params("AES256");
+    p.pubkey = pub;
+    p.pubkey_len = sizeof pub;
+    p.mode = "ECDH";
+    p.descr = descr;
+    p.descr_len = sizeof descr;
+    p.hkdf_salt = salt;
+    p.hkdf_salt_len = sizeof salt;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+        "{\"kid\":\"" PEER_KID "\",\"label\":\"d\",\"type\":\"AES256\","
+        "\"pubkey\":\"AQID\",\"mode\":\"ECDH\",\"descr\":\"AQID\","
+        "\"hkdf_salt\":\"c2FsdA==\"}");
+
+    /* The HMAC parent with a salt — the key hierarchy of OAS 5150-5152. */
+    p = derive_params("SHA2-256");
+    p.hkdf_salt = salt;
+    p.hkdf_salt_len = sizeof salt;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+        "{\"kid\":\"" PEER_KID "\",\"label\":\"d\",\"type\":\"SHA2-256\","
+        "\"hkdf_salt\":\"c2FsdA==\"}");
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* 409 — the derived key is already stored (deriving the same key twice gives
+ * the same KID, OAS 1.3.1 5170-5171, 5273-5277; firmware 1.2.2 answered
+ * 406) → EHEM_ERR_STATE with http_status 409, one request.
+ * verifies: REQ-KEY-009, REQ-API-013 */
+static void test_derive_409_duplicate(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kv9");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    const uint8_t pub[32] = {0x09};
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_derive_params p = derive_params("ED25519");
+    p.pubkey = pub;
+    p.pubkey_len = sizeof pub;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "HTTP 409"));
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The rest of the derive status table: 400 (a malformed field; after the
+ * IKM an ML-KEM / unknown target) → EHEM_ERR_ARG; 500 (the reply could not
+ * be built — the key is stored) → EHEM_ERR_DEVICE; 403 (neither
+ * keymgmt:derive nor keymgmt:gen) → EHEM_ERR_SCOPE_DENIED naming the
+ * declared scope; each with http_status, one request each.
+ * verifies: REQ-KEY-009, REQ-API-013 */
+static void test_derive_status_table(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kvt");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    const uint8_t pub[32] = {0x09};
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_derive_params p = derive_params("MLKEM768");
+    p.pubkey = pub;
+    p.pubkey_len = sizeof pub;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "rejected input"));
+    p.type = "AES256";
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_SCOPE_DENIED);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'keymgmt:gen'"));
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* 406 (the IKM failed — an unusable parent or peer — or an HKDF / storage
+ * failure) stays EHEM_ERR_DEVICE with the payload.
+ * verifies: REQ-KEY-009, REQ-API-013 */
 static void test_derive_406_device(void **state)
 {
     (void)state;
@@ -1921,16 +2105,24 @@ static void test_derive_406_device(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     char kid[EHEM_KID_HEX_SIZE];
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES256",
-                                     TEST_KID, NULL, 0, NULL, NULL, 0, kid),
-                     EHEM_ERR_DEVICE);
+    ehem_key_derive_params p = derive_params("AES256");
+    p.ext_kid = TEST_KID;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_DEVICE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+    assert_non_null(strstr(ehem_last_error(ctx)->device_payload,
+                           "not ecdh capable"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Pre-validation → EHEM_ERR_ARG with NO transport call.
+/* Pre-validation → EHEM_ERR_ARG with NO transport call and http_status 0
+ * (decision D8): NULL params / kid_out / kid / label / type; both peers; a
+ * 68-byte pubkey, a NULL pubkey with a length, a given pubkey of length 0; a
+ * 17-char, an empty or a non-printable type; a 65-byte label; a 129-byte or
+ * EXTAID… descr; a given salt of length 0, a NULL salt with a length, a
+ * 129-byte salt; a malformed kid / ext_kid. A refusal after a device 409
+ * carries its own detail (http_status 0), not the stale 409.
  * verifies: REQ-KEY-009, REQ-KEY-005 */
 static void test_derive_arg_guards(void **state)
 {
@@ -1941,44 +2133,145 @@ static void test_derive_arg_guards(void **state)
     assert_non_null(fake);
     ehem_ctx *ctx = logged_in_ctx(fake);
     const uint8_t pub[] = {0x01};
-    uint8_t big[68] = {0};
-    uint8_t big129[129] = {0};
+    uint8_t big68[EHEM_ECDH_PUBKEY_MAX + 1] = {0};
+    uint8_t big129[EHEM_HKDF_SALT_MAX + 1] = {0};
     char kid[EHEM_KID_HEX_SIZE];
+    ehem_key_derive_params p;
 
-    /* Both peers / neither peer. */
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", TEST_KID,
-                                     pub, 1, NULL, NULL, 0, kid), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", NULL,
-                                     NULL, 0, NULL, NULL, 0, kid), EHEM_ERR_ARG);
+#define DERIVE_ARG(expr_setup, what)                                          \
+    do {                                                                      \
+        p = derive_params("AES128");                                          \
+        expr_setup;                                                           \
+        assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_ARG);        \
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);               \
+        assert_non_null(strstr(ehem_last_error(ctx)->message, what));         \
+    } while (0)
+
+    /* NULL arguments. */
+    assert_int_equal(ehem_key_derive(NULL, NULL, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_derive(ctx, NULL, kid), EHEM_ERR_ARG);
+    p = derive_params("AES128");
+    assert_int_equal(ehem_key_derive(ctx, &p, NULL), EHEM_ERR_ARG);
+    DERIVE_ARG(p.kid = NULL, "required");
+    DERIVE_ARG(p.label = NULL, "required");
+    DERIVE_ARG(p.type = NULL, "required");
+    /* Both peers (a given ext_kid with a pubkey, or with a NULL pubkey that
+     * has a length). */
+    DERIVE_ARG((p.ext_kid = TEST_KID, p.pubkey = pub, p.pubkey_len = 1),
+               "not both");
+    DERIVE_ARG((p.ext_kid = TEST_KID, p.pubkey_len = 1), "not both");
+    /* The pubkey: 68 bytes, NULL with a length, a given one of length 0. */
+    DERIVE_ARG((p.pubkey = big68, p.pubkey_len = sizeof big68), "1..67");
+    DERIVE_ARG(p.pubkey_len = 32, "1..67");
+    DERIVE_ARG((p.pubkey = pub, p.pubkey_len = 0), "1..67");
     /* Malformed kids. */
-    assert_int_equal(ehem_key_derive(ctx, "xyz", "d", "AES128", TEST_KID,
-                                     NULL, 0, NULL, NULL, 0, kid), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", "xyz",
-                                     NULL, 0, NULL, NULL, 0, kid), EHEM_ERR_ARG);
-    /* Type too long (17 chars) / empty. */
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "01234567890123456",
-                                     TEST_KID, NULL, 0, NULL, NULL, 0, kid),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "", TEST_KID,
-                                     NULL, 0, NULL, NULL, 0, kid), EHEM_ERR_ARG);
-    /* Oversized peer pubkey (68 > 67). */
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", NULL,
-                                     big, sizeof big, NULL, NULL, 0, kid),
-                     EHEM_ERR_ARG);
+    DERIVE_ARG((p.kid = "xyz", p.ext_kid = TEST_KID), "kid must be");
+    DERIVE_ARG(p.kid = PEER_KID "0", "kid must be");
+    DERIVE_ARG(p.ext_kid = "xyz", "ext_kid must be");
+    DERIVE_ARG(p.ext_kid = "zzbbccddeeff00112233445566778899",
+               "ext_kid must be");
+    /* The type: 17 chars, empty, a TAB, 0x7F. */
+    DERIVE_ARG(p.type = "01234567890123456", "type must be");
+    DERIVE_ARG(p.type = "", "type must be");
+    DERIVE_ARG(p.type = "AES\t128", "type must be");
+    DERIVE_ARG(p.type = "AES128\x7f", "type must be");
     /* The REQ-KEY-005 label / descr policy: a 65-byte label, a 129-byte
      * descr, the reserved EXTAID prefix. */
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, LABEL65, "AES128",
-                                     TEST_KID, NULL, 0, NULL, NULL, 0, kid),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", TEST_KID,
-                                     NULL, 0, NULL, big129, sizeof big129,
-                                     kid), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", TEST_KID,
-                                     NULL, 0, NULL,
-                                     (const uint8_t *)"EXTAIDxyz", 9, kid),
-                     EHEM_ERR_ARG);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "EXTAID"));
+    DERIVE_ARG(p.label = LABEL65, "label must be");
+    DERIVE_ARG((p.descr = big129, p.descr_len = sizeof big129),
+               "descr must be");
+    DERIVE_ARG((p.descr = (const uint8_t *)"EXTAIDxyz", p.descr_len = 9),
+               "EXTAID");
+    /* The salt: a given one of length 0, NULL with a length, 129 bytes. */
+    DERIVE_ARG((p.hkdf_salt = pub, p.hkdf_salt_len = 0), "hkdf_salt");
+    DERIVE_ARG(p.hkdf_salt_len = 16, "hkdf_salt");
+    DERIVE_ARG((p.hkdf_salt = big129, p.hkdf_salt_len = sizeof big129),
+               "hkdf_salt");
+#undef DERIVE_ARG
     assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    /* After a device 409, a refusal shows its own detail. */
+    push_login(fake, "kva");
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_derive(ctx, NULL, kid), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/derive");
+    leave_stale_409(fake, ctx);
+    p = derive_params("AES128");
+    p.hkdf_salt_len = 1;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/derive");
+    /* The login exchange (2) and the two 409 creates; no derive sent. */
+    assert_int_equal((int)fake_transport_request_count(fake), 2 + 2);
+
+    /* Missing / malformed kid in an otherwise-good 200 → PROTOCOL. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, "{}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"xyz\"}"), 0);
+    p = derive_params("AES128");
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_ERR_PROTOCOL);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "32 hex"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The bounds that reach the device: neither peer (the HMAC parent), a
+ * 67-byte pubkey (EHEM_ECDH_PUBKEY_MAX, a compressed P-521 point) and a
+ * 128-byte salt (EHEM_HKDF_SALT_MAX) are sent, byte-exact; a 1-byte salt
+ * too.
+ * verifies: REQ-KEY-009 */
+static void test_derive_bounds_sent(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kvb");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\"}"), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    uint8_t pub67[EHEM_ECDH_PUBKEY_MAX];
+    uint8_t salt128[EHEM_HKDF_SALT_MAX];
+    const uint8_t salt1[] = {0xff};
+    char pub_b64[96], salt_b64[180];
+    char want[512];
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_derive_params p;
+
+    memset(pub67, 0x02, sizeof pub67);
+    memset(salt128, 0xA5, sizeof salt128);
+    assert_int_not_equal(ehem_b64_std_encode(pub67, sizeof pub67, pub_b64,
+                                             sizeof pub_b64), (size_t)-1);
+    assert_int_not_equal(ehem_b64_std_encode(salt128, sizeof salt128,
+                                             salt_b64, sizeof salt_b64),
+                         (size_t)-1);
+
+    p = derive_params("SECP521R1");
+    p.pubkey = pub67;
+    p.pubkey_len = sizeof pub67;
+    p.hkdf_salt = salt128;
+    p.hkdf_salt_len = sizeof salt128;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_OK);
+    snprintf(want, sizeof want,
+             "{\"kid\":\"" PEER_KID "\",\"label\":\"d\",\"type\":\"SECP521R1\","
+             "\"pubkey\":\"%s\",\"hkdf_salt\":\"%s\"}", pub_b64, salt_b64);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        want);
+
+    p = derive_params("SHA2-512");
+    p.label = LABEL64;
+    p.hkdf_salt = salt1;
+    p.hkdf_salt_len = sizeof salt1;
+    assert_int_equal(ehem_key_derive(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+        "{\"kid\":\"" PEER_KID "\",\"label\":\"" LABEL64 "\","
+        "\"type\":\"SHA2-512\",\"hkdf_salt\":\"/w==\"}");
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -2802,8 +3095,13 @@ int main(void)
         /* REQ-KEY-009: derive. */
         cmocka_unit_test(test_derive_ext_kid_body),
         cmocka_unit_test(test_derive_pubkey_full_body),
+        cmocka_unit_test(test_derive_hmac_parent_body),
+        cmocka_unit_test(test_derive_salt_body),
+        cmocka_unit_test(test_derive_409_duplicate),
+        cmocka_unit_test(test_derive_status_table),
         cmocka_unit_test(test_derive_406_device),
         cmocka_unit_test(test_derive_arg_guards),
+        cmocka_unit_test(test_derive_bounds_sent),
         cmocka_unit_test(test_search_prefix_body),
         cmocka_unit_test(test_search_suffix_body),
         cmocka_unit_test(test_search_substring_body),

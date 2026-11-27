@@ -98,9 +98,11 @@ target_compile_options(test_logger_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_logger_live COMMAND test_logger_live)
 set_tests_properties(test_logger_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
-# REQ-KEY-009: live derive — byte-exact ECDH+HKDF pipeline proof vs the shim,
-# determinism probes (equal-length + the SECP521R1 stale-stack quirk), and the
-# exact-scope probe. Internal-linking (shim + internal request path).
+# REQ-KEY-009: live derive — the firmware 1.3.x HKDF-SHA512 pipeline
+# reproduced byte for byte (ECDH and HMAC parents, salt, ext_kid peer,
+# CURVE25519 and SHA1 targets), SECP* determinism, the 406 / 409 / 400
+# refusals and the exact-scope probe. Internal-linking (shim, crypto_ref
+# HKDF-SHA512 / SHA-1 on either backend, internal request path).
 add_executable(test_derive_live test_derive_live.c)
 target_link_libraries(test_derive_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_derive_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
