@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-040"]
 evidence:
-  commits: []
+  commits: ["09c061e", "ce25fd8"]   # start; the implementation (ECDSA raw r||s, sig_len, the raw-verifying shim, ehem_sign flags + the prehashed ECDSA selector; cherry-picked from m14/050); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, unit (fake transport), sign (`verifies: REQ-OPS-001`, REQ-API-013): tests/unit/test_sign.c 9/9 — test_sign_body_and_decode and test_sign_with_sig_ctx keep their byte-exact 1.x bodies with flags 0; new test_sign_deterministic_body (SHA256WithECDSA + EHEM_SIGN_DETERMINISTIC → body exactly {kid, msg, alg, det: true}; the same call with flags 0 → no `det` member at all; Ed25519ctx + ctx + the flag → {kid, msg, alg, ctx, det}); new test_sign_unknown_flags_arg (1u<<1, DETERMINISTIC|1u<<1, 1u<<31, ~0u → ARG, http_status 0, message `crypto/sign: unknown flags bit (only EHEM_SIGN_DETERMINISTIC is defined)`, 0 transport calls — no login either); new test_sign_ecdsa_prehash_verbatim (alg ECDSA + a 32-byte digest + det → byte-exact body with alg ECDSA, a 64-byte raw reply returned as is; a 19-byte digest and SHA1WithECDSA sent verbatim — no client check); test_sign_arg_guards (11 guards, 0 requests); test_sign_device_errors (400 with and without payload → ARG / 400, 403 → SCOPE_DENIED, 404 → NOT_FOUND, 406 → DEVICE, 409 → STATE). Callers moved to the 9-argument call: test_verify.c test_verify_shares_sign_token, test_hmac.c test_hmac_after_sign_no_second_token, test_status_map.c test_http_context_tls_only_paths (all green)."
     - "2026-11-27, unit, classifier (`verifies: REQ-KEY-006`): tests/unit/test_keytype.c 5/5 — test_bare_names (25 names; sig_len SECP256R1/384R1/521R1/256K1 64/96/132/64, ED25519 64, ED448 114, MLDSA44/65/87 2420/3309/4627, 0 for CURVE*, AES*, SHA2-*/SHA3-*, MLKEM*, CERT, DER_PKEY; pubkey_len unchanged), test_live_flag_sets (ATT,PKEY,ECDH,ExDSA,SECP256R1 → sig_len 64), test_tolerant_parsing, new test_struct_layout (sig_len directly after pubkey_len and the last member: sizeof == offsetof(sig_len) + sizeof(size_t); a 0xA5-filled struct fully rewritten by a parse), test_family_str."
@@ -188,7 +188,7 @@ prehash path as the virtual HEM shows them.
       (ehem_key_type_info, the mode-token note), crypto_shim.h; API-GUIDE:
       the Getting-started call, five module-index rows (one new), the
       examples text, four migration rows (evidence.notes).
-- [ ] REQ-OPS-001 / OPS-003 / KEY-006 criteria this step meets ticked with
+- [x] REQ-OPS-001 / OPS-003 / KEY-006 criteria this step meets ticked with
       evidence (REQ-TEST-004's matrix run is STEP-M14-100's);
       difference-log rows added; TRACE regenerated.
       — Not ticked: everything but the last clause is done — REQ-OPS-001

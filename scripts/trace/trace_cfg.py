@@ -8,18 +8,18 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-150 DONE — ExtAuth pairing, request and token on firmware 1.3.1. epk / pid "
-    "are checked as strict, canonical base64 of 32 bytes (EHEM_ERR_ARG, no I/O); ext/validate names its 409 / 406 "
-    "/ 400 / 500 causes (a re-pair of a paired key → EHEM_ERR_STATE 409); ext_request and ext_confirm_begin "
-    "refuse an out-of-range ctx / note before any leg; ext/token names the ctx-binding 401 and the scope-rule 406 "
-    "(still EHEM_ERR_AUTH_FAILED, L2); the simulated authenticator's cites point at 1.3.1 and a 1.3.1 authreq "
-    "fixture is captured from the virtual HEM. Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, "
-    "the gates, MinGW -fsyntax-only, mutation runs; the virtual HEM: test_ext_pair_live, test_ext_login_live (ctx "
-    "mismatch / missing / added → 401, the 12 h cap, the 5 min default, the 1500 ms escalation after four "
-    "failures) and test_notify_session_live green, the live suite 14 pass / 7 fail. Status change: REQ-TEST-006 → "
-    "verified; REQ-AUTH-006 (its get-label leg carried by STEP-M14-100) and REQ-AUTH-007 (STEP-M14-160) stay "
-    "needs-reverify. STEP-M14-050 is in doing (its own worktree). Same day, earlier: STEP-M14-060, 130, 040, 080, "
-    "030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-050 DONE — ECDSA signatures are raw r||s and ehem_sign gains its 1.3.1 "
+    "options. Sign output and verify input are raw r||s (64 / 96 / 132 / 64 B for P-256 / P-384 / P-521 / "
+    "secp256k1); ehem_key_type_info drops sig_der and renames sig_max_len to sig_len (exact per family); the "
+    "test-only shim ehem_ecdsa_verify takes raw r||s on both backends (a DER encoding → ARG; out-of-range halves "
+    "a clean mismatch); ehem_sign(..., flags, out) with EHEM_SIGN_DETERMINISTIC (det:true only with the flag, "
+    "unknown bits → ARG) and the prehashed EHEM_SIGN_ALG_ECDSA. Proof: ./dev ci gcc + clang 40/40 on both "
+    "backends, ASan 40/40, the gates, MinGW -fsyntax-only, the old DER shim fails the new vectors; the virtual "
+    "HEM: test_sign_live 6/6 and test_verify_live 2/2 on both backends, the live suite 14 pass / 7 fail with "
+    "test_sign_live:187 gone. Status changes: REQ-OPS-001 and REQ-OPS-003 → implemented (physical criteria "
+    "carried by STEP-M14-310); REQ-KEY-006 and REQ-TEST-004 stay needs-reverify until STEP-M14-100. STEP-M14-160 "
+    "is in doing (its own worktree). Same day, earlier: STEP-M14-150, 060, 130, 040, 080, 030, 020, 010 and the "
+    "decomposition (below).)"
 )
 
 TOTALS_NOTE = (

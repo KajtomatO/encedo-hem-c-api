@@ -152,3 +152,4 @@ API-change list for them (it is the "Migrating from 1.x" section).
       only the physical and STEP-M14-310-deferred criteria open (listed);
       ARCHITECTURE §11 M14 RC record written.
 - [ ] REQ-BUILD-004 (carried from STEP-M14-010): every `./dev` command run once from a fresh clone of the release candidate on the dev host (the original 2026-07-16 criterion; `install-dependencies` only up to its prompt), recorded in the criterion.
+- [ ] Windows link check (from STEP-M14-050): the wolfSSL crypto shim now calls `wc_ecc_rs_raw_to_sig`; the Windows CI legs (MSYS2 wolfSSL) and the release job's pinned wolfSSL 5.7.2 must link it — confirmed from the CI / release run logs of the candidate.
