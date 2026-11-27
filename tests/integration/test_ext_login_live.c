@@ -12,21 +12,36 @@
  *           rewrite; ctx/note echoed; the scope object is keyed by
  *           base64(pid) and its entry decrypts+authenticates with K =
  *           HMAC(ECDH(identity, eid), jti); token: the issued bearer's
- *           sub = base64(kid), scope #-stripped, exp = the authreply's exp;
- *           the bearer AUTHENTICATES a real GET /api/system/config; a
- *           tampered authreply → EHEM_ERR_AUTH_FAILED with HTTP 401),
+ *           sub = base64(kid), scope #-stripped, exp = the authreply's exp
+ *           below the 12 h cap, ctx = the requested one; the bearer
+ *           AUTHENTICATES a real GET /api/system/config (hostname + eid, no
+ *           devid on 1.3.x); a tampered authreply → EHEM_ERR_AUTH_FAILED with
+ *           HTTP 401; the ctx binding — an authreply with ctx "other",
+ *           without ctx, or with a ctx the request did not name → 401, after
+ *           which the right authreply still redeems (the jti was not
+ *           consumed), a second redeem → 401 (single use); the bearer
+ *           lifetime — an authreply exp of now + 2 days → a bearer capped at
+ *           now + 12 h, no exp → now + 5 min; a sealed scope that breaks the
+ *           scope rules ("bogus") → 406 → EHEM_ERR_AUTH_FAILED),
  *           REQ-TEST-006 (the full simulated login cycle runs unattended
- *           with zero broker traffic)
+ *           with zero broker traffic; the sim only echoes the request's ctx)
  *
  * Internal-linking exception (test_auth_live precedent): needs the crypto
  * shim + ext_sim, and drives the transport directly for the bearer-use leg.
  */
+#if !defined(_WIN32)
+#define _POSIX_C_SOURCE 199309L   /* clock_gettime under -std=c99 */
+#endif
 #include <stdarg.h>
 #include <stddef.h>
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include <cmocka.h>
 
 #include "ehem/ehem.h"
@@ -157,6 +172,86 @@ static char *decrypt_own_entry(const ehem_json *payload, const char *pid_b64,
     return plain;
 }
 
+/* Monotonic wall clock in milliseconds (the ext/token reply timing). */
+static long mono_ms(void)
+{
+#if defined(_WIN32)
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (long)(c.QuadPart * 1000 / f.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000L + (long)(ts.tv_nsec / 1000000L);
+#endif
+}
+
+/* The authenticator's countersigned authreply for one authreq: echo `jti`,
+ * present the identity key as iss, the pid, the scheme-A seal of `sealed`
+ * under K = HMAC(ECDH(identity, eid), jti), `ctx_claim` when non-NULL and
+ * `exp` when has_exp. HS256 over ECDH(identity, eid). Caller frees. */
+static char *build_authreply(const ehem_sim_keypair *identity,
+                             const uint8_t eid_raw[32],
+                             const uint8_t jti_raw[32], const char *pid_b64,
+                             const char *sealed, const char *ctx_claim,
+                             int has_exp, int64_t exp)
+{
+    uint8_t ecdh[32];
+    char *scope_value = NULL, *authreply = NULL;
+    char *jti_b64 = ehem_sim_b64(jti_raw, 32);
+    char *iss_b64 = ehem_sim_b64(identity->pub, 32);
+    ehem_json *claims = ehem_json_new_object();
+
+    assert_non_null(jti_b64);
+    assert_non_null(iss_b64);
+    assert_non_null(claims);
+    assert_int_equal(ehem_sim_shared(identity, eid_raw, ecdh), 0);
+    assert_int_equal(ehem_sim_scheme_a_encrypt(sealed, jti_raw, ecdh,
+                                               &scope_value), 0);
+    assert_true(ehem_json_add_string(claims, "jti", jti_b64));
+    assert_true(ehem_json_add_string(claims, "iss", iss_b64));
+    assert_true(ehem_json_add_string(claims, "pid", pid_b64));
+    assert_true(ehem_json_add_string(claims, "scope", scope_value));
+    if (ctx_claim != NULL) {
+        assert_true(ehem_json_add_string(claims, "ctx", ctx_claim));
+    }
+    if (has_exp) {
+        assert_true(ehem_json_add_int64(claims, "exp", exp));
+    }
+    assert_int_equal(ehem_sim_jwt_build(claims, ecdh, &authreply), 0);
+
+    ehem_json_free(claims);
+    free(jti_b64);
+    free(iss_b64);
+    free(scope_value);
+    return authreply;
+}
+
+/* One ext/token call on `c`, timed (the device pads its replies, OAS
+ * 1440-1444) and printed with its outcome. */
+static ehem_rc timed_token(ehem_ctx *c, const char *what,
+                           const char *authreply, char **token)
+{
+    long t0 = mono_ms(), ms;
+    ehem_rc rc = ehem_ext_token(c, authreply, token);
+    ms = mono_ms() - t0;
+    fprintf(stderr, "[test_ext_login_live] ext/token %-28s -> %s, HTTP %ld, "
+            "%ld ms\n", what, ehem_rc_str(rc), ehem_last_error(c)->http_status,
+            ms);
+    return rc;
+}
+
+/* A bearer's iat / exp claims. */
+static void bearer_times(const char *token, int64_t *iat, int64_t *exp)
+{
+    ehem_json *bearer = ehem_sim_jwt_peek(token);
+    assert_non_null(bearer);
+    assert_true(ehem_json_get_int64(bearer, "iat", iat));
+    assert_true(ehem_json_get_int64(bearer, "exp", exp));
+    ehem_json_free(bearer);
+}
+
 static void test_full_login_roundtrip(void **state)
 {
     (void)state;
@@ -172,7 +267,7 @@ static void test_full_login_roundtrip(void **state)
                                      "EHEMTEST simulated login", eid_raw,
                                      jti_raw);
 
-    /* Claims: iss = eid, 60-min lifetime, ctx/note echoed. */
+    /* Claims: iss = eid, 60-min authreq lifetime, ctx/note echoed. */
     const char *sv = NULL;
     int64_t iat = 0, exp = 0;
     char *eid_b64 = ehem_sim_b64(eid_raw, 32);
@@ -191,41 +286,57 @@ static void test_full_login_roundtrip(void **state)
                                     jti_raw);
     assert_string_equal(plain, "system:config");
 
-    uint8_t ecdh[32];
-    assert_int_equal(ehem_sim_shared(&identity, eid_raw, ecdh), 0);
-    char *scope_value = NULL;
-    assert_int_equal(ehem_sim_scheme_a_encrypt("system:config", jti_raw, ecdh,
-                                               &scope_value), 0);
-
-    char *jti_b64 = ehem_sim_b64(jti_raw, 32);
-    char *iss_b64 = ehem_sim_b64(identity.pub, 32);
-    ehem_json *reply_claims = ehem_json_new_object();
-    assert_non_null(reply_claims);
-    assert_true(ehem_json_add_string(reply_claims, "jti", jti_b64));
-    assert_true(ehem_json_add_string(reply_claims, "iss", iss_b64));
-    assert_true(ehem_json_add_string(reply_claims, "pid", pid_b64));
-    assert_true(ehem_json_add_string(reply_claims, "scope", scope_value));
-    assert_true(ehem_json_add_string(reply_claims, "ctx", "ehemtest"));
-    assert_true(ehem_json_add_int64(reply_claims, "exp", exp));
-    char *authreply = NULL;
-    assert_int_equal(ehem_sim_jwt_build(reply_claims, ecdh, &authreply), 0);
+    char *authreply = build_authreply(&identity, eid_raw, jti_raw, pid_b64,
+                                      "system:config", "ehemtest", 1, exp);
+    char *token = NULL;
 
     /* Tampered reply first: flip one signature character → 401 AUTH_FAILED. */
     {
         size_t n = strlen(authreply);
         char saved = authreply[n - 1];
         authreply[n - 1] = (saved == 'A') ? 'B' : 'A';
-        char *tok = NULL;
-        assert_int_equal(ehem_ext_token(anon, authreply, &tok),
-                         EHEM_ERR_AUTH_FAILED);
+        assert_int_equal(timed_token(anon, "tampered signature", authreply,
+                                     &token), EHEM_ERR_AUTH_FAILED);
         assert_int_equal(ehem_last_error(anon)->http_status, 401);
-        assert_null(tok);
+        assert_null(token);
         authreply[n - 1] = saved;
     }
 
-    char *token = NULL;
-    assert_int_equal(ehem_ext_token(anon, authreply, &token), EHEM_OK);
+    /* ctx binding (1.3.0, DEV-514; OAS 1432-1438): the device recomputes the
+     * jti MAC with the authreply's ctx, so another ctx or none → 401 —
+     * WITHOUT consuming the jti. */
+    {
+        char *other = build_authreply(&identity, eid_raw, jti_raw, pid_b64,
+                                      "system:config", "other", 1, exp);
+        char *none = build_authreply(&identity, eid_raw, jti_raw, pid_b64,
+                                     "system:config", NULL, 1, exp);
+        assert_int_equal(timed_token(anon, "ctx \"other\"", other, &token),
+                         EHEM_ERR_AUTH_FAILED);
+        assert_int_equal(ehem_last_error(anon)->http_status, 401);
+        assert_non_null(strstr(ehem_last_error(anon)->message,
+                               "ctx differs from the request's"));
+        assert_null(token);
+        assert_int_equal(timed_token(anon, "no ctx", none, &token),
+                         EHEM_ERR_AUTH_FAILED);
+        assert_int_equal(ehem_last_error(anon)->http_status, 401);
+        assert_null(token);
+        free(other);
+        free(none);
+    }
+
+    /* ... so the right authreply still redeems. */
+    assert_int_equal(timed_token(anon, "right authreply", authreply, &token),
+                     EHEM_OK);
     assert_non_null(token);
+
+    /* One authreq yields one token: the same authreply again → 401. */
+    {
+        char *again = NULL;
+        assert_int_equal(timed_token(anon, "replay", authreply, &again),
+                         EHEM_ERR_AUTH_FAILED);
+        assert_int_equal(ehem_last_error(anon)->http_status, 401);
+        assert_null(again);
+    }
 
     /* --- bearer claims ----------------------------------------------------- */
     ehem_json *bearer = ehem_sim_jwt_peek(token);
@@ -243,9 +354,9 @@ static void test_full_login_roundtrip(void **state)
     assert_string_equal(sv, "system:config");
     int64_t bearer_exp = 0;
     assert_true(ehem_json_get_int64(bearer, "exp", &bearer_exp));
-    assert_int_equal(bearer_exp, exp);            /* exp = authreply's exp */
+    assert_int_equal(bearer_exp, exp);   /* the authreply's exp (< 12 h cap) */
     assert_true(ehem_json_get_string(bearer, "ctx", &sv));
-    assert_string_equal(sv, "ehemtest");
+    assert_string_equal(sv, "ehemtest");          /* the requested ctx */
     free(sub_expect);
     ehem_json_free(bearer);
 
@@ -267,11 +378,99 @@ static void test_full_login_roundtrip(void **state)
                          EHEM_OK);
         assert_int_equal(resp.status, 200);
         assert_non_null(resp.body);
-        assert_non_null(strstr((const char *)resp.body, "devid"));
+        /* 1.3.x: `devid` is gone (OAS 437); hostname and eid remain. */
+        assert_non_null(strstr((const char *)resp.body, "\"hostname\""));
+        assert_non_null(strstr((const char *)resp.body, "\"eid\""));
+        assert_null(strstr((const char *)resp.body, "\"devid\""));
         ehem_response_free(&resp);
     }
 
-    /* --- scope rewrite: keymgmt:use:<kid> → #-meta + 15-min lifetime ------- */
+    /* --- lifetime: an authreply exp of now + 2 days → capped at 12 h ------- */
+    {
+        uint8_t jti_l[32];
+        int64_t req_iat = 0, b_iat = 0, b_exp = 0;
+        char *tok = NULL;
+        ehem_json *pl = run_request(anon, "system:config", "ehemtest-life",
+                                    NULL, eid_raw, jti_l);
+        assert_true(ehem_json_get_int64(pl, "iat", &req_iat));
+        char *ar = build_authreply(&identity, eid_raw, jti_l, pid_b64,
+                                   "system:config", "ehemtest-life", 1,
+                                   req_iat + 2 * 86400);
+        assert_int_equal(timed_token(anon, "exp now + 2 days", ar, &tok),
+                         EHEM_OK);
+        bearer_times(tok, &b_iat, &b_exp);
+        fprintf(stderr, "[test_ext_login_live] exp now+2d: bearer exp - iat "
+                "= %lld s (authreq iat %lld, bearer iat %lld)\n",
+                (long long)(b_exp - b_iat), (long long)req_iat,
+                (long long)b_iat);
+        assert_true(b_exp - b_iat >= 43199 && b_exp - b_iat <= 43200);
+        assert_true(b_exp >= req_iat + 43200);
+        assert_true(b_exp <= req_iat + 43200 + 60);   /* a minute of skew */
+        ehem_zeroize(tok, strlen(tok));
+        ehem_ext_token_free(tok);
+        free(ar);
+        ehem_json_free(pl);
+    }
+
+    /* --- lifetime: no exp → now + 5 min; a ctx the request did not name ---- */
+    {
+        uint8_t jti_d[32];
+        int64_t req_iat = 0, b_iat = 0, b_exp = 0;
+        char *tok = NULL;
+        ehem_json *pl = run_request(anon, "system:config", NULL, NULL,
+                                    eid_raw, jti_d);
+        assert_false(ehem_json_has(pl, "ctx"));
+        assert_true(ehem_json_get_int64(pl, "iat", &req_iat));
+        /* An added ctx breaks the binding as well (401, jti kept). */
+        char *added = build_authreply(&identity, eid_raw, jti_d, pid_b64,
+                                      "system:config", "added", 0, 0);
+        assert_int_equal(timed_token(anon, "ctx added", added, &tok),
+                         EHEM_ERR_AUTH_FAILED);
+        assert_int_equal(ehem_last_error(anon)->http_status, 401);
+        assert_null(tok);
+        char *ar = build_authreply(&identity, eid_raw, jti_d, pid_b64,
+                                   "system:config", NULL, 0, 0);
+        assert_int_equal(timed_token(anon, "no exp, no ctx", ar, &tok),
+                         EHEM_OK);
+        bearer_times(tok, &b_iat, &b_exp);
+        fprintf(stderr, "[test_ext_login_live] no exp: bearer exp - iat = "
+                "%lld s\n", (long long)(b_exp - b_iat));
+        assert_true(b_exp - b_iat >= 299 && b_exp - b_iat <= 300);
+        assert_true(b_exp >= req_iat + 300 && b_exp <= req_iat + 300 + 60);
+        {
+            ehem_json *bj = ehem_sim_jwt_peek(tok);
+            assert_non_null(bj);
+            assert_false(ehem_json_has(bj, "ctx"));   /* none requested */
+            ehem_json_free(bj);
+        }
+        ehem_zeroize(tok, strlen(tok));
+        ehem_ext_token_free(tok);
+        free(added);
+        free(ar);
+        ehem_json_free(pl);
+    }
+
+    /* --- the sealed scope must pass the scope rules (1.3.1, OAS 1446-1454):
+     *     the sim seals "bogus" → 406 → EHEM_ERR_AUTH_FAILED ---------------- */
+    {
+        uint8_t jti_b[32];
+        char *tok = NULL;
+        ehem_json *pl = run_request(anon, "system:config", "ehemtest-bogus",
+                                    NULL, eid_raw, jti_b);
+        char *ar = build_authreply(&identity, eid_raw, jti_b, pid_b64,
+                                   "bogus", "ehemtest-bogus", 0, 0);
+        assert_int_equal(timed_token(anon, "sealed scope \"bogus\"", ar, &tok),
+                         EHEM_ERR_AUTH_FAILED);
+        assert_int_equal(ehem_last_error(anon)->http_status, 406);
+        assert_non_null(strstr(ehem_last_error(anon)->message,
+                               "breaks the scope rules"));
+        assert_null(tok);
+        free(ar);
+        ehem_json_free(pl);
+    }
+
+    /* --- scope rewrite: keymgmt:use:<kid> → #-meta + a 15-min AUTHREQ
+     *     lifetime (the authreq's, not the bearer's) ------------------------ */
     {
         char use_scope[64];
         snprintf(use_scope, sizeof use_scope, "keymgmt:use:%s", kid);
@@ -303,12 +502,9 @@ static void test_full_login_roundtrip(void **state)
         ehem_json_free(p2);
     }
 
+    ehem_zeroize(token, strlen(token));
     ehem_ext_token_free(token);
     free(authreply);
-    ehem_json_free(reply_claims);
-    free(jti_b64);
-    free(iss_b64);
-    free(scope_value);
     free(plain);
     free(eid_b64);
     ehem_json_free(payload);

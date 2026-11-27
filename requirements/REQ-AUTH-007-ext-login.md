@@ -131,44 +131,118 @@ decision D4 (REQ-AUTH-014); the RTC-403 and 409 mapping is D2
 - [ ] Unit (fake transport, tests/unit/test_ext.c): request / token
       shapes — a one-value `scope` is a JSON string, a two-value scope a
       JSON array; token returned verbatim; no Authorization header and no
-      login exchange on the wire.
-- [ ] Unit: argument pre-validation → `EHEM_ERR_ARG`, zero transport
+      login exchange on the wire. — 2026-11-27 (STEP-M14-150; not ticked:
+      the two-value JSON array arrives with STEP-M14-160):
+      `test_request_happy_unauthenticated` (one request, no Authorization,
+      `"scope":"system:config"`), `test_request_arg_bounds` and
+      `test_strict_b64_epk_pid` (whole one-value bodies
+      `{"epk":…,"scope":"keymgmt:list"[,"ctx":…,"note":…]}`),
+      `test_token_happy_and_failures` (token verbatim, no Authorization).
+- [x] Unit: argument pre-validation → `EHEM_ERR_ARG`, zero transport
       calls: an invalid scope value or list (REQ-AUTH-013 cases), a
       non-canonical or unpadded `epk`, `ctx_str` of 0 or 65 bytes and
       `note` of 0 or 129 bytes (a 64-byte multi-byte UTF-8 `ctx_str` with
-      fewer than 64 characters is accepted, a 65-byte one refused).
-- [ ] Unit: 403 RTC → exactly one check-in + retry (second 403 terminal →
+      fewer than 64 characters is accepted, a 65-byte one refused). —
+      2026-11-27 (STEP-M14-150): test_ext `test_request_arg_bounds` — ctx 0
+      / 65 bytes and note 0 / 129 bytes → ARG, http 0, the whole detail
+      (`ext/request: ctx must be 1..64 bytes (65 given; the device answers
+      400 otherwise)`, the note's `1..128 bytes (129 given; ...)`), 32 ×
+      U+00E9 + one byte (65 bytes, 33 characters) refused; invalid scope
+      values (STEP-M14-130's: a 45-char value, `storage:disk2`,
+      `KEYMGMT:LIST`, `""`) with `ext/request: invalid scope '<value>'`;
+      the invalid lists of REQ-AUTH-013 (`test_scope_list_grammar`'s cases
+      — nine values, a duplicate, `storage:disk0 storage:disk1:ro`,
+      `storage:disk0 storage:disk0:rw`, a leading, a trailing and a double
+      space, a tab, an invalid member `storage:disk2` / `KEYMGMT:GEN`,
+      `" "`) → ARG, http 0, `ext/request: invalid scope…` — 0 requests in
+      all; then a 64-byte ctx with a 128-byte note and the 64-byte ctx of
+      32 × U+00E9 (32 characters) are sent byte for byte;
+      `test_strict_b64_epk_pid` (the unpadded, non-canonical, URL-safe,
+      whitespace epk → ARG, 0 requests). Not cited as list evidence: the
+      two-value `keymgmt:list keymgmt:gen` of the same test, valid under
+      REQ-AUTH-013 and refused today only by the one-value rule
+      (STEP-M14-160 makes it pass). The listed lists are refused today by
+      that rule too; a mutant whose `ehem_scope_check` runs the list
+      validator `ehem_scope_list_is_valid` (what STEP-M14-160 enables)
+      still refuses all eleven — test_ext 17/17 with the two-value value
+      case taken out, which alone flips (scratchpad
+      step-m14-150/fix2/mut). Also on
+      the confirm path: test_confirm `test_begin_ctx_note_bounds_no_leg` —
+      ctx 0 / 65 and note 0 / 129 bytes through `ehem_ext_confirm_begin` →
+      ARG, http 0, `confirm: ctx|note must be …`, no handle, 0 requests (no
+      broker session), no push notice; 64 / 128 bytes reach the device
+      body. Mutation (the 1.x proto_ext.c): both test_ext tests fail;
+      without the confirm-side check the confirm test fails.
+- [x] Unit: 403 RTC → exactly one check-in + retry (second 403 terminal →
       `EHEM_ERR_DEVICE` "device RTC not set"; `no_auto_checkin`
       suppresses the check-in); 409 → `EHEM_ERR_STATE`; `ext/token` 401
       and 406 → `EHEM_ERR_AUTH_FAILED` with distinguishing details (the
       401 detail names the `ctx` mismatch, the 406 detail the scope rules);
-      500 → `EHEM_ERR_DEVICE`.
-- [ ] Live (virtual HEM, test_ext_login_live): pair → request → decrypt
+      500 → `EHEM_ERR_DEVICE`. — 2026-11-27 (STEP-M14-150; the RTC / 409
+      rows from STEP-M14-030 stay green): test_ext
+      `test_request_rtc_403_recovery`, `test_request_403_no_auto_checkin`,
+      `test_token_rtc_403_and_409`, `test_ext_login_checkin_409_state`;
+      `test_token_happy_and_failures` — 401 → AUTH_FAILED / 401 `auth/ext/
+      token: reply JWT rejected (401 - bad signature, expired, replayed
+      nonce, or the reply's ctx differs from the request's (the reply nonce
+      is not consumed then))`, 406 → AUTH_FAILED / 406 `... (406 - unknown
+      authenticator, unsupported scheme, scope ciphertext failed to
+      authenticate, or the approved scope breaks the scope rules)`, 500 →
+      DEVICE / 500 `/api/auth/ext/token: HTTP 500 (the device could not
+      issue the token)`, one request each (whole details asserted).
+- [x] Live (virtual HEM, test_ext_login_live): pair → request → decrypt
       own scheme-A entry → build authreply → token; the bearer
       AUTHENTICATES a real `GET /api/system/config` (200 with `hostname`
       and `eid` — `devid` is gone on 1.3.1); bearer `sub` = base64(kid),
       `exp` = the authreply's `exp` (below the 12 h cap), `ctx` = the
       requested one — all asserted; a tampered authreply → 401
-      `EHEM_ERR_AUTH_FAILED`.
-- [ ] Live (same run): `ctx` binding — an authreply with `ctx` "other" →
+      `EHEM_ERR_AUTH_FAILED`. — 2026-11-27 (STEP-M14-150, `v1.3.1-sim`,
+      under the hem.lock, alone and in the suite): test_ext_login_live
+      `test_full_login_roundtrip` 1/1 — the config GET with the minted bearer
+      → 200 with `"hostname"` and `"eid"`, no `"devid"`; sub = base64(kid),
+      scope `system:config`, exp = the authreply's (`iat` + 3600), ctx
+      `ehemtest`; the flipped-signature authreply → AUTH_FAILED / 401.
+- [x] Live (same run): `ctx` binding — an authreply with `ctx` "other" →
       401 `EHEM_ERR_AUTH_FAILED`; one without `ctx` → 401; then the correct
-      authreply → 200 (the `jti` was not consumed).
-- [ ] Live (same run): lifetime — an authreply `exp` of now + 2 days gives
+      authreply → 200 (the `jti` was not consumed). — 2026-11-27
+      (STEP-M14-150, `v1.3.1-sim`): `ctx` "other" → AUTH_FAILED / 401 (the
+      detail names the ctx mismatch), no `ctx` → 401, then the right
+      authreply → 200; also the same authreply again → 401 (one token per
+      authreq) and, on a request without `ctx`, an authreply adding `ctx`
+      "added" → 401 before the right one → 200.
+- [x] Live (same run): lifetime — an authreply `exp` of now + 2 days gives
       a bearer `exp` ≤ now + 43200 (+ a few seconds of skew); an authreply
-      without `exp` gives a bearer `exp` ≈ now + 300.
-- [ ] Live (same run): the simulated authenticator seals an invalid scope
-      (`bogus`) → 406 → `EHEM_ERR_AUTH_FAILED`.
+      without `exp` gives a bearer `exp` ≈ now + 300. — 2026-11-27
+      (STEP-M14-150, `v1.3.1-sim`): authreply `exp` = the authreq `iat` +
+      172800 → bearer `exp − iat` = 43200 s (asserted 43199..43200, and
+      `exp` within `iat_authreq` + 43200 .. + 60); no `exp` → 300 s
+      (asserted 299..300, within + 60 of `iat_authreq` + 300), the bearer
+      without `ctx` when none was requested.
+- [x] Live (same run): the simulated authenticator seals an invalid scope
+      (`bogus`) → 406 → `EHEM_ERR_AUTH_FAILED`. — 2026-11-27
+      (STEP-M14-150, `v1.3.1-sim`): AUTH_FAILED / 406, the detail naming
+      the scope rules (the correct ctx echoed, so the reply got past the jti
+      check).
 - [ ] Live (same run): `ehem_ext_request` with the scope
       `keymgmt:list system:config` → the decrypted entry is
       `keymgmt:list system:config`; the redeemed bearer's `scope` claim is
       the JSON array of both values.
-- [ ] Live (same run): `keymgmt:use:<kid>` rewrite observed — decrypted
+- [x] Live (same run): `keymgmt:use:<kid>` rewrite observed — decrypted
       entry = `<scope>#<base64 {"t":…,"l":…}>` (label matched), authreq
       `exp−iat` = 900 s; plain scope = 3600 s. (re-prove on fw 1.3.1,
-      virtual HEM)
-- [ ] Live probes: both endpoints answer on a NEVER-logged-in context
+      virtual HEM) — 2026-11-27 (STEP-M14-150, `v1.3.1-sim`): the
+      `keymgmt:use:<pairing kid>` authreq → 900 s, the entry
+      `<scope>#<base64>` with `l` = `EHEMTEST-extsim-login` and a `t`; the
+      `system:config` authreqs → 3600 s.
+- [x] Live probes: both endpoints answer on a NEVER-logged-in context
       with no Authorization header; a zero-pairing authreq is 200 with
-      `"scope": {}`. (re-prove on fw 1.3.1, virtual HEM)
+      `"scope": {}`. (re-prove on fw 1.3.1, virtual HEM) — 2026-11-27
+      (STEP-M14-150, `v1.3.1-sim`): test_ext_login_live runs every request
+      and token on a context that never logged in (`anon`); a scratch probe
+      (scratchpad step-m14-150/capture/zero_pairing_probe.c, under the
+      hem.lock) with 0 EXTAID records on the module → `ext/request` 200 with
+      the authreq `scope` claim `{}`, and `ext/token` with a junk reply →
+      401 on the same anonymous context.
 - [ ] Docs (rev 3): the include/ehem/auth.h comments of `ehem_ext_request`
       and `ehem_ext_token` state the scope rule (REQ-AUTH-013: one value
       or a space-separated set), the `ctx_str` / `note` limits in bytes
@@ -176,7 +250,21 @@ decision D4 (REQ-AUTH-014); the RTC-403 and 409 mapping is D2
       as the authreq's lifetime (not the bearer's) and the bearer `exp`
       rule (authreply `exp` capped at 12 h, 5 min when absent); no
       "≤ 1023 bytes", "silently DROP" or "60 to 15 minutes" text remains
-      (grep-checked).
+      (grep-checked). — 2026-11-27 (STEP-M14-150; not ticked: the
+      space-separated set form of the scope rule arrives with STEP-M14-160 —
+      the comment says one value today): `ehem_ext_request` (strict epk, the
+      device's own epk 400, ctx 1..64 / note 1..128 BYTES with the device
+      400 pre-empted, the ctx binding, 3600 / 900 s as the AUTHREQ's
+      lifetime not enforced at ext/token, the first 8 pairings), and
+      `ehem_ext_token` (exp capped at 12 h, 5 min when absent, ≤ 0 → 401;
+      the 401 / 406 causes incl. the ctx mismatch without nonce consumption
+      and the scope rules; 500 → DEVICE; the padding); the confirm_begin
+      comment's "15-minute bearer" is the authreq's lifetime now, and it
+      says an out-of-range `ctx_str` / `note` is refused before any leg;
+      grep of
+      auth.h: 0 hits for `1023`, `silently DROP`, `60 to 15`. The
+      `ehem_login_mobile` "15-minute bearer" line (auth.h :92) is
+      STEP-M14-160's header item.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport, tests/unit/test_ext.c, 2026-07-23):

@@ -4,14 +4,18 @@
  * verification → key inspection → dedup probe → mac → cleanup. No broker, no
  * phone (REQ-TEST-006).
  *
- * verifies: REQ-AUTH-006 (all three pairing bindings live: the request JWT's
- *           signature verifies with ECDH(our ephemeral, eid) proving the
- *           documented construction + the standard-base64 claim convention;
- *           validate imports our key under "EXTAID"+pid with our label and
- *           returns a code equal to the locally-computed
- *           HMAC-SHA256(reply, ECDH(confirm_epk, EIDkey)); re-pairing the
- *           SAME identity key → 406 DEVICE (repo dedup); mac verifies
- *           locally against HMAC-SHA256(nonce, ECDH(ephemeral, EIDkey))),
+ * verifies: REQ-AUTH-006 (all three pairing bindings live on firmware
+ *           1.3.x: the request JWT's signature verifies with ECDH(our
+ *           ephemeral, eid) proving the documented construction + the
+ *           standard-base64 claim convention; validate imports our key under
+ *           "EXTAID"+pid with our label and returns a code equal to the
+ *           locally-computed HMAC-SHA256(reply, ECDH(confirm_epk, EIDkey));
+ *           keymgmt/get returns the pairing record's 38-byte descr (the
+ *           1.2.2 quirk of an omitted descr is gone); re-pairing the SAME
+ *           identity key under a fresh pid → 409 → EHEM_ERR_STATE with the
+ *           already-paired detail and no second key; mac verifies locally
+ *           against HMAC-SHA256(nonce, ECDH(ephemeral, EIDkey)); code /
+ *           nonce / mac / eid are standard base64 with padding),
  *           REQ-TEST-006 (the simulated-authenticator cycle runs unattended
  *           with zero broker traffic; EHEMTEST-labeled, tracked, cleaned)
  *
@@ -106,6 +110,45 @@ static char *build_reply(const uint8_t jti_raw[32],
     return reply;
 }
 
+/* Search the EXTAID records (descr prefix): assert ours (`kid`) is there
+ * exactly once with our label and the descr "EXTAID" + `our_pid`; count the
+ * records whose descr suffix is `probe_pid` into *probe_hits (when given);
+ * return the number of EXTAID records. Other pairings on the device are only
+ * counted, never touched. */
+static size_t count_extaid(const char *kid, const uint8_t our_pid[32],
+                           const uint8_t *probe_pid, size_t *probe_hits)
+{
+    ehem_key_page *page = NULL;
+    size_t found = 0, total;
+    assert_int_equal(ehem_key_search(g_ctx, (const uint8_t *)"EXTAID", 6,
+                                     EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
+                     EHEM_OK);
+    assert_non_null(page);
+    if (probe_hits != NULL) {
+        *probe_hits = 0;
+    }
+    for (size_t i = 0; i < page->listed; i++) {
+        ehem_key_entry *e = &page->entries[i];
+        if (probe_pid != NULL && probe_hits != NULL && e->descr_len == 38 &&
+            memcmp(e->descr + 6, probe_pid, 32) == 0) {
+            (*probe_hits)++;
+        }
+        if (strcmp(e->kid, kid) != 0) {
+            continue;   /* other EXTAID pairings may exist on the device */
+        }
+        found++;
+        assert_non_null(e->label);
+        assert_string_equal(e->label, SIM_LABEL);
+        assert_int_equal(e->descr_len, 6 + 32);
+        assert_memory_equal(e->descr, "EXTAID", 6);
+        assert_memory_equal(e->descr + 6, our_pid, 32);
+    }
+    assert_int_equal(found, 1);
+    total = page->listed;
+    ehem_key_page_free(page);
+    return total;
+}
+
 static void test_pair_validate_mac_cycle(void **state)
 {
     (void)state;
@@ -149,38 +192,22 @@ static void test_pair_validate_mac_cycle(void **state)
     assert_non_null(det->pubkey);
     assert_int_equal(det->pubkey_len, 32);
     assert_memory_equal(det->pubkey, identity.pub, 32);
-    /* FIRMWARE QUIRK (live-probed 2026-07-23, REQ-AUTH-006): /keymgmt/get
-     * OMITS `descr` for the ext-paired CURVE25519 key even though list and
-     * search both return the full "EXTAID"+pid blob (REPO source is absent
-     * from the fw checkout, so this is pinned from device behavior). Pinned
-     * so a firmware that starts returning it shows up as a diff. */
-    assert_int_equal(det->descr_len, 0);
+    /* Firmware 1.3.1: keymgmt/get returns the list-style record, descr
+     * included (OAS 1158-1162, 4546-4640) — the 1.2.2 quirk of a get that
+     * omitted it is gone. descr = "EXTAID" + the 32-byte pid. (The label is
+     * read through search below until ehem_key_details carries it.) */
+    assert_non_null(det->descr);
+    assert_int_equal(det->descr_len, 6 + 32);
+    assert_memory_equal(det->descr, "EXTAID", 6);
+    assert_memory_equal(det->descr + 6, pid_src.pub, 32);
     ehem_key_details_free(det);
 
-    /* descriptor = "EXTAID" + the decoded pid — via SEARCH (descr prefix),
-     * the same repo filter the /ext/request enumeration uses. */
-    ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_search(g_ctx, (const uint8_t *)"EXTAID", 6,
-                                     EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-                     EHEM_OK);
-    assert_non_null(page);
-    size_t found = 0;
-    for (size_t i = 0; i < page->listed; i++) {
-        ehem_key_entry *e = &page->entries[i];
-        if (strcmp(e->kid, val->kid) != 0) {
-            continue;   /* other EXTAID pairings may exist on the device */
-        }
-        found++;
-        assert_non_null(e->label);
-        assert_string_equal(e->label, SIM_LABEL);
-        assert_int_equal(e->descr_len, 6 + 32);
-        assert_memory_equal(e->descr, "EXTAID", 6);
-        assert_memory_equal(e->descr + 6, pid_src.pub, 32);
-    }
-    assert_int_equal(found, 1);
-    ehem_key_page_free(page);
+    /* descriptor = "EXTAID" + the decoded pid and our label — via SEARCH
+     * (descr prefix), the same repo filter the /ext/request enumeration
+     * uses. */
+    size_t extaid_before = count_extaid(val->kid, pid_src.pub, NULL, NULL);
 
-    /* --- dedup probe: same identity key again → 406 ----------------------- */
+    /* --- dedup probe: same identity key, fresh pid → 409 STATE ------------ */
     ehem_ext_init_info *init2 = NULL;
     uint8_t jti2[32], eid2[32];
     ehem_sim_keypair eph2, pid2;
@@ -193,9 +220,29 @@ static void test_pair_validate_mac_cycle(void **state)
     char *pid2_b64 = ehem_sim_b64(pid2.pub, 32);
     ehem_ext_validate_info *val2 = NULL;
     ehem_rc rc = ehem_ext_validate(g_ctx, pid2_b64, reply2, &val2);
-    assert_int_equal(rc, EHEM_ERR_DEVICE);
+    fprintf(stderr, "[test_ext_pair_live] re-pair of the same key: %s, "
+            "HTTP %ld (%s)\n", ehem_rc_str(rc),
+            ehem_last_error(g_ctx)->http_status,
+            ehem_last_error(g_ctx)->message);
+    if (val2 != NULL) {
+        ehem_test_track(&g_reg, val2->kid);   /* removed in the teardown */
+    }
+    /* Firmware 1.3.1 maps the repository dedup to 409 (REPO_ImportKey_status,
+     * OAS 1220-1222; 1.2.2 answered 406) → EHEM_ERR_STATE, already-paired
+     * detail. */
+    assert_int_equal(rc, EHEM_ERR_STATE);
     assert_null(val2);
-    assert_int_equal(ehem_last_error(g_ctx)->http_status, 406);
+    assert_int_equal(ehem_last_error(g_ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(g_ctx)->message,
+                           "authenticator key already paired"));
+    /* ... and no second key: the EXTAID records are the same, none with the
+     * fresh pid. */
+    {
+        size_t with_pid2 = 0;
+        assert_int_equal(count_extaid(val->kid, pid_src.pub, pid2.pub,
+                                      &with_pid2), extaid_before);
+        assert_int_equal(with_pid2, 0);
+    }
 
     /* --- mac: liveness proof verified locally ----------------------------- */
     ehem_sim_keypair mac_eph;
@@ -208,6 +255,19 @@ static void test_pair_validate_mac_cycle(void **state)
 
     uint8_t nonce_raw[32], mac_key[32], mac_tag[32];
     assert_int_equal(ehem_sim_b64_key(mac->nonce, nonce_raw), 0);
+    /* eid and nonce are STANDARD base64 with padding: byte-equal to the
+     * shim's std-b64 re-encoding of the decoded bytes (code and mac are
+     * compared the same way). */
+    {
+        char *eid_std = ehem_sim_b64(eid_raw, 32);
+        char *nonce_std = ehem_sim_b64(nonce_raw, 32);
+        assert_non_null(eid_std);
+        assert_non_null(nonce_std);
+        assert_string_equal(init->eid, eid_std);
+        assert_string_equal(mac->nonce, nonce_std);
+        free(eid_std);
+        free(nonce_std);
+    }
     assert_int_equal(ehem_sim_shared(&mac_eph, eid_raw, mac_key), 0);
     assert_int_equal(ehem_hmac_sha256(mac_key, 32, nonce_raw, 32, mac_tag),
                      EHEM_OK);

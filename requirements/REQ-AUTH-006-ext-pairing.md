@@ -127,38 +127,107 @@ returns `descr` for the pairing record, so the rev 2 quirk is history.
       request/response shapes for all three bindings and the scope
       `auth:ext:pair` requested (bearer on the wire) — the part of the rev 2
       unit criterion whose behaviour is unchanged.
-- [ ] Unit (tests/unit/test_ext.c): `ext/validate` 409 →
+- [x] Unit (tests/unit/test_ext.c): `ext/validate` 409 →
       `EHEM_ERR_STATE` with the already-paired / storage detail; 406 →
       `EHEM_ERR_DEVICE` with the storing-failed detail; 400 →
       `EHEM_ERR_ARG` with `http_status` 400 and the reply-rejected detail
       (naming the after-store `epk` case); 409 on init and mac →
       `EHEM_ERR_STATE`; 401 → `EHEM_ERR_AUTH_FAILED`; 403 →
-      `EHEM_ERR_SCOPE_DENIED`.
-- [ ] Unit: `epk_b64` / `pid_b64` of 43 characters (unpadded), 45 and 46
+      `EHEM_ERR_SCOPE_DENIED`. — 2026-11-27 (STEP-M14-150): test_ext
+      `test_validate_406_and_args` — 409 → STATE / 409, 406 → DEVICE / 406,
+      400 → ARG / 400, 500 → DEVICE / 500, each with its whole detail
+      asserted (`/api/auth/ext/validate: HTTP 409 (authenticator key already
+      paired, key storage full or not ready, or the device is busy / not
+      initialised / in a self-test failure state)`, `... HTTP 406 (storing
+      the authenticator key failed (flash write or repository read))`,
+      `... HTTP 400 (reply rejected (pid, label, epk claim or authenticator
+      key); a bad epk claim is detected after the key was stored - check the
+      EXTAID keys)`, `... HTTP 500 (... the authenticator key may already be
+      stored ...)`), one request each, no retry; 401 → one re-login + resend
+      of the same body → AUTH_FAILED / 401 with the whole detail
+      `/api/auth/ext/validate: HTTP 401 (reply rejected - its JWT
+      (signature, alg, exp, nbf) or its jti (unknown, spent, older than
+      24 h; start again with ehem_ext_init); refused again after one
+      re-login and resend)` (4 requests); a 401 on that re-login keeps the
+      login's `/api/auth/token: HTTP 401…` detail and does not resend; a
+      login-challenge 409 met on the way keeps the login's detail (not the
+      validate text — src/proto_ext.c `device_answered`);
+      `test_init_missing_field_and_403` 409 → STATE
+      (`/api/auth/ext/init: HTTP 409 (device state ...`), 403 →
+      SCOPE_DENIED naming `auth:ext:pair`; `test_mac_happy_and_missing` 409
+      → STATE, the device's epk 400 → ARG / 400 and 500 → DEVICE;
+      `test_pairing_403_scope_denied` (validate / mac 403). Mutation (a copy
+      of the tree with the 1.x proto_ext.c, and with the remap keyed on the
+      status alone): the validate rows and the login-409 leg fail
+      (scratchpad step-m14-150/mut); without the validate 401 branch the
+      401 detail fails, with the 401 branch keyed on the status alone the
+      re-login-401 leg fails (step-m14-150/fix2/mut, test_ext 16/17 each).
+- [x] Unit: `epk_b64` / `pid_b64` of 43 characters (unpadded), 45 and 46
       characters, with a URL-safe character, with a non-canonical last
       character (`…B=` where the canonical form ends `…A=`), or with
       embedded whitespace → `EHEM_ERR_ARG` with zero transport calls; a
-      canonical 44-character value is sent unchanged.
+      canonical 44-character value is sent unchanged. — 2026-11-27
+      (STEP-M14-150): test_ext `test_strict_b64_epk_pid` — 12 refused values
+      (43 unpadded, 45, 46, URL-safe `_` and `-`, `…B=` of the zero key whose
+      canonical form ends `…A=`, `…9=`, a space inside, a trailing LF, a
+      leading space, a 31-byte `…Hg==`, `""`) through each of `ehem_ext_init`
+      / `_validate` (pid) / `_mac` / `_request` (epk) → ARG, http 0, the
+      whole detail `<call>: epk|pid must be strict standard base64 of exactly
+      32 bytes (44 characters ending in one '=', canonical, no whitespace)`,
+      0 requests (no login either); the canonical zero key (through init)
+      and a `/`-carrying value (through validate as pid, mac and request as
+      epk) are sent byte for byte — the whole body asserted on each of the
+      four (`{"epk":…}`, `{"pid":…,"reply":"h.p.sig"}`, `{"epk":…}`,
+      `{"epk":…,"scope":"keymgmt:list"}`). Checker:
+      `is_b64_of_32` (src/proto_ext.c) = 44 chars, one `=`, the STEP-M14-080
+      `ehem_b64_std_is_canonical`. Mutation (the 1.x lenient check): the
+      test fails at its first value.
 - [ ] Live (virtual HEM, test_ext_pair_live): full simulated pairing —
       init → locally built reply → validate returns `kid` + `code`, `code`
       verified locally via the shim recipe; the request JWT's signature
       verifies with X25519(our ephemeral, eid); the EXTAID key inspected
       via `ehem_key_get` — pubkey == our identity key, label
       `EHEMTEST-extsim`, descr = `"EXTAID"` + pid (38 bytes) — and deleted
-      in cleanup.
-- [ ] Live (same run): `ehem_ext_mac` round-trip — `mac` verified
+      in cleanup. — 2026-11-27 (STEP-M14-150, `v1.3.1-sim`, under the
+      hem.lock, alone and in the suite; not ticked: the label part):
+      test_ext_pair_live `test_pair_validate_mac_cycle` 1/1 — the request
+      JWT verifies with X25519(ephemeral, eid), aud = our epk, iss = eid;
+      validate → kid + `code` equal to the local HMAC (std base64);
+      `ehem_key_get` → pubkey == our identity key and descr_len 38,
+      `EXTAID` ‖ pid; the label `EHEMTEST-extsim` is asserted on the same
+      record through `ehem_key_search` (descr prefix `EXTAID`), because
+      `ehem_key_details` has no label member before STEP-M14-100 (D16) —
+      the box waits for that member; tracked kid deleted in the
+      teardown (no EXTAID record after the run).
+- [x] Live (same run): `ehem_ext_mac` round-trip — `mac` verified
       locally against `HMAC-SHA256(nonce, ECDH(our_ephemeral_priv,
       eid))`; base64 variant of `code`/`nonce`/`mac`/`eid` = STANDARD
       with padding (byte-equal to the shim's std-b64 output). (re-prove on
-      fw 1.3.1, virtual HEM)
-- [ ] Live probe (virtual HEM, same test): re-pairing an identical `iss`
+      fw 1.3.1, virtual HEM) — 2026-11-27 (STEP-M14-150, `v1.3.1-sim`):
+      test_ext_pair_live — `mac` and `code` string-equal to the shim's
+      std-b64 HMAC; `eid` and `nonce` string-equal to the std-b64
+      re-encoding of their decoded 32 bytes (new asserts); mac `eid` ==
+      init `eid`.
+- [x] Live probe (virtual HEM, same test): re-pairing an identical `iss`
       pubkey under a FRESH pid → HTTP 409 → `EHEM_ERR_STATE` with the
-      already-paired detail; no second key is created.
-- [ ] Docs (rev 3): the include/ehem/auth.h comments of the pairing trio
+      already-paired detail; no second key is created. — 2026-11-27
+      (STEP-M14-150, `v1.3.1-sim`): `ehem_ext_validate` → EHEM_ERR_STATE,
+      HTTP 409, `/api/auth/ext/validate: HTTP 409 (authenticator key already
+      paired, ...)`; the EXTAID search returns the same records as before the
+      probe and none with the fresh pid (docs/FW-1.3.1-DIFFERENCES.md row).
+- [x] Docs (rev 3): the include/ehem/auth.h comments of the pairing trio
       state the exact scope match, the 409 / 406 / 400 split above, strict
       base64 for `epk_b64` / `pid_b64`, and no pairing cap at validate
       (only the first 8 pairings are offered at login); no "8 slots" or
-      "406 = duplicate" text remains (grep-checked).
+      "406 = duplicate" text remains (grep-checked). — 2026-11-27
+      (STEP-M14-150): the ExtAuth pairing block (exact match, no cap at
+      validate / first 8 at login, re-pair 409 → STATE, the strict 32-byte
+      base64 rule, the 409 preconditions) and the init / validate (401 /
+      409 / 406 / 400 / 500 each with its causes — the 401 after the SDK's
+      one re-login and resend — the after-store epk case, the SDK deletes
+      nothing) / mac comments; grep of auth.h and
+      src/proto_ext.c: 0 hits for `8 slots`, `slots`, `406 = dup`,
+      `duplicate public`; the proto_ext.c header no longer says PREFIX.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport, tests/unit/test_ext.c, 2026-07-23):

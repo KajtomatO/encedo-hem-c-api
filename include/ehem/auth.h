@@ -280,9 +280,11 @@ EHEM_API void ehem_init_info_free(ehem_init_info *info);
  * ExtAuth pairing (REQ-AUTH-006) — register an external authenticator
  * (typically the Encedo mobile app) with the device.
  *
- * Three endpoints, all authenticated with scope "auth:ext:pair" and requiring
- * a passphrase session (`sub`="U" — a mobile-acquired bearer carries the
- * authenticator kid as `sub` and is rejected by these endpoints):
+ * Three endpoints, all authenticated with the scope "auth:ext:pair" (the
+ * device matches it EXACTLY — "auth:ext:pair" or "system:config", nothing
+ * that merely starts with either) and requiring a passphrase session
+ * (`sub`="U" — a mobile-acquired bearer carries the authenticator kid as
+ * `sub` and is rejected by these endpoints):
  *
  *   init      the device emits an opaque `request` JWT bound to a
  *             counterparty ephemeral key; the caller forwards it out-of-band
@@ -298,12 +300,28 @@ EHEM_API void ehem_init_info_free(ehem_init_info *info);
  *             key=ECDH(EIDkey, epk)). Nothing is stored or consumed
  *             device-side; replay rejection is the counterparty's job.
  *
- * The device caps paired authenticators at 8 slots; a full table (or a
- * re-import of an identical public key — the repo deduplicates) fails with
- * HTTP 406 → EHEM_ERR_DEVICE. Unpairing is ordinary key removal:
- * ehem_key_delete() with the returned kid.
+ * Pairing itself has no cap: ext/validate pairs as many authenticators as the
+ * key storage holds, but a login request (ehem_ext_request) seals its scope
+ * only for the FIRST 8 pairings the device finds, so a ninth one is never
+ * offered a login. Re-pairing an identical authenticator public key is
+ * refused with HTTP 409 → EHEM_ERR_STATE (the repository keeps one copy).
+ * Unpairing is ordinary key removal: ehem_key_delete() with the returned kid
+ * (a pairing record is a CURVE25519 key whose descr is "EXTAID" + the pid;
+ * ehem_key_get() returns that descr).
  *
  * All base64 parameters/fields use STANDARD base64 (padded), not base64url.
+ * The 32-byte inputs (`epk_b64`, `pid_b64`) must be STRICT standard base64,
+ * the form firmware 1.3.x accepts: exactly 44 characters of the standard
+ * alphabet ending in one '=', canonical (re-encoding the 32 decoded bytes
+ * gives the same string), no whitespace. Anything else — the unpadded
+ * 43-character form, a URL-safe '-' / '_', a non-canonical last character —
+ * is EHEM_ERR_ARG (http_status 0) before any network I/O.
+ *
+ * Device preconditions of all three, before the bearer is checked: no
+ * self-test failure state, initialised, not busy (a software install or the
+ * post-init disk format) — else HTTP 409 → EHEM_ERR_STATE. 401 / 403 map
+ * per REQ-AUTH-003 (403 = scope or role → EHEM_ERR_SCOPE_DENIED; these three
+ * check no clock).
  * -------------------------------------------------------------------------- */
 
 /* Result of ehem_ext_init(). */
@@ -314,11 +332,13 @@ typedef struct ehem_ext_init_info {
 
 /*
  * Begin pairing: POST /api/auth/ext/init. `epk_b64` is the counterparty's
- * ephemeral Curve25519 public key — standard base64 of exactly 32 bytes,
- * validated client-side (EHEM_ERR_ARG, no network I/O, otherwise the device
- * would 400). No device state changes on this call. On success writes *out
- * (free with ehem_ext_init_free). 401/403 map per REQ-AUTH-003; 409 =
- * device not ready (failure state / not initialised) → EHEM_ERR_DEVICE.
+ * ephemeral Curve25519 public key — strict standard base64 of exactly 32
+ * bytes (above), validated client-side (EHEM_ERR_ARG, no network I/O). The
+ * device itself refuses an `epk` that is no valid X25519 key or a low-order
+ * point with HTTP 400 → EHEM_ERR_ARG, http_status 400. No device state
+ * changes on this call. On success writes *out (free with
+ * ehem_ext_init_free). 409 = self-test failure state, not initialised or
+ * busy → EHEM_ERR_STATE.
  */
 EHEM_API ehem_rc ehem_ext_init(ehem_ctx *ctx, const char *epk_b64,
                                ehem_ext_init_info **out);
@@ -334,14 +354,35 @@ typedef struct ehem_ext_validate_info {
 
 /*
  * Finalise pairing: POST /api/auth/ext/validate. `pid_b64` is the pairing id
- * — standard base64 of EXACTLY 32 bytes (validated client-side): the device
- * stores the decoded pid as the descriptor suffix and both the authreq scope
- * enumeration and /ext/token read a fixed 32-byte suffix, so any other
- * length pairs a key that can never log in. `reply_jwt` is the
- * authenticator's countersigned reply (which must echo the request's `jti`
- * — a fresh init is needed if it expired). HTTP 406 (slot table full, or
- * duplicate public key) → EHEM_ERR_DEVICE with the ambiguity named in the
- * error detail; 401 also covers a stale/invalid reply JWT.
+ * — strict standard base64 of EXACTLY 32 bytes (above; validated
+ * client-side, EHEM_ERR_ARG with no network I/O): the device stores the
+ * decoded pid as the descriptor suffix. `reply_jwt` is the authenticator's
+ * countersigned reply: it echoes the request's `jti` (single use, within
+ * 24 h — a fresh init is needed after that), names the authenticator public
+ * key as `iss`, a `label` of 1..64 printable ASCII characters (0x20..0x7E;
+ * it becomes the key label) and the confirmation `epk`. Outcomes beyond the
+ * pairing trio's common ones (above), each with its causes in the
+ * ehem_last_error() detail:
+ *   401  the reply JWT (signature, alg, exp, nbf) or its jti (unknown, spent,
+ *        older than 24 h — start again with ehem_ext_init) →
+ *        EHEM_ERR_AUTH_FAILED. An empty 401 can also mean a stale bearer, so
+ *        the SDK first drops the bearer, logs in again and resends the same
+ *        reply once (REQ-AUTH-003); the detail of a 401 that remains names
+ *        the reply;
+ *   409  this authenticator key is already paired, the key storage is full
+ *        or not ready, or the device is busy / not initialised / in a
+ *        self-test failure state → EHEM_ERR_STATE (no key is created);
+ *   406  storing the authenticator key failed (flash write or repository
+ *        read) → EHEM_ERR_DEVICE;
+ *   400  the reply was rejected — pid, label, epk claim or authenticator key
+ *        → EHEM_ERR_ARG, http_status 400. A low-order `epk` claim is found
+ *        only AFTER the key was stored: the pairing then exists without an
+ *        audit record. The SDK deletes nothing on its own — search the
+ *        EXTAID keys (ehem_key_search, descr prefix "EXTAID") and remove the
+ *        stray pairing with ehem_key_delete();
+ *   500  → EHEM_ERR_DEVICE; the key may already be stored (check as above).
+ * There is no pairing cap here (see above: only the first 8 pairings are
+ * offered at login).
  */
 EHEM_API ehem_rc ehem_ext_validate(ehem_ctx *ctx, const char *pid_b64,
                                    const char *reply_jwt,
@@ -359,7 +400,11 @@ typedef struct ehem_ext_mac_info {
 
 /*
  * Liveness/identity proof: POST /api/auth/ext/mac. `epk_b64` as in
- * ehem_ext_init(). On success writes *out (free with ehem_ext_mac_free).
+ * ehem_ext_init() (strict base64 of 32 bytes, checked client-side). The
+ * device answers an `epk` that is no importable X25519 key with HTTP 400 →
+ * EHEM_ERR_ARG (http_status 400), and a low-order point with 500 →
+ * EHEM_ERR_DEVICE; 409 as for init → EHEM_ERR_STATE. On success writes *out
+ * (free with ehem_ext_mac_free).
  */
 EHEM_API ehem_rc ehem_ext_mac(ehem_ctx *ctx, const char *epk_b64,
                               ehem_ext_mac_info **out);
@@ -395,24 +440,35 @@ typedef struct ehem_ext_request_info {
 /*
  * Ask the device for an `authreq` every paired authenticator can decrypt:
  * POST /api/auth/ext/request. `epk_b64` — a one-shot transport public key
- * (standard base64 of exactly 32 bytes, validated client-side; it need not
- * match any paired authenticator). `scope` — the scope the resulting token
- * shall have: one scope value under the rules of "Scopes" above (an invalid
- * one is EHEM_ERR_ARG with no network I/O). `ctx_str` (1–64 chars) and
- * `note` (1–128 chars) are optional (NULL to omit): `ctx_str` is echoed into
- * the issued token, `note` is free text for the authenticator UI.
- * Out-of-range lengths are EHEM_ERR_ARG client-side (the firmware would
- * silently DROP them). A device 400 after these checks (the scope on a
- * narrower target, or an epk that is no valid X25519 key / a low-order
- * point) is EHEM_ERR_ARG with http_status 400, the detail naming both.
+ * (strict standard base64 of exactly 32 bytes, as for the pairing trio,
+ * validated client-side; it need not match any paired authenticator — the
+ * device itself refuses one that is no valid X25519 key or a low-order point
+ * with 400). `scope` — the scope the resulting token shall have: one scope
+ * value under the rules of "Scopes" above (an invalid one is EHEM_ERR_ARG
+ * with no network I/O). `ctx_str` (1..64 BYTES) and `note` (1..128 BYTES)
+ * are optional (NULL to omit); the limits count UTF-8 bytes, not characters,
+ * so a ctx of multi-byte characters holds fewer than 64 of them. Out of range
+ * is a device 400 on firmware 1.3.x, refused here first with EHEM_ERR_ARG
+ * (http_status 0, no network I/O). A device 400 after these checks (the
+ * scope on a narrower target, or the epk) is EHEM_ERR_ARG with http_status
+ * 400, the detail naming both.
  *
- * Firmware facts (fw v1.2.2, api_auth.c): a scope of exactly
- * "keymgmt:use:<32-hex-kid>" is rewritten server-side — "#<base64 {type,
- * label}>" is appended (so the phone can show which key) and the token
- * lifetime drops from 60 to 15 minutes. The authreq's `scope` claim is an
- * OBJECT with one encrypted entry per paired authenticator (possibly empty —
- * zero pairings still return 200; /ext/token then has nothing to accept).
- * A request-body `exp` field is IGNORED by the firmware (the hem-api-tester
+ * `ctx_str` is BOUND into the authreq: the device mixes it into the MAC of
+ * the authreq's `jti`, so the authreply must carry exactly this ctx — or
+ * none when NULL was passed — or ext/token refuses it (below); the issued
+ * bearer carries it as its `ctx` claim. `note` is one-way display text for
+ * the authenticator UI (not echoed, not checked).
+ *
+ * Firmware facts (1.3.1): the authreq's `exp` is `iat` + 3600 s — or
+ * `iat` + 900 s when the scope's first "keymgmt:use:<32-hex-kid>" value
+ * names an existing key; then "#<base64 {type, label}>" is appended to the
+ * sealed scope so the phone can show which key. That is the AUTHREQ's
+ * lifetime, which the device does not itself enforce at ext/token (the jti
+ * window there is 24 h) — not the bearer's (see ehem_ext_token). The
+ * authreq's `scope` claim is an OBJECT with one encrypted entry per paired
+ * authenticator among the first 8 the device finds (possibly empty — zero
+ * pairings still return 200; /ext/token then has nothing to accept). A
+ * request-body `exp` field is IGNORED by the firmware (the hem-api-tester
  * sends one to no effect) — the SDK does not offer it.
  */
 EHEM_API ehem_rc ehem_ext_request(ehem_ctx *ctx, const char *epk_b64,
@@ -428,13 +484,30 @@ EHEM_API void ehem_ext_request_free(ehem_ext_request_info *info);
  * POST /api/auth/ext/token. On success *token_out is the issued bearer JWT
  * (free with ehem_ext_token_free): `sub` = base64 of the approving
  * authenticator's kid (NOT "U"/"M"), `scope` = the approved scope with any
- * "#"-metadata stripped, `exp` = the authreply's own exp claim. On the wire
- * it is indistinguishable from a password-login bearer.
+ * "#"-metadata stripped, `ctx` = the one the request named. The bearer's
+ * `exp` is the authreply's `exp` claim capped at now + 12 h (not by the
+ * authreq's lifetime); an authreply without `exp` (or with a non-number or
+ * exactly -1) gives now + 5 min; any other value <= 0 is expired (401). On
+ * the wire it is indistinguishable from a password-login bearer. The device
+ * does not compare the approved scope with the requested one; it must only
+ * pass the scope rules. One authreq yields one token: the first accepted
+ * authreply spends its nonce.
  *
- * 401 (JWT decode/validate/nonce failure — includes an expired or replayed
- * reply) and 406 (unknown authenticator, unsupported scheme, or a scope
- * ciphertext that fails to decrypt/authenticate) both map to
- * EHEM_ERR_AUTH_FAILED with the distinction in the error detail.
+ * 401 and 406 both map to EHEM_ERR_AUTH_FAILED — a documented remap of the
+ * device table's 406 → EHEM_ERR_DEVICE (here 406 means "reply not
+ * acceptable") — with the distinction in the error detail:
+ *   401  the JWT (signature, alg, exp, nbf), the nonce (spent, older than
+ *        24 h) or a `ctx` that differs from the request's — missing, added,
+ *        another value. A ctx mismatch (like a bad signature) does NOT
+ *        consume the nonce, so the right authreply still redeems;
+ *   406  unknown authenticator (pid), `iss` not the paired key, a failed
+ *        agreement, an unsupported scheme or a scope ciphertext that fails
+ *        to decrypt / authenticate, or an approved scope that breaks the
+ *        scope rules (REQ-AUTH-013) — the later causes spend the nonce.
+ * 500 (the device could not issue the token) → EHEM_ERR_DEVICE. Every reply
+ * after the device parsed the body (401, 406, 500, 200) is padded to at
+ * least 500 ms, 1500 ms after more than 3 failures (a device-wide counter of
+ * its own, separate from the passphrase login's).
  */
 EHEM_API ehem_rc ehem_ext_token(ehem_ctx *ctx, const char *authreply_jwt,
                                 char **token_out);
@@ -626,10 +699,13 @@ typedef enum ehem_confirm_status {
  * scope value under the rules of "Scopes" above; an invalid one is
  * EHEM_ERR_ARG before any leg (no broker session, no device request, no
  * push). `notify_url` NULL → EHEM_DEFAULT_NOTIFY_URL; `ctx_str`/`note` as in
- * ehem_ext_request (the phone shows `note`; `ctx_str` is echoed into the
- * token). On success *out is the in-progress handle. Remember the firmware
- * scope rewrite: a `keymgmt:use:<kid>` scope shows the key's label on the
- * phone and yields a 15-minute bearer.
+ * ehem_ext_request (1..64 / 1..128 bytes, NULL to omit; out of range is
+ * EHEM_ERR_ARG before any leg, like an invalid scope; the phone shows
+ * `note`; `ctx_str` is bound into the authreq and copied into the token). On
+ * success *out is the in-progress handle. Remember the firmware scope
+ * rewrite: a `keymgmt:use:<kid>` scope shows the key's label on the phone and
+ * gives the authreq a 15-minute lifetime; the bearer's lifetime is the one
+ * the phone's authreply names, capped by the device at 12 h (ehem_ext_token).
  */
 EHEM_API ehem_rc ehem_ext_confirm_begin(ehem_ctx *ctx, const char *notify_url,
                                         const char *scope,

@@ -15,7 +15,10 @@
  *           drift recovery fires),
  *           REQ-AUTH-013 (an invalid scope through ehem_ext_confirm_begin →
  *           EHEM_ERR_ARG, http_status 0, the value named, no broker or
- *           device leg, no push notice)
+ *           device leg, no push notice),
+ *           REQ-AUTH-007 (ctx_str 0 / 65 and note 0 / 129 bytes through
+ *           ehem_ext_confirm_begin → EHEM_ERR_ARG before any leg; 64 / 128
+ *           bytes sent)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -465,6 +468,83 @@ static void test_begin_invalid_scope_no_leg(void **state)
     fake_transport_free(fake);
 }
 
+/* ctx_str 0 / 65 bytes and note 0 / 129 bytes — a device 400 on ext/request
+ * (OAS 1318-1326, 1376-1377) — are refused like an invalid scope: before any
+ * leg, so no broker session is opened for a request the device would refuse;
+ * the limits themselves (64 / 128 bytes) fire the three legs and reach the
+ * device body.
+ * verifies: REQ-AUTH-007 (the ctx / note byte limits), REQ-AUTH-009 (no leg
+ *           for a refused begin) */
+static void test_begin_ctx_note_bounds_no_leg(void **state)
+{
+    char ctx65[66], note129[130];
+    (void)state;
+    memset(ctx65, 'c', sizeof ctx65 - 1);
+    ctx65[sizeof ctx65 - 1] = '\0';
+    memset(note129, 'n', sizeof note129 - 1);
+    note129[sizeof note129 - 1] = '\0';
+
+    const struct {
+        const char *ctx_str;
+        const char *note;
+        const char *message;
+    } rows[] = {
+        { ctx65, NULL, "confirm: ctx must be 1..64 bytes (65 given; the "
+                       "device answers 400 otherwise)" },
+        { "", NULL, "confirm: ctx must be 1..64 bytes (0 given; the device "
+                    "answers 400 otherwise)" },
+        { NULL, note129, "confirm: note must be 1..128 bytes (129 given; the "
+                         "device answers 400 otherwise)" },
+        { "ok", "", "confirm: note must be 1..128 bytes (0 given; the device "
+                    "answers 400 otherwise)" },
+    };
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_options opts;
+    ehem_ctx *ctx = NULL;
+    ehem_options_init(&opts);
+    opts.transport = fake;
+    opts.confirm_notice = capture_notice;
+    assert_int_equal(ehem_ctx_create("https://hem.local", &opts, &ctx),
+                     EHEM_OK);
+    g_notice_calls = 0;
+
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        ehem_ext_confirm *c = (ehem_ext_confirm *)0x1;
+        assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:list",
+                                                rows[i].ctx_str, rows[i].note,
+                                                &c), EHEM_ERR_ARG);
+        assert_null(c);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_string_equal(ehem_last_error(ctx)->message, rows[i].message);
+    }
+    assert_int_equal(fake_transport_request_count(fake), 0);
+    assert_int_equal(g_notice_calls, 0);
+
+    /* The limits go out: session, the device authreq carrying both, push. */
+    {
+        char want[300];
+        ehem_ext_confirm *c = NULL;
+        ctx65[64] = '\0';                         /* 64 bytes */
+        note129[128] = '\0';                      /* 128 bytes */
+        push_begin(fake);
+        assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, "keymgmt:list",
+                                                ctx65, note129, &c), EHEM_OK);
+        assert_non_null(c);
+        assert_int_equal(fake_transport_request_count(fake), 3);
+        snprintf(want, sizeof want,
+                 "{\"epk\":\"" B64_32 "\",\"scope\":\"keymgmt:list\","
+                 "\"ctx\":\"%s\",\"note\":\"%s\"}", ctx65, note129);
+        assert_string_equal((const char *)fake_transport_request(fake, 1)->body,
+                            want);
+        assert_int_equal(g_notice_calls, 1);
+        ehem_ext_confirm_cancel(c);
+    }
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 static void test_transient_poll_error_is_retryable(void **state)
 {
     (void)state;
@@ -516,6 +596,7 @@ int main(void)
         cmocka_unit_test(test_begin_drift_recovery),
         cmocka_unit_test(test_begin_drift_recovery_large_authreq),
         cmocka_unit_test(test_begin_invalid_scope_no_leg),
+        cmocka_unit_test(test_begin_ctx_note_bounds_no_leg),
         cmocka_unit_test(test_confirm_notice_hook),
         cmocka_unit_test(test_transient_poll_error_is_retryable),
     };

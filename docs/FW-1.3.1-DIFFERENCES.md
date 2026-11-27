@@ -50,6 +50,12 @@ that acts on it.
 | 2026-11-27 | cipher mode 0: stored key size vs `alg` | 497-499, 6094-6095, 11704-11709 | the stored AES key's size must equal the alg's (ChaCha20-Poly1305 needs `AES256`), else 400 after the lookup (a smaller alg used to take the first key bytes) | `v1.3.1-sim`: AES128-GCM on an AES256 key → 400; AES256-GCM and CHACHA20-POLY1305 on an AES128 key → 400; AES128-GCM on the AES128 key and CHACHA20-POLY1305 on the AES256 key round-trip; `ehem_random` (AES128-CBC) on the AES128 key → OK — as the OAS (baseline N3) | pending | Documented, not pre-checked (the SDK does not know the stored size): the device's 400 → `EHEM_ERR_ARG` / 400 (REQ-API-013); `ehem_random` needs an AES128 key until STEP-M14-200 replaces it (REQ-OPS-006, REQ-OPS-002). |
 | 2026-11-27 | cipher modes 1 / 2: the derived key (`hkdf_ctx`, `hkdf_salt`) | 385-387, 6001-6012, 11662-11679 | key = HKDF-SHA512(IKM = Z, salt = `hkdf_salt` or none, info = `"encedo-encrypt:v1:<alg lowercase>:"` ‖ `hkdf_ctx`, L = 16 / 24 / 32, 32 for ChaCha20-Poly1305); `hkdf_ctx` / `hkdf_salt` 1..128 B; a decoded `hkdf_ctx` starting `encedo-` → 400 | `v1.3.1-sim`, an `EHEMTEST` CURVE25519 key and a local X25519 peer (mode 2): the device's AES256-GCM, AES128-CBC and CHACHA20-POLY1305 ciphertexts (and tags) equal a local encryption under that key, byte for byte, with `hkdf_ctx` + `hkdf_salt`, with neither, with `hkdf_ctx` only and with `hkdf_salt` only, and AES192-GCM (L 24) with both; the same inputs under HKDF-SHA256 do not match; a decrypt with another `hkdf_ctx` or without the salt → 406; `hkdf_ctx` `encedo` (6 B, not the reserved prefix) → 200 and the key matches — as the OAS | pending | Root cause 2 closed for the cipher (STEP-M14-060): `ehem_derive_args` sends `hkdf_ctx` + `hkdf_salt` (never the 1.x `ctx`, silently ignored by 1.3.x), the 128-byte caps and the reserved prefix are checked locally (`EHEM_ERR_ARG`, no I/O); crypto_ref reproduces the key with `ref_hkdf(REF_SHA512, …)` on both backends (REQ-OPS-006). Wrap's KEK is STEP-M14-070's. |
 | 2026-11-27 | `POST /api/crypto/cipher/decrypt`: GCM IV 16, CBC integrity, aad 256, unknown kid | 6151-6156, 12045-12052, 12108-12115, 6105-6108 | GCM `iv` 12 or 16 B (16 for ciphertexts made before 1.3.x); CBC: a bad padding → 406, no integrity otherwise; `aad` 1..256 B (AEAD); `kid` not found → 404 | `v1.3.1-sim`: an AES256-GCM ciphertext made locally under the mode-2 key with a 16-byte IV → decrypt 200, the plaintext back; AES256-CBC with bit 0 of the 32nd ciphertext byte flipped (the pad byte) → 406, the same ciphertext under another IV → 200 with only the first block changed; a 256-byte `aad` round-trips and a changed last `aad` byte → 406; a just-deleted kid → encrypt 404 — as the OAS | pending | Matches the OAS. The SDK takes a 16-byte GCM IV on decrypt (12 / 16 GCM, 16 CBC, 12 ChaCha20-Poly1305, else `EHEM_ERR_ARG`), raises `EHEM_CIPHER_AAD_MAX` to 256, refuses `aad` and `tag` with CBC and a CBC `msg` that is not whole blocks locally (L8), documents CBC's missing integrity, maps 404 → `EHEM_ERR_NOT_FOUND` (REQ-OPS-006). |
+| 2026-11-27 | `POST /api/auth/ext/validate` re-pair of a paired key; `GET /api/keymgmt/get` of the pairing record | 1158-1162, 1217-1222 | an app key that is already paired → 409 (`REPO_ImportKey_status`; 1.2.2 answered 406 for every import failure); 406 = storing failed; no pairing cap at validate; get returns the pairing record with descr `EXTAID` + pid | `v1.3.1-sim` (`test_ext_pair_live`, ext_sim): re-pairing the same identity key under a fresh pid → 409 with an empty body, and no second record (the `EXTAID` search is unchanged, no record carries the fresh pid); `keymgmt/get` returns the 38-byte descr `EXTAID` ‖ pid — as the OAS | pending | Matches the OAS. `ehem_ext_validate`: 409 → `EHEM_ERR_STATE` "authenticator key already paired, key storage full or not ready, or the device is busy / not initialised / in a self-test failure state", 406 → `EHEM_ERR_DEVICE` (storing failed), 400 → `EHEM_ERR_ARG` (reply rejected, the after-store `epk` case named), 500 → `EHEM_ERR_DEVICE` (REQ-AUTH-006, STEP-M14-150). The 406 and 400 / 500 causes were not provoked (flash failure, low-order `epk` claim) — unit-tested. |
+| 2026-11-27 | `POST /api/auth/ext/token` — the `ctx` binding | 413-414, 1318-1323, 1432-1438, 9997-10004 | the authreq `jti` MAC binds the request's `ctx`; an authreply `ctx` that differs, is missing, is added or is invalid → 401 WITHOUT consuming the `jti`; one authreq yields one token | `v1.3.1-sim` (`test_ext_login_live`): `ctx` "other" → 401, no `ctx` → 401, then the right authreply → 200 (the `jti` survived both); the same authreply again → 401; on a request without `ctx` an authreply adding `ctx` "added" → 401, then one without → 200; the bearer's `ctx` = the requested one (absent when none) — as the OAS | pending | Matches the OAS. The 401 detail names the `ctx` mismatch and that the nonce is not consumed then; the simulated authenticator only echoes the request's `ctx` (REQ-AUTH-007, REQ-TEST-006). |
+| 2026-11-27 | `POST /api/auth/ext/token` — the sealed scope rules and the bearer lifetime | 1446-1458, 9975-9992 | the decrypted scope must pass the `auth/token` rules (1..8 valid values, single spaces) → else 406; bearer `exp` = authreply `exp` capped at now + 12 h, absent / -1 → now + 5 min, other ≤ 0 → 401 | `v1.3.1-sim`: a reply sealing `bogus` → 406; an authreply `exp` of the authreq `iat` + 2 days → bearer `exp − iat` = 43200 s; no `exp` → 300 s; an `exp` below the cap (the authreq `exp`, `iat` + 3600) is copied unchanged — as the OAS. The ≤ 0 → 401 case was not sent | pending | Matches the OAS. 406 → `EHEM_ERR_AUTH_FAILED`, the detail naming the scope rules (the documented remap, lead decision L2); auth.h states the lifetime rule (REQ-AUTH-007). The token cache reads the bearer's own `exp`, so nothing else changes. |
+| 2026-11-27 | `POST /api/auth/ext/token` reply padding | 1440-1444 | every reply after the JSON parse (401, 406, 500, 200) is delayed to ≥ 500 ms; after more than 3 remote failures ≥ 1500 ms until a success more than 15 s after the last failure (device-wide, separate from `auth/token`) | `v1.3.1-sim`, client pace 150 ms: the first three 401s and the following 200 took 805-831 ms; after the fourth failure (the replay) every reply — the 401 of an added `ctx`, the 406 and both 200s — took 1809-1827 ms (the escalation; the successes came within 15 s of a failure) — as the OAS | pending | No SDK action (timeouts are far above 1.5 s). The 1.2.2 finding that the delay was dead code (KNOWN-ISSUES M8 item 2) is fixed in 1.3.x — closed by STEP-M14-270's sweep. |
+| 2026-11-27 | `POST /api/auth/ext/request` with a scope ARRAY, `ctx`, `note`; the authreq JWT | 1077, 1318-1344, 1361 | `scope` may be an array of 1..8 values; the values are sealed joined by single spaces; `ctx` 1..64 / `note` 1..128 bytes copied into the authreq; JWT header `{"ecdh":"x25519","typ":"JWT","alg":"HS256"}` | `v1.3.1-sim`, a raw request (the internal path) with `["keymgmt:list","system:config"]`, a `ctx` and a `note`: 200, the entry decrypts to `keymgmt:list system:config`, `ctx` / `note` present, `exp − iat` = 3600 — as the OAS; the header's key ORDER is `{"alg","typ","ecdh"}` (the 1.2.2 device sent `{"ecdh","typ","alg"}`) and the claims come as iss, aud, iat, exp, jti, scope, ctx, note | pending | No SDK dependency (JSON key order carries no meaning; the verifier never rebuilds the header). The capture is frozen as `EXT_FX131_*` in tests/support/fixtures/ext_authreq_fixture.h (REQ-TEST-006). The SDK's array body is STEP-M14-160's. |
+| 2026-11-27 | the notification broker (cloud) for the virtual module | — (cloud, not the device contract) | — | `api.encedo.com` answers both session forms for the virtual module: the credential-free GET and the POST with the module's `eid` (taken from an authreq's `iss`) — `test_notify_session_live` passes; every session `epk` (5 GETs, 3 POSTs) was 44 characters, canonical, padded | — | No SDK action: the confirm engine passes the broker's `epk` to `ehem_ext_request`, whose strict 32-byte check it meets (REQ-AUTH-008, REQ-AUTH-006 / -007). |
 
 ## Baseline 2026-11-26
 
@@ -289,6 +295,38 @@ same with `--openssl` (OpenSSL 3.0.13), 275.4 s.
   both) and no `CRYPTO_REF_UNSUPPORTED` skip — both Linux backends have
   HKDF-SHA512 and ChaCha20-Poly1305 (MSYS2's wolfSSL stays unverified; the
   test prints `REQ-OPS-006 SKIP` there if it lacks one).
+
+## Run 2026-11-27 (STEP-M14-150, ExtAuth pairing and tokens)
+
+The same module and harness, with strict `epk` / `pid` checks, the
+`ext/validate` 409 / 406 / 400 / 500 details, the `ext/request` byte limits
+and the `ext/token` details; the two ExtAuth live tests re-pinned to 1.3.1
+and extended with the `ctx`, lifetime and sealed-scope legs:
+`EHEM_TEST_REPEAT=1 ./dev test it --virtual` (gcc, wolfSSL 5.6.6, pace
+150 ms, one run at a time), 310 s.
+
+- **Result: 14 pass, 7 fail.** `test_ext_pair_live` and
+  `test_ext_login_live` now pass (the rows above); every binary that passed
+  in the baseline run of this step's start commit (12 pass, 9 fail, 320 s)
+  still passes, and the seven others fail at exactly the lines they failed
+  at there (`test_keymgmt_get_live:116`,
+  `test_update_import_live:151/164/193/268`, `test_wrap_live:129/153/246`,
+  `test_logger_live:52`, `test_sign_live:187`,
+  `test_ecdh_live:124/161/195`, `test_cipher_live:105/189/281`).
+- **Alone, under the lock:** `test_ext_pair_live`, `test_ext_login_live`
+  and `test_notify_session_live` 1/1 each (the `ctx`, lifetime, padding and
+  sealed-scope timings in the rows above come from that run).
+- **Captured:** a firmware-1.3.1 authreq with a two-value scope array, a
+  `ctx` and a `note` (`EXT_FX131_*`, the row above); the module held no
+  `EXTAID` record before the capture and none after it.
+- **Probes (scratch, read-only):** on a never-logged-in context with no
+  `Authorization` header, `ext/request` with zero pairings → 200 with
+  `"scope": {}` and `ext/token` with a junk reply → 401 — both endpoints
+  answer without a bearer, as the OAS (1309, 1414); the broker session
+  `epk` is strict canonical base64 (the row above).
+- **Residue:** no `EXTAID` record on the module after the suite (the
+  dedup probe's 409 created no key; both tests delete their pairing in the
+  teardown).
 
 ## Open probes
 

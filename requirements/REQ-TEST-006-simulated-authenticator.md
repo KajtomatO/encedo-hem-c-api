@@ -84,20 +84,45 @@ decrypts offline; a 1.3.1 capture joins it.
       hand-decrypt against the firmware construction; JWT
       build/open/peek round-trip; AND a REAL captured device authreq
       (fixtures/ext_authreq_fixture.h) verified + decrypted offline.
-- [ ] Unit (rev 3): an authreq captured from the virtual HEM (firmware
+- [x] Unit (rev 3): an authreq captured from the virtual HEM (firmware
       1.3.1, with a `ctx`, a `note` and a two-value scope) joins the
       fixtures and is verified + decrypted offline; the decrypted
-      plaintext is the space-joined set.
-- [ ] Live (`integration` label, virtual HEM): full simulated cycle —
+      plaintext is the space-joined set. — 2026-11-27 (STEP-M14-150):
+      `EXT_FX131_*` in tests/support/fixtures/ext_authreq_fixture.h
+      (captured 2026-11-27 from fwv `Encedo nGINE FW v1.3.1-sim` with
+      `["keymgmt:list","system:config"]` through the internal raw request
+      path, ctx `fixture-ctx-131`, note `EHEMTEST fixture capture`; the
+      pairing deleted, no EXTAID record left); test_ext_sim
+      `test_live_authreq_fixture_131` — signature verifies with
+      ECDH(ephemeral, EID) (a flipped key fails), ctx / note / iss = EID,
+      `exp − iat` = 3600, exactly one scope entry (ours), decrypting to
+      `keymgmt:list system:config`, and the sim's own sealing of that set
+      reproduces the device's value byte for byte; the 1.2.2 capture
+      (`test_live_authreq_fixture`) still verifies and decrypts; test_ext_sim
+      10/10 on gcc, clang, both OpenSSL legs and ASan.
+- [x] Live (`integration` label, virtual HEM): full simulated cycle —
       pair (init→reply→validate, code verified, the pairing record read
       through `ehem_key_get` with descr `"EXTAID"` + pid,
       test_ext_pair_live) → login (request with a `ctx` → decrypt own
       entry → authreply echoing that `ctx` → token → bearer used on
       config, test_ext_login_live) — green unattended, zero broker
-      traffic.
-- [ ] Live: cleanup via the tracked-keyreg teardown (runs pass or
+      traffic. — 2026-11-27 (STEP-M14-150, `v1.3.1-sim`, under the
+      hem.lock): test_ext_pair_live 1/1 (code verified, `ehem_key_get` descr
+      38 bytes `EXTAID` ‖ pid) and test_ext_login_live 1/1 (request with ctx
+      `ehemtest` → own entry decrypted → authreply echoing it → token →
+      config GET 200), alone and in `EHEM_TEST_REPEAT=1 ./dev test it
+      --virtual` (14 pass / 7 fail, neither ExtAuth test among the failures);
+      neither binary calls a broker function (the sim's ctx is the request's,
+      echoed — no codec change).
+- [x] Live: cleanup via the tracked-keyreg teardown (runs pass or
       fail); both tests leave no EHEMTEST/EXTAID residue (the dedup probe's
-      409 creates no key). (re-prove on fw 1.3.1, virtual HEM)
+      409 creates no key). (re-prove on fw 1.3.1, virtual HEM) —
+      2026-11-27 (STEP-M14-150, `v1.3.1-sim`): the dedup probe's 409 left
+      the EXTAID records unchanged (asserted in test_ext_pair_live); after
+      the suite a read-only search found 0 EXTAID records (scratch probe
+      `ext_capture131 probe`); both tests track their pairing kid and delete
+      it in the teardown (a kid from an unexpected 200 on the probe would be
+      tracked too).
 - [x] Grep-check (2026-07-23, with the full M8 broker test population):
       no live test outside the `disruptive` label touches the broker
       register/event paths — test_notify_session_live (integration)
