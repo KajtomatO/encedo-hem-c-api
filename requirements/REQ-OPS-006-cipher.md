@@ -185,20 +185,49 @@ are checked locally under the same rule.
 The 1.2.2 records stay below (fw 1.2.2, history).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-060): the encrypt body carries
+- [x] Unit (fake transport, STEP-M14-060): the encrypt body carries
       exactly `{kid, msg(b64), alg}` + `aad` only when given; with
       `derive` exactly one of `ext_kid` / `pubkey(b64)` and `hkdf_ctx(b64)`
       / `hkdf_salt(b64)` only when given; never a field named `ctx` or
       `iv`; the decrypt body adds `iv` always and `tag` for AEAD only —
       body bytes asserted for CBC, GCM and ChaCha20-Poly1305, mode 0 and
       mode 2 with `hkdf_ctx` and `hkdf_salt`.
-- [ ] Unit: encrypt replies decode into `ehem_ciphertext` — CBC 16-byte
+      — 2026-11-27 (STEP-M14-060): tests/unit/test_cipher.c
+      `test_encrypt_gcm_body_and_shape` (mode 0 bodies byte-exact:
+      AES256-GCM with `aad`, AES128-CBC, CHACHA20-POLY1305 with `aad`),
+      `test_encrypt_ecb_shape_and_derived_body` (mode 2 AES256-GCM,
+      AES128-CBC and ChaCha20-Poly1305 with `pubkey` + `hkdf_ctx` +
+      `hkdf_salt`, mode 1 `ext_kid` + `hkdf_ctx` without a salt member,
+      mode 2 with neither — a non-NULL pointer with length 0 omits the
+      member —, the 6-byte `encedo` context sent; no `"ctx"` or `"iv"`
+      member, asserted by search), `test_decrypt_body_and_token_share`
+      (decrypt bodies: GCM 12-byte `iv` + `tag` + `aad`, GCM 16-byte `iv`,
+      CBC `iv` without `tag`, ChaCha20-Poly1305 `iv` + `tag`, mode 2 GCM
+      with `aad` + `pubkey` + `hkdf_ctx` + `hkdf_salt`),
+      `test_decrypt_cbc_from_ciphertext` (a CBC `ehem_ciphertext` decrypted
+      via its own `iv` / `tag` / `tag_len` 0: body `{kid, msg, alg, iv}`
+      byte-exact, no `tag`). Mutations of the
+      binding (scratch copy) caught: `hkdf_ctx` sent as `ctx`, `hkdf_salt`
+      not sent.
+- [x] Unit: encrypt replies decode into `ehem_ciphertext` — CBC 16-byte
       `iv`, `tag_len` 0; GCM and ChaCha20-Poly1305 12-byte `iv`, 16-byte
       `tag`; a GCM `iv` of 16 or 13 bytes, a CBC `iv` of 12, a missing
       `iv`, or an AEAD reply without a 16-byte `tag` → `EHEM_ERR_PROTOCOL`;
       decrypt yields `{plaintext}`, zeroized on free, and a zero-length
       plaintext is legal.
-- [ ] Unit: pre-validation → `EHEM_ERR_ARG` with zero transport calls for
+      — 2026-11-27 (STEP-M14-060): `test_encrypt_gcm_body_and_shape` —
+      GCM / ChaCha20-Poly1305 replies → `iv_len` 12, `tag_len` 16 (bytes
+      compared), CBC → `iv_len` 16, `tag_len` 0; PROTOCOL / http 200 with
+      no output for a GCM `iv` of 16 and of 13 bytes, a CBC `iv` of 12, a
+      CBC and a GCM reply without `iv`, a GCM reply without `tag` and with
+      a 15-byte `tag`, a ChaCha20-Poly1305 reply without `tag` and with a
+      16-byte nonce, an `iv` that is not base64, a reply without
+      `ciphertext`; `test_decrypt_body_and_token_share` — `{plaintext}`
+      decoded, `"plaintext":""` → OK with `plaintext_len` 0. Zeroized on
+      free: `ehem_plaintext_free` → `ehem_zeroize` (code, unchanged since
+      1.x; `./dev test asan` green). Mutations caught: the GCM reply `iv`
+      read as 16 bytes, the AEAD `tag` not required.
+- [x] Unit: pre-validation → `EHEM_ERR_ARG` with zero transport calls for
       `AES256-ECB`, `aes256-gcm`, `AES-GCM` and NULL `alg`; encrypt `msg`
       0 / 2049 and decrypt `msg` 2065 bytes; a 17-byte CBC decrypt `msg`;
       `aad` of 257 bytes and any `aad` with `AES256-CBC` (256 bytes with
@@ -208,25 +237,99 @@ The 1.2.2 records stay below (fw 1.2.2, history).
       peer, `pubkey_len` 68, `hkdf_ctx` / `hkdf_salt` of 129 bytes,
       `hkdf_ctx` "encedo-x" (while "encedo" passes), a NULL pointer with a
       nonzero length.
-- [ ] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
+      — 2026-11-27 (STEP-M14-060): `test_cipher_arg_guards` — the
+      allowlist on both calls (`AES256-ECB`, `AES128-ECB`, `AES192-ECB`,
+      `aes256-gcm`, `AES-GCM`, `AES256-GCM!`, `AES256GCM`, "",
+      `chacha20-poly1305`, `CHACHA20`, `AES512-GCM`, NULL), NULL ctx /
+      kid / msg / out, a bad kid, encrypt `msg` 0 / 2049, decrypt `msg` 0 /
+      2065, `aad` 257 (both calls), a NULL `aad` with length 2, `aad` with
+      AES256-CBC (both calls), and 13 `derive` cases on both calls (both
+      peers, no peer, no peer with HKDF inputs, a non-hex `ext_kid`,
+      `pubkey_len` 68 and 0, a NULL `pubkey` / `hkdf_ctx` / `hkdf_salt`
+      with a length, `hkdf_ctx` and `hkdf_salt` of 129 B, `encedo-x`,
+      `encedo-`) — each `EHEM_ERR_ARG` with http_status 0 asserted on both
+      calls (helper `assert_arg_http0`; the NULL-ctx call ARG only), 0
+      requests over the block; then `aad` 256, `hkdf_ctx` +
+      `hkdf_salt` of 128 B, encrypt `msg` 2048 and a 2064-byte CBC decrypt
+      are sent (6 requests). `test_decrypt_body_and_token_share` — 15
+      decrypt cases (GCM `iv` 15 / 13, CBC `iv` 12, ChaCha20-Poly1305
+      nonce 16, a NULL `iv` with length 0 / 12 and with CBC, a GCM `tag`
+      missing / of 15 B / NULL with length 16, a ChaCha20-Poly1305 `tag`
+      missing, a `tag` / a `tag_len` with CBC, CBC `msg` 17 and 15) →
+      ARG, http 0, the request count unchanged;
+      `test_decrypt_cbc_from_ciphertext` — a CBC `tag_len` of 16 (the
+      struct's tag) and of 1 (a NULL tag) → ARG, http 0; a tag pointer with
+      `tag_len` 0 is no tag (decrypt OK, no `tag` member — a "tag with
+      CBC" is a nonzero `tag_len`, as a non-NULL `aad` / `hkdf_ctx` with
+      length 0 omits it); `encedo` (6 B) is sent in
+      `test_encrypt_ecb_shape_and_derived_body`. Mutations caught: the CBC
+      `aad` check, the reserved-prefix check and the 16-byte GCM decrypt
+      `iv` removed; the CBC tag check removed and made pointer-strict
+      (`tag != NULL`).
+- [x] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
       `EHEM_ERR_SCOPE_DENIED`, 404 → `EHEM_ERR_NOT_FOUND`, 406 →
       `EHEM_ERR_DEVICE`, 409 → `EHEM_ERR_STATE`; after `ehem_encrypt` with
       a kid, `ehem_decrypt` with the same kid performs no second token
       acquisition (request count asserted).
-- [ ] Rev 3: include/ehem/crypto.h and docs/API-GUIDE.md describe the
+      — 2026-11-27 (STEP-M14-060): `test_cipher_device_errors` — encrypt
+      and decrypt each: 400 / 403 / 404 / 406 / 409 / 500 → ARG /
+      SCOPE_DENIED / NOT_FOUND / DEVICE / STATE / DEVICE, the status in
+      http_status, no output; `test_decrypt_body_and_token_share` — the
+      encrypt and the decrypt of one kid take 4 requests (one token), and
+      six more decrypts on it one request each.
+- [x] Rev 3: include/ehem/crypto.h and docs/API-GUIDE.md describe the
       allowlist, the IV / tag rules, the HKDF-SHA512 label, `hkdf_salt`,
       the exact mode-0 key size, CBC's missing integrity and the 1.3.1
       statuses — no "ECB", "16 bytes even for GCM", "encedo-aes",
       "HKDF-SHA256" or "≤ the stored key width" text is left; "Migrating
       from 1.x" lists every removal above; the docs_coverage gate lists the
       new symbols.
-- [ ] Live on the virtual HEM: an `EHEMTEST` AES256 key — `AES256-GCM`
+      — 2026-11-27 (STEP-M14-060): crypto.h — `ehem_derive_args` and the
+      shared limits, the seven selectors with the CBC / GCM / ChaCha
+      mechanics (CBC unauthenticated), the IV / nonce / tag sizes,
+      `ehem_ciphertext` (`iv_len` / `tag_len`), `ehem_encrypt` (mode 0
+      exact size, ChaCha needs AES256; HKDF-SHA512 with salt, the
+      lower-case per-alg label and L; the reply rules; the 400 / 403 / 404
+      / 406 / 409 / 500 table) and `ehem_decrypt` (iv / tag / CBC rules,
+      406 for AEAD / padding, CBC's missing integrity); API-GUIDE — the
+      encrypt / decrypt / `ehem_derive_args` / selector / IV-size / limit
+      rows and six "Migrating from 1.x" rows (the signatures, the KDF and
+      `ctx` → `hkdf_ctx` + `hkdf_salt` with `EHEM_CIPHER_HKDF_CTX_MAX`
+      removed, the allowlist with the ECB macros removed and ChaCha
+      added, `ehem_ciphertext` with `has_iv` / `has_tag` /
+      `EHEM_CIPHER_IV_LEN` removed, the decrypt / `aad` inputs, the
+      stored-key size and statuses); docs_coverage Passed on every leg.
+      SCOPE OF THIS TICK (for the lead to accept, or to reword the
+      criterion): the word list is met for the cipher encrypt / decrypt
+      docs, not literally across both files. Read literally it cannot be
+      met, because "Migrating from 1.x" has to name the removed
+      `EHEM_CIPHER_ALG_*_ECB` macros. A grep of the two files on
+      2026-11-27 leaves exactly these hits: crypto.h:350 and
+      API-GUIDE.md:552 name `AES*-ECB` as the refused 1.x selector;
+      API-GUIDE.md:467-468 carry HKDF-SHA256, `"encedo-aes"` and the ECB
+      macros in the migration rows' 1.x column; crypto.h:527 ("≤ the
+      stored key's width", truncation) and :530 (HKDF-SHA256,
+      `"encedo-kek"`) are the wrap section, REQ-OPS-009's. That wrap text
+      is stale for 1.3.1: firmware crypto.c:93 uses `"encedo-wrap:v1:"`
+      since 1.3.0, :2288 HKDF-SHA512, :2191-2211 the exact KEK width. The
+      *Header* note of STEP-M14-070 already plans to replace both
+      passages.
+- [x] Live on the virtual HEM: an `EHEMTEST` AES256 key — `AES256-GCM`
       encrypt without and with `aad` (incl. a 256-byte `aad`) gives a
       12-byte `iv`, a 16-byte `tag` and a `msg`-length ciphertext; decrypt
       returns the original; a flipped tag bit and a wrong `aad` →
       `EHEM_ERR_DEVICE`, http_status 406; two encrypts of one message give
       different IVs; cleanup per REQ-TEST-003.
-- [ ] Live: on the same key `AES256-CBC` round-trips a 40-byte `msg`
+      — 2026-11-27 (STEP-M14-060), `v1.3.1-sim`, gcc / wolfSSL and gcc /
+      OpenSSL: test_cipher_live `test_gcm_roundtrip_tamper_iv` — with the
+      4-byte `aad`: iv 12 B, tag 16 B, ciphertext 40 B, decrypt = the
+      original; flipped tag bit and wrong `aad` → `EHEM_ERR_DEVICE` http
+      406; without `aad`: a different 12-byte IV, round trip; a 256-byte
+      `aad`: iv 12 / tag 16, round trip, its last byte changed → 406;
+      every key the test creates is an `EHEMTEST` key, tracked and deleted
+      by the teardown cleanup (the setup sweep removes leftovers,
+      REQ-TEST-003).
+- [x] Live: on the same key `AES256-CBC` round-trips a 40-byte `msg`
       (48-byte ciphertext, 16-byte `iv`, no tag) and `CHACHA20-POLY1305`
       round-trips with a 12-byte nonce and a 16-byte tag, a flipped tag bit
       → 406. The CBC ciphertext with bit 0 of its 32nd byte (the last byte
@@ -234,11 +337,23 @@ The 1.2.2 records stay below (fw 1.2.2, history).
       (PKCS#7 padding); decrypted under another 16-byte `iv` it gives
       `EHEM_OK` with only the first block changed (CBC has no integrity,
       OAS 6152-6155).
-- [ ] Live exact key size: `AES128-GCM` on the AES256 key and `AES256-GCM`
+      — 2026-11-27 (STEP-M14-060), `v1.3.1-sim`, both backends:
+      `test_cbc_ecb_and_width_quirk` — AES256-CBC 40 → 48 B, iv_len 16,
+      tag_len 0, round trip; the 32nd byte's bit 0 flipped → DEVICE / 406;
+      under an IV xor 0x5a → `EHEM_OK`, 40 B, bytes 0-15 = the plaintext
+      xor 0x5a (asserted byte by byte), bytes 16-39 unchanged;
+      CHACHA20-POLY1305 (mode 0, with `aad`): nonce 12 B, tag 16 B, 40 B,
+      round trip, flipped tag bit → DEVICE / 406; `AES256-ECB` →
+      `EHEM_ERR_ARG` http 0 (refused locally).
+- [x] Live exact key size: `AES128-GCM` on the AES256 key and `AES256-GCM`
       on an `EHEMTEST` AES128 key → `EHEM_ERR_ARG`, http_status 400;
       `CHACHA20-POLY1305` on the AES128 key → `EHEM_ERR_ARG`, 400;
       `AES128-GCM` on the AES128 key round-trips.
-- [ ] Live derived-key cross-check (mode 2): an `EHEMTEST` CURVE25519 key
+      — 2026-11-27 (STEP-M14-060), `v1.3.1-sim`, both backends: the three
+      mismatches each `EHEM_ERR_ARG` http 400 (the 1.x pins OK / 406 are
+      gone); AES128-GCM on the AES128 key: iv 12 B, round trip;
+      `ehem_random` (AES128-CBC) on that key → `EHEM_OK`.
+- [x] Live derived-key cross-check (mode 2): an `EHEMTEST` CURVE25519 key
       and a local X25519 peer; the device's `AES256-GCM` ciphertext and tag
       equal a local AES-256-GCM under HKDF-SHA512(Z, `hkdf_salt`,
       `"encedo-encrypt:v1:aes256-gcm:"` ‖ `hkdf_ctx`, 32) with the
@@ -247,12 +362,38 @@ The 1.2.2 records stay below (fw 1.2.2, history).
       and `CHACHA20-POLY1305` (label `chacha20-poly1305`), each skipped
       with a message where the tests/support crypto_ref backend answers
       `CRYPTO_REF_UNSUPPORTED`.
-- [ ] Live (regression for the silent drop): a mode-2 ciphertext decrypts
+      — 2026-11-27 (STEP-M14-060), `v1.3.1-sim`: `test_derived_hkdf_info_probe`
+      alone under the lock on wolfSSL 5.6.6 and on OpenSSL 3.0.13 — 13
+      `REQ-OPS-006 PROBE … MATCHES` lines each: AES256-GCM (32-byte key,
+      ciphertext + tag), AES128-CBC (16-byte key, the 48-byte PKCS#7
+      ciphertext via `ref_aes_cbc_encrypt`) and CHACHA20-POLY1305 (32-byte
+      key, ciphertext + tag via `ref_chacha20_poly1305_encrypt`), each with
+      `hkdf_ctx` + `hkdf_salt`, with neither, with `hkdf_ctx` only and with
+      `hkdf_salt` only, plus AES192-GCM (L 24) with both; the same inputs
+      under HKDF-SHA256 do not match (negative control); the device
+      decrypts each alg's own derived ciphertext; `hkdf_ctx` `encedo`
+      (6 B) accepted and reproduced. No `CRYPTO_REF_UNSUPPORTED` on either
+      backend (the skip path prints `REQ-OPS-006 SKIP`; MSYS2's wolfSSL
+      unverified). Rerun after the review fix (07:24:56-07:26:51Z, both
+      backends, 3/3, the same 13 matches): the device decrypt is now passed
+      the `ehem_ciphertext`'s `tag` / `tag_len` as they are, for AES128-CBC
+      too (`tag_len` 0).
+- [x] Live (regression for the silent drop): a mode-2 ciphertext decrypts
       with its own `hkdf_ctx` and fails with another one →
       `EHEM_ERR_DEVICE`, http_status 406.
-- [ ] Live (legacy IV): an `AES256-GCM` ciphertext made locally under the
+      — 2026-11-27 (STEP-M14-060), `v1.3.1-sim`, both backends: an
+      AES256-GCM mode-2 ciphertext with `hkdf_ctx` `ctx1` + a salt →
+      decrypt `EHEM_OK`; with `ctx2` → DEVICE / 406; with the salt left
+      out → DEVICE / 406.
+- [x] Live (legacy IV): an `AES256-GCM` ciphertext made locally under the
       mode-2 derived key with a 16-byte IV decrypts on the device.
-- [ ] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404.
+      — 2026-11-27 (STEP-M14-060), `v1.3.1-sim`, both backends: a local
+      AES-256-GCM (16-byte IV, key = HKDF-SHA512 with `ctx1` + salt) →
+      `ehem_decrypt` with iv_len 16 → `EHEM_OK`, the plaintext back.
+- [x] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404.
+      — 2026-11-27 (STEP-M14-060), `v1.3.1-sim`, both backends: the
+      AES128 key deleted in the test, then an AES128-GCM encrypt with its
+      kid → `EHEM_ERR_NOT_FOUND` http 404.
 - [ ] Physical validation (STEP-M14-310): the GCM and ChaCha20-Poly1305
       round trips and the mode-2 `AES256-GCM` cross-check repeat on the
       physical 1.3.1 device.

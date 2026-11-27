@@ -1,6 +1,7 @@
 /*
  * proto_crypto.c — bindings for the `crypto` API group: exdsa signing (M4),
- * exdsa verification, ECDH, HMAC, AES cipher (M6).
+ * exdsa verification, ECDH, HMAC, the AES / ChaCha20-Poly1305 cipher (M6;
+ * firmware 1.3.1 form M14).
  *
  * implements: REQ-OPS-001, REQ-OPS-003, REQ-OPS-004, REQ-OPS-005, REQ-OPS-009,
  *             REQ-OPS-006
@@ -710,78 +711,233 @@ ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid, const char *alg,
                          "MAC does not match");
 }
 
-/*
- * Shared pre-validation + body construction for the two cipher endpoints.
- * `iv`/`tag` non-NULL → decrypt body fields. On failure the context error
- * is recorded and NULL returned (rc in *rc_out).
- */
-static char *cipher_build(ehem_ctx *ctx, const char *what,
-                          const char *kid, const char *alg,
-                          const uint8_t *msg, size_t msg_len, size_t msg_max,
-                          const uint8_t *iv, size_t iv_len,
-                          const uint8_t *tag, size_t tag_len,
-                          const uint8_t *aad, size_t aad_len,
-                          const char *ext_kid,
-                          const uint8_t *pubkey, size_t pubkey_len,
-                          const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
-                          ehem_rc *rc_out)
-{
-    char *field = NULL;
-    char *body;
-    ehem_json *body_obj;
+/* -------------------------------------------------------------------------- */
+/* ECDH-derived key inputs (ehem_derive_args) — REQ-OPS-006 (D13)             */
+/* -------------------------------------------------------------------------- */
 
-    *rc_out = EHEM_ERR_ARG;
+/* The device's reserved HKDF-context prefix (OAS 385-387, 11667-11670;
+ * firmware hkdf_ctx_reserved, misc.c:2026-2041): a decoded hkdf_ctx whose
+ * first 7 bytes are these is its 400 — in every key mode. */
+#define HKDF_RESERVED_PREFIX     "encedo-"
+#define HKDF_RESERVED_PREFIX_LEN 7
+
+/*
+ * Validate an optional `derive`: NULL is the stored key (mode 0) and has
+ * nothing to check. Non-NULL needs exactly one peer (the ext_kid / pubkey
+ * rules of check_peer_args, neither allowed — neither would be mode 0 with
+ * HKDF inputs the device validates and ignores, OAS 6004), hkdf_ctx /
+ * hkdf_salt of at most 128 bytes with no NULL pointer behind a length, and
+ * an hkdf_ctx outside the reserved prefix. Returns EHEM_OK or fails the
+ * context with EHEM_ERR_ARG. Shared by the cipher calls and (STEP-M14-070)
+ * wrap / unwrap.
+ */
+static ehem_rc check_derive_args(ehem_ctx *ctx, const char *what,
+                                 const ehem_derive_args *derive)
+{
+    if (derive == NULL) {
+        return EHEM_OK;
+    }
+    if (check_peer_args(ctx, what, derive->ext_kid, derive->pubkey,
+                        derive->pubkey_len, 0) != EHEM_OK) {
+        return EHEM_ERR_ARG;
+    }
+    if ((derive->hkdf_ctx == NULL && derive->hkdf_ctx_len != 0) ||
+        derive->hkdf_ctx_len > EHEM_HKDF_CTX_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: hkdf_ctx must be 1..%d bytes (NULL / 0 "
+                             "omits it)", what, EHEM_HKDF_CTX_MAX);
+    }
+    if (derive->hkdf_ctx_len >= HKDF_RESERVED_PREFIX_LEN &&
+        memcmp(derive->hkdf_ctx, HKDF_RESERVED_PREFIX,
+               HKDF_RESERVED_PREFIX_LEN) == 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: hkdf_ctx must not start with the reserved "
+                             "prefix \"encedo-\"", what);
+    }
+    if ((derive->hkdf_salt == NULL && derive->hkdf_salt_len != 0) ||
+        derive->hkdf_salt_len > EHEM_HKDF_SALT_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: hkdf_salt must be 1..%d bytes (NULL / 0 "
+                             "omits it)", what, EHEM_HKDF_SALT_MAX);
+    }
+    return EHEM_OK;
+}
+
+/* Add the optional base64 member `name` (skipped when data is NULL or
+ * len 0); false on allocation failure. */
+static bool add_b64_field(ehem_json *body_obj, const char *name,
+                          const uint8_t *data, size_t len)
+{
+    char *field;
+    bool ok;
+
+    if (data == NULL || len == 0) {
+        return true;
+    }
+    field = b64_dup(data, len);
+    ok = (field != NULL) && ehem_json_add_string(body_obj, name, field);
+    free(field);
+    return ok;
+}
+
+/* Add a validated `derive`'s members — the peer (`ext_kid` or `pubkey`),
+ * `hkdf_ctx`, `hkdf_salt`, each only when given; never the 1.x `ctx`, which
+ * firmware 1.3.x ignores as an unknown field (OAS 6040-6041; firmware
+ * "C13: was ctx", api_crypto.c:1885, :2310). NULL adds nothing. */
+static bool add_derive_fields(ehem_json *body_obj,
+                              const ehem_derive_args *derive)
+{
+    if (derive == NULL) {
+        return true;
+    }
+    return add_peer_fields(body_obj, derive->ext_kid, derive->pubkey,
+                           derive->pubkey_len) &&
+           add_b64_field(body_obj, "hkdf_ctx", derive->hkdf_ctx,
+                         derive->hkdf_ctx_len) &&
+           add_b64_field(body_obj, "hkdf_salt", derive->hkdf_salt,
+                         derive->hkdf_salt_len);
+}
+
+/* -------------------------------------------------------------------------- */
+/* cipher encrypt / decrypt (REQ-OPS-006)                                     */
+/* -------------------------------------------------------------------------- */
+
+typedef enum cipher_mode {
+    CIPHER_CBC,
+    CIPHER_GCM,
+    CIPHER_CHACHA
+} cipher_mode;
+
+typedef struct cipher_alg {
+    const char *name;
+    cipher_mode mode;
+} cipher_alg;
+
+/* The allowlist (D13): the seven literals of firmware 1.3.1, case-sensitive
+ * (OAS 11694-11709). AES*-ECB is compiled out of 1.3.x (CRYPTO_AES_ECB 0)
+ * and, like any other string, never reaches the device. */
+static const cipher_alg k_cipher_algs[] = {
+    { EHEM_CIPHER_ALG_AES128_CBC,        CIPHER_CBC },
+    { EHEM_CIPHER_ALG_AES192_CBC,        CIPHER_CBC },
+    { EHEM_CIPHER_ALG_AES256_CBC,        CIPHER_CBC },
+    { EHEM_CIPHER_ALG_AES128_GCM,        CIPHER_GCM },
+    { EHEM_CIPHER_ALG_AES192_GCM,        CIPHER_GCM },
+    { EHEM_CIPHER_ALG_AES256_GCM,        CIPHER_GCM },
+    { EHEM_CIPHER_ALG_CHACHA20_POLY1305, CIPHER_CHACHA },
+};
+
+/* A GCM IV of a full block: ciphertexts made before firmware 1.3.x or by
+ * other implementations; decrypt only (OAS 12108-12115). */
+#define CIPHER_GCM_LEGACY_IV_LEN 16
+
+static const cipher_alg *cipher_alg_find(const char *alg)
+{
+    size_t i;
+
+    for (i = 0; i < sizeof k_cipher_algs / sizeof k_cipher_algs[0]; i++) {
+        if (strcmp(alg, k_cipher_algs[i].name) == 0) {
+            return &k_cipher_algs[i];
+        }
+    }
+    return NULL;
+}
+
+/* The IV / nonce length the device generates (encrypt reply, OAS
+ * 5996-5998, 12073-12078). */
+static size_t cipher_reply_iv_len(cipher_mode mode)
+{
+    switch (mode) {
+    case CIPHER_CBC:
+        return EHEM_CIPHER_CBC_IV_LEN;
+    case CIPHER_GCM:
+        return EHEM_CIPHER_GCM_IV_LEN;
+    default:
+        return EHEM_CIPHER_CHACHA_NONCE_LEN;
+    }
+}
+
+/* Whether decrypt takes an `iv` of `iv_len` bytes for `mode`: CBC 16, GCM
+ * 12 or 16, ChaCha20-Poly1305 12 (OAS 12108-12115). */
+static bool cipher_decrypt_iv_ok(cipher_mode mode, size_t iv_len)
+{
+    switch (mode) {
+    case CIPHER_CBC:
+        return iv_len == EHEM_CIPHER_CBC_IV_LEN;
+    case CIPHER_GCM:
+        return iv_len == EHEM_CIPHER_GCM_IV_LEN ||
+               iv_len == CIPHER_GCM_LEGACY_IV_LEN;
+    default:
+        return iv_len == EHEM_CIPHER_CHACHA_NONCE_LEN;
+    }
+}
+
+/*
+ * The checks encrypt and decrypt share (EHEM_ERR_ARG, no I/O): kid, the
+ * alg allowlist, msg 1..msg_max, aad 0..256 with no NULL pointer behind a
+ * length and none with a CBC alg (validated and then ignored by the device,
+ * OAS 12050-12051), and `derive`. On success *alg_out is the alg's entry.
+ */
+static ehem_rc cipher_check(ehem_ctx *ctx, const char *what,
+                            const char *kid, const char *alg,
+                            const cipher_alg **alg_out,
+                            size_t msg_len, size_t msg_max,
+                            const uint8_t *aad, size_t aad_len,
+                            const ehem_derive_args *derive)
+{
+    const cipher_alg *a;
 
     if (!ehem_proto_is_kid_hex(kid)) {
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: kid must be exactly 32 hex chars", what);
-        return NULL;
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid must be exactly 32 hex chars", what);
     }
-    if (strlen(alg) != 10) {
-        /* The device hard-rejects any other length; literals themselves are
-         * the device's to validate (REQ-OPS-006). */
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: alg must be one of the 10-char AES selectors",
-                      what);
-        return NULL;
+    a = cipher_alg_find(alg);
+    if (a == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: alg must be one of AES128-CBC, AES192-CBC, "
+                             "AES256-CBC, AES128-GCM, AES192-GCM, AES256-GCM, "
+                             "CHACHA20-POLY1305 (case-sensitive; ECB is not "
+                             "available on firmware 1.3.x)", what);
     }
     if (msg_len < 1 || msg_len > msg_max) {
         /* %d, not %zu: MinGW's ms_printf attribute check rejects 'z'
          * (KNOWN gotcha; both caps fit an int comfortably). */
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: msg must be 1..%d bytes", what, (int)msg_max);
-        return NULL;
-    }
-    if ((iv != NULL || iv_len != 0) &&
-        (iv == NULL || iv_len != EHEM_CIPHER_IV_LEN)) {
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: iv must be exactly %d bytes when given", what,
-                      EHEM_CIPHER_IV_LEN);
-        return NULL;
-    }
-    if ((tag != NULL || tag_len != 0) &&
-        (tag == NULL || tag_len != EHEM_CIPHER_TAG_LEN)) {
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: tag must be exactly %d bytes when given", what,
-                      EHEM_CIPHER_TAG_LEN);
-        return NULL;
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: msg must be 1..%d bytes", what,
+                             (int)msg_max);
     }
     if ((aad == NULL && aad_len != 0) || aad_len > EHEM_CIPHER_AAD_MAX) {
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: aad must be at most %d bytes", what,
-                      EHEM_CIPHER_AAD_MAX);
-        return NULL;
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: aad must be 1..%d bytes (NULL / 0 omits "
+                             "it)", what, EHEM_CIPHER_AAD_MAX);
     }
-    if (check_peer_args(ctx, what, ext_kid, pubkey, pubkey_len, 1) != EHEM_OK) {
-        return NULL;
+    if (aad_len > 0 && a->mode == CIPHER_CBC) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: aad applies to GCM and CHACHA20-POLY1305 "
+                             "only (the device ignores it with %s)", what,
+                             a->name);
     }
-    if ((hkdf_ctx == NULL && hkdf_ctx_len != 0) ||
-        hkdf_ctx_len > EHEM_CIPHER_HKDF_CTX_MAX) {
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: hkdf_ctx must be at most %d bytes", what,
-                      EHEM_CIPHER_HKDF_CTX_MAX);
-        return NULL;
+    if (check_derive_args(ctx, what, derive) != EHEM_OK) {
+        return EHEM_ERR_ARG;
     }
+    *alg_out = a;
+    return EHEM_OK;
+}
+
+/*
+ * The cipher request body: {kid, msg(b64), alg} + iv(b64) / tag(b64) (the
+ * decrypt fields; NULL omits) + aad(b64) when given + the derive members.
+ * Inputs are already validated. On failure records the error and returns
+ * NULL (rc in *rc_out).
+ */
+static char *cipher_body(ehem_ctx *ctx, const char *kid, const char *alg,
+                         const uint8_t *msg, size_t msg_len,
+                         const uint8_t *iv, size_t iv_len,
+                         const uint8_t *tag, size_t tag_len,
+                         const uint8_t *aad, size_t aad_len,
+                         const ehem_derive_args *derive, ehem_rc *rc_out)
+{
+    char *body;
+    ehem_json *body_obj;
 
     *rc_out = EHEM_ERR_NOMEM;
     body_obj = ehem_json_new_object();
@@ -789,52 +945,16 @@ static char *cipher_build(ehem_ctx *ctx, const char *what,
         ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         return NULL;
     }
-    if (!ehem_json_add_string(body_obj, "kid", kid)) {
-        goto oom;
-    }
-    if ((field = b64_dup(msg, msg_len)) == NULL ||
-        !ehem_json_add_string(body_obj, "msg", field)) {
-        goto oom;
-    }
-    free(field);
-    field = NULL;
-    if (!ehem_json_add_string(body_obj, "alg", alg)) {
-        goto oom;
-    }
-    if (iv != NULL) {
-        if ((field = b64_dup(iv, iv_len)) == NULL ||
-            !ehem_json_add_string(body_obj, "iv", field)) {
-            goto oom;
-        }
-        free(field);
-        field = NULL;
-    }
-    if (tag != NULL) {
-        if ((field = b64_dup(tag, tag_len)) == NULL ||
-            !ehem_json_add_string(body_obj, "tag", field)) {
-            goto oom;
-        }
-        free(field);
-        field = NULL;
-    }
-    if (aad != NULL && aad_len > 0) {
-        if ((field = b64_dup(aad, aad_len)) == NULL ||
-            !ehem_json_add_string(body_obj, "aad", field)) {
-            goto oom;
-        }
-        free(field);
-        field = NULL;
-    }
-    if (!add_peer_fields(body_obj, ext_kid, pubkey, pubkey_len)) {
-        goto oom;
-    }
-    if (hkdf_ctx != NULL && hkdf_ctx_len > 0) {
-        if ((field = b64_dup(hkdf_ctx, hkdf_ctx_len)) == NULL ||
-            !ehem_json_add_string(body_obj, "ctx", field)) {
-            goto oom;
-        }
-        free(field);
-        field = NULL;
+    if (!ehem_json_add_string(body_obj, "kid", kid) ||
+        !add_b64_field(body_obj, "msg", msg, msg_len) ||
+        !ehem_json_add_string(body_obj, "alg", alg) ||
+        !add_b64_field(body_obj, "iv", iv, iv_len) ||
+        !add_b64_field(body_obj, "tag", tag, tag_len) ||
+        !add_b64_field(body_obj, "aad", aad, aad_len) ||
+        !add_derive_fields(body_obj, derive)) {
+        ehem_json_free(body_obj);
+        ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+        return NULL;
     }
 
     body = ehem_json_print(body_obj);
@@ -845,50 +965,50 @@ static char *cipher_build(ehem_ctx *ctx, const char *what,
     }
     *rc_out = EHEM_OK;
     return body;
-
-oom:
-    free(field);
-    ehem_json_free(body_obj);
-    ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
-    return NULL;
 }
 
-/* Decode an optional fixed-size base64 response field (iv/tag) in place;
- * returns false on a malformed value (wrong size / bad base64). */
-static bool decode_fixed_field(ehem_json *root, const char *name,
-                               uint8_t *out, size_t want_len, int *has)
+/* Decode the base64 reply member `name` into `out`: true only when it is
+ * present, valid base64 and exactly `want_len` (≤ 32) bytes. */
+static bool decode_reply_exact(ehem_json *root, const char *name,
+                               uint8_t *out, size_t want_len)
 {
     const char *b64;
     uint8_t buf[32];
     size_t n;
 
-    *has = 0;
     if (!ehem_json_get_string(root, name, &b64) || b64[0] == '\0') {
-        return true;   /* absent — the mode decides whether that is OK */
+        return false;
     }
     n = ehem_b64_std_decode(b64, strlen(b64), buf, sizeof buf);
     if (n != want_len) {
-        return false;
+        return false;   /* (size_t)-1 (bad / too long) never equals */
     }
     memcpy(out, buf, want_len);
-    *has = 1;
     return true;
 }
 
+/*
+ * implements: REQ-OPS-006 — encrypt: the allowlist, the aad / derive
+ * pre-validation, the body {kid, msg, alg[, aad][, peer][, hkdf_ctx]
+ * [, hkdf_salt]} (never `iv` or `ctx`), and the reply decoded per alg: iv
+ * exactly 16 (CBC) / 12 (GCM, ChaCha20-Poly1305), a 16-byte tag required
+ * for the AEAD algs — otherwise EHEM_ERR_PROTOCOL.
+ */
 ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
                      const uint8_t *msg, size_t msg_len,
                      const uint8_t *aad, size_t aad_len,
-                     const char *ext_kid,
-                     const uint8_t *pubkey, size_t pubkey_len,
-                     const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                     const ehem_derive_args *derive,
                      ehem_ciphertext **out)
 {
+    static const char what[] = "crypto/cipher/encrypt";
     char scope[64];
     char *body;
     ehem_json *root = NULL;
     ehem_ciphertext *result;
+    const cipher_alg *a = NULL;
     const char *ct_b64;
     size_t b64_len;
+    size_t iv_len;
     size_t n;
     ehem_rc rc;
 
@@ -899,11 +1019,13 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     *out = NULL;
     ehem_ctx_clear_error(ctx);
 
-    body = cipher_build(ctx, "crypto/cipher/encrypt", kid, alg,
-                        msg, msg_len, EHEM_CIPHER_MSG_MAX,
-                        NULL, 0, NULL, 0,               /* no iv/tag fields */
-                        aad, aad_len, ext_kid, pubkey, pubkey_len,
-                        hkdf_ctx, hkdf_ctx_len, &rc);
+    if (cipher_check(ctx, what, kid, alg, &a, msg_len, EHEM_CIPHER_MSG_MAX,
+                     aad, aad_len, derive) != EHEM_OK) {
+        return EHEM_ERR_ARG;
+    }
+    body = cipher_body(ctx, kid, alg, msg, msg_len,
+                       NULL, 0, NULL, 0,          /* encrypt never sends iv */
+                       aad, aad_len, derive, &rc);
     if (body == NULL) {
         return rc;
     }
@@ -922,8 +1044,7 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
         ct_b64[0] == '\0') {
         ehem_json_free(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                             "crypto/cipher/encrypt: response missing "
-                             "'ciphertext'");
+                             "%s: response missing 'ciphertext'", what);
     }
 
     result = calloc(1, sizeof *result);
@@ -938,26 +1059,44 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     }
     n = ehem_b64_std_decode(ct_b64, b64_len, result->ciphertext, b64_len);
     if (n == (size_t)-1 || n == 0) {
-        goto bad_field;
+        ehem_ciphertext_free(result);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: 'ciphertext' is not valid base64", what);
     }
     result->ciphertext_len = n;
 
-    if (!decode_fixed_field(root, "iv", result->iv, EHEM_CIPHER_IV_LEN,
-                            &result->has_iv) ||
-        !decode_fixed_field(root, "tag", result->tag, EHEM_CIPHER_TAG_LEN,
-                            &result->has_tag)) {
-        goto bad_field;
+    /* The reply iv is required and its length is fixed by the alg (OAS
+     * 12062-12078) — the 1.x fixed 16-byte decode turned every 12-byte GCM
+     * IV into PROTOCOL. */
+    iv_len = cipher_reply_iv_len(a->mode);
+    if (!decode_reply_exact(root, "iv", result->iv, iv_len)) {
+        ehem_ciphertext_free(result);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response 'iv' missing or not %d bytes "
+                             "for %s", what, (int)iv_len, a->name);
+    }
+    result->iv_len = iv_len;
+
+    /* AEAD: the 16-byte tag is required. CBC has none (tag_len 0; a CBC
+     * reply's tag member, which the device never sends, is not read). */
+    if (a->mode != CIPHER_CBC) {
+        if (!decode_reply_exact(root, "tag", result->tag,
+                                EHEM_CIPHER_TAG_LEN)) {
+            ehem_ciphertext_free(result);
+            ehem_json_free(root);
+            return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                                 "%s: response 'tag' missing or not %d "
+                                 "bytes for %s", what, EHEM_CIPHER_TAG_LEN,
+                                 a->name);
+        }
+        result->tag_len = EHEM_CIPHER_TAG_LEN;
     }
     ehem_json_free(root);
 
     *out = result;
     return EHEM_OK;
-
-bad_field:
-    ehem_ciphertext_free(result);
-    ehem_json_free(root);
-    return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                         "crypto/cipher/encrypt: malformed response field");
 }
 
 void ehem_ciphertext_free(ehem_ciphertext *c)
@@ -969,20 +1108,29 @@ void ehem_ciphertext_free(ehem_ciphertext *c)
     free(c);
 }
 
+/*
+ * implements: REQ-OPS-006 — decrypt: encrypt's checks with msg 1..2064
+ * (CBC a multiple of 16), the iv required with the per-alg length (CBC 16,
+ * GCM 12 or 16, ChaCha20-Poly1305 12), the 16-byte tag required for the
+ * AEAD algs and a tag (tag_len > 0) refused with CBC (L8; tag_len 0 omits
+ * it, whatever the pointer); body {kid, msg, alg, iv[, tag]
+ * [, aad][, peer][, hkdf_ctx][, hkdf_salt]}; {plaintext} decoded (a zero-
+ * length plaintext is legal).
+ */
 ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
                      const uint8_t *msg, size_t msg_len,
                      const uint8_t *iv, size_t iv_len,
                      const uint8_t *tag, size_t tag_len,
                      const uint8_t *aad, size_t aad_len,
-                     const char *ext_kid,
-                     const uint8_t *pubkey, size_t pubkey_len,
-                     const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                     const ehem_derive_args *derive,
                      ehem_plaintext **out)
 {
+    static const char what[] = "crypto/cipher/decrypt";
     char scope[64];
     char *body;
     ehem_json *root = NULL;
     ehem_plaintext *result;
+    const cipher_alg *a = NULL;
     const char *pt_b64;
     size_t b64_len;
     size_t n;
@@ -995,11 +1143,43 @@ ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     *out = NULL;
     ehem_ctx_clear_error(ctx);
 
-    body = cipher_build(ctx, "crypto/cipher/decrypt", kid, alg,
-                        msg, msg_len, EHEM_CIPHER_CT_MAX,
-                        iv, iv_len, tag, tag_len,
-                        aad, aad_len, ext_kid, pubkey, pubkey_len,
-                        hkdf_ctx, hkdf_ctx_len, &rc);
+    if (cipher_check(ctx, what, kid, alg, &a, msg_len, EHEM_CIPHER_CT_MAX,
+                     aad, aad_len, derive) != EHEM_OK) {
+        return EHEM_ERR_ARG;
+    }
+    /* Deterministic device 400s (OAS 6239-6242), checked locally (L8). */
+    if (a->mode == CIPHER_CBC && msg_len % 16 != 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: a %s msg must be a multiple of 16 bytes",
+                             what, a->name);
+    }
+    if (iv == NULL || !cipher_decrypt_iv_ok(a->mode, iv_len)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: iv is required: %s", what,
+                             (a->mode == CIPHER_CBC)
+                                 ? "16 bytes for AES*-CBC"
+                                 : (a->mode == CIPHER_GCM)
+                                       ? "12 bytes (or 16, a legacy IV) for "
+                                         "AES*-GCM"
+                                       : "12 bytes for CHACHA20-POLY1305");
+    }
+    if (a->mode == CIPHER_CBC) {
+        /* A tag would be validated and then ignored by the device (OAS
+         * 12121-12123). tag_len 0 sends none whatever the pointer, as for
+         * aad / hkdf_ctx / hkdf_salt: a CBC ehem_ciphertext's tag array
+         * (tag_len 0) passes unchanged. */
+        if (tag_len != 0) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "%s: %s takes no tag", what, a->name);
+        }
+    } else if (tag == NULL || tag_len != EHEM_CIPHER_TAG_LEN) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: tag is required: %d bytes for %s", what,
+                             EHEM_CIPHER_TAG_LEN, a->name);
+    }
+
+    body = cipher_body(ctx, kid, alg, msg, msg_len, iv, iv_len,
+                       tag, tag_len, aad, aad_len, derive, &rc);
     if (body == NULL) {
         return rc;
     }
@@ -1017,12 +1197,11 @@ ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     if (!ehem_json_get_string(root, "plaintext", &pt_b64)) {
         ehem_json_free(root);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                             "crypto/cipher/decrypt: response missing "
-                             "'plaintext'");
+                             "%s: response missing 'plaintext'", what);
     }
 
-    /* A zero-length plaintext is legal (an external all-padding CBC block),
-     * so an empty string decodes to len 0 rather than erroring. */
+    /* A zero-length plaintext is legal (a CBC block of padding only), so
+     * an empty string decodes to len 0 rather than erroring. */
     result = calloc(1, sizeof *result);
     b64_len = strlen(pt_b64);
     if (result != NULL) {
@@ -1040,8 +1219,7 @@ ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
             ehem_plaintext_free(result);
             ehem_json_free(root);
             return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                                 "crypto/cipher/decrypt: 'plaintext' is not "
-                                 "valid base64");
+                                 "%s: 'plaintext' is not valid base64", what);
         }
         result->plaintext_len = n;
     }
@@ -1106,11 +1284,15 @@ static char *build_wrap_body(ehem_ctx *ctx, const char *what,
     if (check_peer_args(ctx, what, ext_kid, pubkey, pubkey_len, 1) != EHEM_OK) {
         return NULL;
     }
+    /* The shared 2.0 limit (REQ-OPS-006 removed the 1.x 64-byte
+     * EHEM_CIPHER_HKDF_CTX_MAX; the device takes 1..128 B, OAS 11662-11670).
+     * The 2.0 wrap binding (ehem_derive_args, hkdf_ctx + hkdf_salt) is
+     * STEP-M14-070's. */
     if ((hkdf_ctx == NULL && hkdf_ctx_len != 0) ||
-        hkdf_ctx_len > EHEM_CIPHER_HKDF_CTX_MAX) {
+        hkdf_ctx_len > EHEM_HKDF_CTX_MAX) {
         ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                       "%s: hkdf_ctx must be at most %d bytes", what,
-                      EHEM_CIPHER_HKDF_CTX_MAX);
+                      EHEM_HKDF_CTX_MAX);
         return NULL;
     }
     if ((iv != NULL || iv_len != 0) &&
@@ -1754,23 +1936,20 @@ ehem_rc ehem_random(ehem_ctx *ctx, const char *kid, uint8_t *buf, size_t len)
         ehem_ciphertext *ct = NULL;
         size_t take;
 
+        /* Stored key (derive NULL). On firmware 1.3.x AES128-CBC needs an
+         * AES128 key (the exact-size rule, REQ-OPS-006); STEP-M14-200
+         * replaces this harvest with GET /api/crypto/random. */
         rc = ehem_encrypt(ctx, kid, EHEM_CIPHER_ALG_AES128_CBC,
-                          throwaway, sizeof throwaway, NULL, 0,
-                          NULL, NULL, 0, NULL, 0, &ct);
+                          throwaway, sizeof throwaway, NULL, 0, NULL, &ct);
         if (rc != EHEM_OK) {
             ehem_zeroize(buf, filled);   /* no partial entropy on failure */
             return rc;
         }
-        if (!ct->has_iv) {
-            ehem_ciphertext_free(ct);
-            ehem_zeroize(buf, filled);
-            return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                                 "crypto/random: encrypt response carried "
-                                 "no iv");
-        }
+        /* ehem_encrypt guarantees iv_len == EHEM_CIPHER_CBC_IV_LEN for CBC
+         * (any other reply iv is EHEM_ERR_PROTOCOL there). */
         take = len - filled;
-        if (take > EHEM_CIPHER_IV_LEN) {
-            take = EHEM_CIPHER_IV_LEN;
+        if (take > ct->iv_len) {
+            take = ct->iv_len;
         }
         memcpy(buf + filled, ct->iv, take);
         filled += take;

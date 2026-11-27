@@ -23,12 +23,16 @@ The SDK builds on wolfSSL (default) or OpenSSL 3 (`-DEHEM_CRYPTO_BACKEND=openssl
 REQ-BUILD-007); every suite runs on both — `./dev test <suite> --openssl` and
 `./dev ci --openssl` build in their own `-openssl` directories, and CI has an
 OpenSSL leg per platform. No test knows the backend: where a live test checks
-the device's crypto locally (HKDF, AES-GCM, AES key wrap, SHA-256), it calls
+the device's crypto locally (HKDF-SHA256 / -384 / -512, AES-GCM, AES-CBC,
+ChaCha20-Poly1305, AES key wrap, SHA-256), it calls
 `tests/support/crypto_ref.h`, implemented once per backend
 (`crypto_ref_wolfssl.c` / `crypto_ref_openssl.c`) — the only test sources that
 include a crypto library header. The `tests_backend_free` gate (label `unit`)
-enforces that. MSYS2's wolfSSL has no AES key wrap, so `test_wrap_live`'s
-byte-exact local cross-check is skipped there (it says so).
+enforces that. A primitive a backend build lacks answers
+`CRYPTO_REF_UNSUPPORTED` and the live test skips that check with a message:
+MSYS2's wolfSSL has no AES key wrap, so `test_wrap_live`'s byte-exact local
+cross-check is skipped there; `test_cipher_live` skips its ChaCha20-Poly1305
+(or HKDF-SHA512) cross-check the same way on a library built without it.
 
 ### Build switches and the backend check
 

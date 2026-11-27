@@ -45,6 +45,11 @@ that acts on it.
 | 2026-11-27 | `POST /api/crypto/pqc/mldsa/verify`, a signature of another set's size | 7724-7728, 12771-12777 | `false` also when `sign` does not have the key's signature size (and for an internal failure of the check) | `v1.3.1-sim`: an ML-DSA-44 signature (2420 B) verified against an ML-DSA-65 key (3309-B signatures) → 200 `{"verified": false}` — as the OAS, not a 400 | pending | Matches the OAS: `EHEM_ERR_VERIFY_FAILED`, whose detail names all three causes ("signature not valid (or not the key's signature size, or the device could not run the check)", REQ-OPS-008). |
 | 2026-11-27 | key lookups of `exdsa/verify`, `hmac/hash`, `hmac/verify` mode 0 | 5960-5963, 5348-5351, 5491-5494 | exdsa/verify: kid not found → 404; hmac/hash: every failure → 406, "not found" included; hmac/verify mode 0: kid not found or a symmetric non-HMAC key (AES, `SHA1`) → 404 | `v1.3.1-sim`: a just-deleted `EHEMTEST` kid → exdsa/verify 404, hmac/hash 406, hmac/verify 404; an `EHEMTEST` AES256 key → hmac/verify 404 and hmac/hash 406 — as the OAS | pending | Matches the OAS: 404 → `EHEM_ERR_NOT_FOUND`, the hash 406 → `EHEM_ERR_DEVICE` without a remap (the header says "not found" is a 406 there). The `SHA1` key leg waits for `ehem_key_create` type `SHA1` (STEP-M14-100). |
 | 2026-11-27 | `POST /api/crypto/hmac/verify` mode 0 on an **asymmetric** key | 5491-5494, 11803-11806 | mode 0 with an asymmetric `kid` → 200 `{"verified": false}`; the firmware source at `1.3.1` agrees: `CRYPTO_HashVerify` skips an asymmetric key and keeps `ret` 1 (Firmware/src/crypto.c:1416-1419), and the handler sends `verify_reply(false)` for every `ret` other than -1 / -30 / `MEMORY_E` (api_crypto.c:632-644) | `v1.3.1-sim`: an `EHEMTEST` ED25519 key in mode 0 → **404** (empty body), the same answer as for an unknown kid or an AES key — **differs** from the OAS and the source | pending | No SDK dependency: 404 → `EHEM_ERR_NOT_FOUND`, `false` → `EHEM_ERR_VERIFY_FAILED`, neither is `EHEM_OK`. The header and REQ-OPS-005 follow the OAS / source (`false`); `test_hmac_live` `test_direct_mode0_refusals` accepts either outcome (never `EHEM_OK`) and prints which; the physical validation (STEP-M14-310) settles the row. |
+| 2026-11-27 | `POST /api/crypto/cipher/encrypt` reply `iv` / `tag` | 5996-5998, 12062-12082 | the device makes the IV / nonce: CBC 16 B, GCM 12 B, ChaCha20-Poly1305 12 B, always returned; a 16-byte `tag` for GCM / ChaCha20-Poly1305 only; ciphertext = the padded length (CBC) or the `msg` length | `v1.3.1-sim` (`test_cipher_live`, mode 0 and mode 2): AES256-GCM, AES128-GCM, AES192-GCM → 12-byte `iv` + 16-byte `tag`, a 40-byte `msg` → 40-byte ciphertext; CHACHA20-POLY1305 → 12-byte nonce + 16-byte tag, 40 B; AES256-CBC / AES128-CBC → 16-byte `iv`, no `tag`, 40 → 48 B; two GCM encrypts of one message → different IVs — as the OAS | pending | Root cause 4 (GCM IV) closed (STEP-M14-060): `ehem_ciphertext` carries `iv_len` / `tag_len`, the reply `iv` is decoded per alg (any other length, a missing `iv` or an AEAD reply without its 16-byte `tag` → `EHEM_ERR_PROTOCOL`); the 1.x fixed 16-byte decode made every GCM encrypt PROTOCOL (REQ-OPS-006). |
+| 2026-11-27 | cipher `alg`: ECB removed, ChaCha20-Poly1305 added | 440, 11694-11709 | seven literals, case-sensitive (`AES128/192/256-CBC`, `AES128/192/256-GCM`, `CHACHA20-POLY1305`); `AES*-ECB` → 400 (`CRYPTO_AES_ECB 0`) | `v1.3.1-sim`: `AES256-ECB` → 400, empty body (baseline 2026-11-26 — the 2.0 SDK no longer sends it); CHACHA20-POLY1305 works in mode 0 on an AES256 key and in mode 2, a flipped tag bit → 406 — as the OAS | pending | The SDK allowlists the seven literals: ECB and any other string → `EHEM_ERR_ARG`, `http_status` 0, nothing sent; the ECB constants are removed and `EHEM_CIPHER_ALG_CHACHA20_POLY1305` added (STEP-M14-060, REQ-OPS-006). |
+| 2026-11-27 | cipher mode 0: stored key size vs `alg` | 497-499, 6094-6095, 11704-11709 | the stored AES key's size must equal the alg's (ChaCha20-Poly1305 needs `AES256`), else 400 after the lookup (a smaller alg used to take the first key bytes) | `v1.3.1-sim`: AES128-GCM on an AES256 key → 400; AES256-GCM and CHACHA20-POLY1305 on an AES128 key → 400; AES128-GCM on the AES128 key and CHACHA20-POLY1305 on the AES256 key round-trip; `ehem_random` (AES128-CBC) on the AES128 key → OK — as the OAS (baseline N3) | pending | Documented, not pre-checked (the SDK does not know the stored size): the device's 400 → `EHEM_ERR_ARG` / 400 (REQ-API-013); `ehem_random` needs an AES128 key until STEP-M14-200 replaces it (REQ-OPS-006, REQ-OPS-002). |
+| 2026-11-27 | cipher modes 1 / 2: the derived key (`hkdf_ctx`, `hkdf_salt`) | 385-387, 6001-6012, 11662-11679 | key = HKDF-SHA512(IKM = Z, salt = `hkdf_salt` or none, info = `"encedo-encrypt:v1:<alg lowercase>:"` ‖ `hkdf_ctx`, L = 16 / 24 / 32, 32 for ChaCha20-Poly1305); `hkdf_ctx` / `hkdf_salt` 1..128 B; a decoded `hkdf_ctx` starting `encedo-` → 400 | `v1.3.1-sim`, an `EHEMTEST` CURVE25519 key and a local X25519 peer (mode 2): the device's AES256-GCM, AES128-CBC and CHACHA20-POLY1305 ciphertexts (and tags) equal a local encryption under that key, byte for byte, with `hkdf_ctx` + `hkdf_salt`, with neither, with `hkdf_ctx` only and with `hkdf_salt` only, and AES192-GCM (L 24) with both; the same inputs under HKDF-SHA256 do not match; a decrypt with another `hkdf_ctx` or without the salt → 406; `hkdf_ctx` `encedo` (6 B, not the reserved prefix) → 200 and the key matches — as the OAS | pending | Root cause 2 closed for the cipher (STEP-M14-060): `ehem_derive_args` sends `hkdf_ctx` + `hkdf_salt` (never the 1.x `ctx`, silently ignored by 1.3.x), the 128-byte caps and the reserved prefix are checked locally (`EHEM_ERR_ARG`, no I/O); crypto_ref reproduces the key with `ref_hkdf(REF_SHA512, …)` on both backends (REQ-OPS-006). Wrap's KEK is STEP-M14-070's. |
+| 2026-11-27 | `POST /api/crypto/cipher/decrypt`: GCM IV 16, CBC integrity, aad 256, unknown kid | 6151-6156, 12045-12052, 12108-12115, 6105-6108 | GCM `iv` 12 or 16 B (16 for ciphertexts made before 1.3.x); CBC: a bad padding → 406, no integrity otherwise; `aad` 1..256 B (AEAD); `kid` not found → 404 | `v1.3.1-sim`: an AES256-GCM ciphertext made locally under the mode-2 key with a 16-byte IV → decrypt 200, the plaintext back; AES256-CBC with bit 0 of the 32nd ciphertext byte flipped (the pad byte) → 406, the same ciphertext under another IV → 200 with only the first block changed; a 256-byte `aad` round-trips and a changed last `aad` byte → 406; a just-deleted kid → encrypt 404 — as the OAS | pending | Matches the OAS. The SDK takes a 16-byte GCM IV on decrypt (12 / 16 GCM, 16 CBC, 12 ChaCha20-Poly1305, else `EHEM_ERR_ARG`), raises `EHEM_CIPHER_AAD_MAX` to 256, refuses `aad` and `tag` with CBC and a CBC `msg` that is not whole blocks locally (L8), documents CBC's missing integrity, maps 404 → `EHEM_ERR_NOT_FOUND` (REQ-OPS-006). |
 
 ## Baseline 2026-11-26
 
@@ -258,6 +263,32 @@ the payload decode sized from the segment and the 300 s seeded fallback:
   the checkin_on_login login, the scope-claim login (TTL 3598 / 3599 s;
   cache hit) and the new raw-login refusals (`storage:disk2` and a
   nine-value array → 400; the rows above, with the reply-padding timing).
+
+## Run 2026-11-27 (STEP-M14-060, the 1.3.1 cipher)
+
+The same module and harness, with `ehem_derive_args` (`hkdf_ctx` +
+`hkdf_salt`), the 7-literal alg allowlist, the per-alg reply IV and the
+decrypt IV / tag rules: `EHEM_TEST_REPEAT=1 ./dev test it --virtual`
+(gcc, wolfSSL 5.6.6, pace 150 ms, one run at a time), 302.1 s, and the
+same with `--openssl` (OpenSSL 3.0.13), 275.4 s.
+
+- **Result: 13 pass, 8 fail on both backends.** `test_cipher_live` passes
+  (3 of 3 functions) for the first time on 1.3.x — root cause 4 closed and
+  root cause 2 closed for the cipher (the rows above); `test_config_live`
+  passes as since STEP-M14-080; every binary that passed in the
+  STEP-M14-040 run passes, and the eight failing binaries fail at exactly
+  the lines they failed at there (`test_keymgmt_get_live:116`,
+  `test_update_import_live:151/164/193/268`, `test_wrap_live:129/153/246`,
+  `test_ext_pair_live:157`, `test_ext_login_live:270`,
+  `test_logger_live:52`, `test_sign_live:187`,
+  `test_ecdh_live:124/161/195`).
+- **`test_cipher_live` alone, under the lock, once per backend:** the
+  derived-mode cross-check printed 13 `MATCHES` lines on wolfSSL and on
+  OpenSSL (AES256-GCM, AES128-CBC and CHACHA20-POLY1305 × {`hkdf_ctx` +
+  `hkdf_salt`, neither, `hkdf_ctx` only, `hkdf_salt` only}, AES192-GCM ×
+  both) and no `CRYPTO_REF_UNSUPPORTED` skip — both Linux backends have
+  HKDF-SHA512 and ChaCha20-Poly1305 (MSYS2's wolfSSL stays unverified; the
+  test prints `REQ-OPS-006 SKIP` there if it lacks one).
 
 ## Open probes
 

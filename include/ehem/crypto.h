@@ -291,42 +291,106 @@ EHEM_API ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid,
                                   const char *ext_kid,
                                   const uint8_t *pubkey, size_t pubkey_len);
 
+/* ==========================================================================
+ * ECDH-derived key inputs, shared by the cipher calls (REQ-OPS-006) and —
+ * from their 2.0 forms on — wrap / unwrap (REQ-OPS-009), plus the HKDF
+ * limits the ECDH HKDF and KDF bindings reuse (REQ-OPS-013, REQ-OPS-011).
+ * ========================================================================== */
+
+/* Largest decoded `hkdf_ctx` (the caller's part of the HKDF info, appended
+ * to the endpoint's fixed label) and `hkdf_salt` the device accepts:
+ * 1..128 bytes each (firmware 1.3.1 CRYPTO_HKDF_CTX_MAX_LENGTH /
+ * CRYPTO_HKDF_SALT_MAX_LENGTH, OAS 11662-11679). */
+#define EHEM_HKDF_CTX_MAX  128
+#define EHEM_HKDF_SALT_MAX 128
+
 /*
- * AES cipher selectors — the device's literal vocabulary, EXACTLY 10 chars
- * (any other length is the device's 400; the SDK pre-validates only the
- * length and passes the string verbatim, REQ-OPS-006).
+ * The peer and the HKDF inputs of an ECDH-derived key (key modes 1 / 2).
+ * Passing a NULL `const ehem_derive_args *` selects the stored key `kid`
+ * (mode 0); a non-NULL one selects the key the device derives by ECDH of
+ * the private key `kid` with the peer, then HKDF.
+ *
+ *   ext_kid             — the peer as a key on the device (32 hex chars;
+ *                         mode 1), or NULL;
+ *   pubkey / pubkey_len — the peer as a raw public key (1..
+ *                         EHEM_ECDH_PUBKEY_MAX bytes, formats as
+ *                         ehem_ecdh(); mode 2), or NULL / 0.
+ *                         EXACTLY ONE of ext_kid / pubkey — both or neither
+ *                         is EHEM_ERR_ARG (the device would let ext_kid win,
+ *                         and neither would be mode 0 with HKDF inputs the
+ *                         device validates and then ignores);
+ *   hkdf_ctx / _len     — 1..EHEM_HKDF_CTX_MAX bytes appended to the HKDF
+ *                         info label, or NULL / 0 for none. Its first 7
+ *                         bytes must not be "encedo-" (the prefix of the
+ *                         device's own labels; the device answers 400, the
+ *                         SDK refuses it first — "encedo" alone is fine);
+ *   hkdf_salt / _len    — the HKDF salt, 1..EHEM_HKDF_SALT_MAX bytes, or
+ *                         NULL / 0 for no salt.
+ * A NULL pointer with a nonzero length is EHEM_ERR_ARG. The inverse call
+ * (decrypt for encrypt) needs the same peer, hkdf_ctx and hkdf_salt.
+ *
+ * Caller-allocated and read only during the call. It has no `abi_size`
+ * member: its layout is fixed for the whole 2.x line (REQ-API-012) —
+ * initialise every member (e.g. `ehem_derive_args d = {0};` then set the
+ * ones you need).
  */
-#define EHEM_CIPHER_ALG_AES128_ECB "AES128-ECB"
-#define EHEM_CIPHER_ALG_AES192_ECB "AES192-ECB"
-#define EHEM_CIPHER_ALG_AES256_ECB "AES256-ECB"
-#define EHEM_CIPHER_ALG_AES128_CBC "AES128-CBC"
-#define EHEM_CIPHER_ALG_AES192_CBC "AES192-CBC"
-#define EHEM_CIPHER_ALG_AES256_CBC "AES256-CBC"
-#define EHEM_CIPHER_ALG_AES128_GCM "AES128-GCM"
-#define EHEM_CIPHER_ALG_AES192_GCM "AES192-GCM"
-#define EHEM_CIPHER_ALG_AES256_GCM "AES256-GCM"
-
-/* Device cipher limits (fw v1.2.2). The IV is 16 bytes even for GCM (the
- * usual GCM default is 12 — the firmware uses a full AES block). */
-#define EHEM_CIPHER_MSG_MAX      2048  /* encrypt plaintext, decoded */
-#define EHEM_CIPHER_CT_MAX       2064  /* decrypt ciphertext (+1 CBC pad block) */
-#define EHEM_CIPHER_AAD_MAX      16    /* GCM additional authenticated data */
-#define EHEM_CIPHER_IV_LEN       16
-#define EHEM_CIPHER_TAG_LEN      16
-#define EHEM_CIPHER_HKDF_CTX_MAX 64    /* ECDH-derived flow HKDF info suffix */
+typedef struct ehem_derive_args {
+    const char    *ext_kid;
+    const uint8_t *pubkey;
+    size_t         pubkey_len;
+    const uint8_t *hkdf_ctx;
+    size_t         hkdf_ctx_len;
+    const uint8_t *hkdf_salt;
+    size_t         hkdf_salt_len;
+} ehem_derive_args;
 
 /*
- * Encrypt output. `iv` is present (has_iv) for CBC and GCM — the device
- * ALWAYS generates it, callers cannot supply one — and absent for ECB;
- * `tag` (has_tag) is GCM-only. Caller-owned; ehem_ciphertext_free().
+ * Cipher selectors (REQ-OPS-006) — the seven literals firmware 1.3.x
+ * takes, case-sensitive. The SDK accepts exactly these: any other string,
+ * a lower-case spelling and the 1.x AES*-ECB selectors included (ECB is
+ * compiled out of firmware 1.3.x), is EHEM_ERR_ARG with no network I/O.
+ *   - AES*-CBC — PKCS#7 padding added and checked by the device; NOT
+ *     authenticated: a modified ciphertext block whose padding stays valid
+ *     decrypts to changed data with EHEM_OK; no `aad`, no tag.
+ *   - AES*-GCM — authenticates the ciphertext and `aad`; 12-byte IV, 16-byte
+ *     tag.
+ *   - CHACHA20-POLY1305 — RFC 8439 (IETF variant, 256-bit key);
+ *     authenticates the ciphertext and `aad`; 12-byte nonce, 16-byte tag.
+ */
+#define EHEM_CIPHER_ALG_AES128_CBC        "AES128-CBC"
+#define EHEM_CIPHER_ALG_AES192_CBC        "AES192-CBC"
+#define EHEM_CIPHER_ALG_AES256_CBC        "AES256-CBC"
+#define EHEM_CIPHER_ALG_AES128_GCM        "AES128-GCM"
+#define EHEM_CIPHER_ALG_AES192_GCM        "AES192-GCM"
+#define EHEM_CIPHER_ALG_AES256_GCM        "AES256-GCM"
+#define EHEM_CIPHER_ALG_CHACHA20_POLY1305 "CHACHA20-POLY1305"
+
+/* Device cipher limits (firmware 1.3.1, OAS 12023-12149). */
+#define EHEM_CIPHER_MSG_MAX          2048  /* encrypt plaintext, decoded */
+#define EHEM_CIPHER_CT_MAX           2064  /* decrypt ciphertext (+1 CBC pad block) */
+#define EHEM_CIPHER_AAD_MAX          256   /* GCM / ChaCha20-Poly1305 additional data */
+#define EHEM_CIPHER_IV_MAX           16    /* size of ehem_ciphertext.iv */
+#define EHEM_CIPHER_CBC_IV_LEN       16    /* CBC IV */
+#define EHEM_CIPHER_GCM_IV_LEN       12    /* GCM IV the device generates */
+#define EHEM_CIPHER_CHACHA_NONCE_LEN 12    /* ChaCha20-Poly1305 nonce */
+#define EHEM_CIPHER_TAG_LEN          16    /* GCM / ChaCha20-Poly1305 tag */
+
+/*
+ * Encrypt output. The device ALWAYS generates the IV / nonce (callers
+ * cannot supply one): `iv_len` is EHEM_CIPHER_CBC_IV_LEN (16) for CBC and
+ * EHEM_CIPHER_GCM_IV_LEN / EHEM_CIPHER_CHACHA_NONCE_LEN (12) for GCM /
+ * ChaCha20-Poly1305. `tag_len` is EHEM_CIPHER_TAG_LEN (16) for GCM /
+ * ChaCha20-Poly1305 and 0 for CBC. `ciphertext_len` is the padded length
+ * (the next multiple of 16 above msg_len) for CBC and msg_len otherwise
+ * (the tag is separate). Caller-owned; ehem_ciphertext_free().
  */
 typedef struct ehem_ciphertext {
     uint8_t *ciphertext;
     size_t   ciphertext_len;
-    int      has_iv;
-    uint8_t  iv[EHEM_CIPHER_IV_LEN];
-    int      has_tag;
+    uint8_t  iv[EHEM_CIPHER_IV_MAX];
+    size_t   iv_len;
     uint8_t  tag[EHEM_CIPHER_TAG_LEN];
+    size_t   tag_len;
 } ehem_ciphertext;
 
 /* Decrypt output; the bytes are ZEROIZED on free. */
@@ -338,36 +402,66 @@ typedef struct ehem_plaintext {
 /*
  * Encrypt with a device key: POST /api/crypto/cipher/encrypt (REQ-OPS-006).
  *
- * Key flows (as ehem_hmac): DIRECT — `kid` names an AES key; the alg's
- * width must be ≤ the stored key's width (fw v1.2.2 truncates: an AES-256
- * key serves AES128-*; an AES-128 key with AES256-* is the device's 406).
- * ECDH-DERIVED — exactly one of ext_kid/pubkey (formats as ehem_ecdh); the
- * AES key is HKDF-SHA256(ECDH secret, info = "encedo-aes" ‖ hkdf_ctx) —
- * the info PREFIX is fixed firmware-side (crypto.c:58; the API doc's
- * `"encedo"` default is wrong, REQ-OPS-006); `hkdf_ctx` (≤ 64 bytes)
- * appends to it, NULL appends nothing.
+ * Key flows, selected by `derive`:
+ *   - derive NULL — STORED KEY (mode 0): `kid` names an AES key whose size
+ *     EQUALS the key size of `alg` (AES128-* needs an AES128 key, AES256-*
+ *     an AES256 key; CHACHA20-POLY1305 needs an AES256 key). A mismatch is
+ *     the device's 400 after its key lookup → EHEM_ERR_ARG with
+ *     http_status 400 — firmware 1.3.x no longer cuts a smaller key out of
+ *     a larger stored one. The SDK does not know the stored key's size and
+ *     leaves this check to the device.
+ *   - derive non-NULL — ECDH-DERIVED (modes 1 / 2): `kid` is an ECDH
+ *     private key (P-256, P-384, P-521, secp256k1, X25519, X448, or
+ *     Ed25519 with mode ECDH), the peer is derive->ext_kid or
+ *     derive->pubkey (see ehem_derive_args). The device derives
+ *         key = HKDF-SHA512(IKM  = the full ECDH shared secret,
+ *                           salt = hkdf_salt (none when absent),
+ *                           info = "encedo-encrypt:v1:<alg>:" ‖ hkdf_ctx,
+ *                           L    = 16 / 24 / 32 bytes by the AES size,
+ *                                  32 for CHACHA20-POLY1305)
+ *     with <alg> the selector in lower case ("aes128-cbc" … "aes256-gcm",
+ *     "chacha20-poly1305") — the key is reproducible outside the device
+ *     from the same inputs. Encrypt and decrypt derive the same key from
+ *     the same alg, peer, hkdf_ctx and hkdf_salt.
  *
- * Mode mechanics (device-side): ECB — msg must be a 16-multiple (else 400),
- * no IV, no integrity; CBC — PKCS#7 added by the device, any msg length;
- * GCM — no padding, optional `aad` (≤ 16 bytes), 16-byte tag returned.
- * The IV is always device-generated (hardware RNG) and returned for
- * CBC/GCM; requests never carry one.
+ * `msg` is the plaintext, 1..EHEM_CIPHER_MSG_MAX bytes (CBC: any length,
+ * the device pads). `aad` (GCM / ChaCha20-Poly1305 only; NULL / 0 omits)
+ * is 1..EHEM_CIPHER_AAD_MAX bytes and must be given again to decrypt.
+ * The reply's `iv` must decode to exactly 16 bytes (CBC) or 12 bytes (GCM,
+ * ChaCha20-Poly1305), and an AEAD reply must carry a 16-byte `tag` —
+ * anything else is EHEM_ERR_PROTOCOL (http_status 200).
  *
- * Scope: exact "keymgmt:use:<kid>". Errors: 403 → EHEM_ERR_SCOPE_DENIED;
- * 400/406 → EHEM_ERR_DEVICE with detail. EHEM_ERR_ARG with no I/O on:
- * NULL ctx/kid/alg/msg/out, malformed kid/peer args, strlen(alg) != 10,
- * msg_len outside 1..EHEM_CIPHER_MSG_MAX, aad_len > EHEM_CIPHER_AAD_MAX
- * (or NULL aad with nonzero length), hkdf_ctx_len > EHEM_CIPHER_HKDF_CTX_MAX
- * (or NULL hkdf_ctx with nonzero length).
+ * Scope: exact "keymgmt:use:<kid>" (the shared per-KID cached token;
+ * role M refused). Device statuses (REQ-API-013; the device picks the
+ * status by looking `kid` up a second time): 400 (a field error, a mode-0
+ * key that is not AES or not of the alg's size, a modes-1/2 `kid` that is
+ * not an ECDH private key) → EHEM_ERR_ARG, http_status 400; 403 →
+ * EHEM_ERR_SCOPE_DENIED; 404 (kid not found) → EHEM_ERR_NOT_FOUND; 406 (a
+ * library, HKDF or ECDH failure; in modes 1/2 an ext_kid that is missing,
+ * without ECDH or on another curve, or a bad peer point — an unknown
+ * ext_kid is 406 here, 404 on ehem_ecdh) → EHEM_ERR_DEVICE; 409
+ * (self-test failure, not initialised, busy, repository not ready, record
+ * CRC failure) → EHEM_ERR_STATE; 500 → EHEM_ERR_DEVICE.
+ *
+ * EHEM_ERR_ARG with no network I/O on: NULL ctx/kid/alg/msg/out; kid not
+ * 32 hex chars; alg not one of the seven EHEM_CIPHER_ALG_* literals;
+ * msg_len outside 1..EHEM_CIPHER_MSG_MAX; aad_len above
+ * EHEM_CIPHER_AAD_MAX, a NULL aad with a nonzero length, or any aad with a
+ * CBC alg (the device would validate it and then ignore it); a `derive`
+ * that breaks the ehem_derive_args rules (both or neither peer, ext_kid
+ * not 32 hex, pubkey_len 0 or above EHEM_ECDH_PUBKEY_MAX, hkdf_ctx_len
+ * above EHEM_HKDF_CTX_MAX, hkdf_salt_len above EHEM_HKDF_SALT_MAX, a NULL
+ * pointer with a nonzero length, an hkdf_ctx starting "encedo-"); an
+ * http:// context (REQ-NET-007).
  *
  * On success writes *out (caller frees with ehem_ciphertext_free()).
+ *
+ * implements: REQ-OPS-006
  */
 EHEM_API ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
                               const uint8_t *msg, size_t msg_len,
                               const uint8_t *aad, size_t aad_len,
-                              const char *ext_kid,
-                              const uint8_t *pubkey, size_t pubkey_len,
-                              const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                              const ehem_derive_args *derive /* NULL = stored key */,
                               ehem_ciphertext **out);
 
 /* Release ciphertext from ehem_encrypt(). NULL is a no-op. */
@@ -375,25 +469,49 @@ EHEM_API void ehem_ciphertext_free(ehem_ciphertext *c);
 
 /*
  * Decrypt with a device key: POST /api/crypto/cipher/decrypt (REQ-OPS-006).
- * Mirror of ehem_encrypt(): same flows, same alg vocabulary. `iv` (CBC/GCM)
- * and `tag` (GCM) must be exactly EHEM_CIPHER_IV_LEN/EHEM_CIPHER_TAG_LEN
- * bytes when given (iv_len/tag_len; NULL/0 omits — the SDK rejects any
- * other length, EHEM_ERR_ARG). `msg` is the ciphertext, 1..
- * EHEM_CIPHER_CT_MAX bytes. The device strips CBC PKCS#7 padding; a GCM
- * tag/aad mismatch is the device's 406 → EHEM_ERR_DEVICE.
+ * Mirror of ehem_encrypt(): the same key flows (`derive` NULL = the stored
+ * key, which must be of the alg's size; non-NULL = the same HKDF-SHA512
+ * derivation) and the same seven selectors.
+ *
+ *   - `msg` is the ciphertext, 1..EHEM_CIPHER_CT_MAX bytes; with a CBC alg a
+ *     multiple of 16.
+ *   - `iv` is REQUIRED: CBC exactly 16 bytes; GCM 12 bytes (what
+ *     ehem_encrypt returns) or 16 bytes (ciphertexts made by firmware
+ *     before 1.3.x or by other implementations); ChaCha20-Poly1305 exactly
+ *     12 bytes. Pass the ehem_ciphertext's iv / iv_len.
+ *   - `tag` is REQUIRED for GCM / ChaCha20-Poly1305 (exactly
+ *     EHEM_CIPHER_TAG_LEN bytes). For CBC `tag_len` must be 0 and the
+ *     pointer is then ignored (no tag is sent). Pass the ehem_ciphertext's
+ *     tag / tag_len for every alg.
+ *   - `aad` as ehem_encrypt (AEAD only; the value the encryption used).
+ *
+ * Outcomes on top of ehem_encrypt's statuses: an AEAD authentication
+ * failure (wrong key, IV, tag, aad or modified data) and a CBC padding
+ * failure are the device's 406 → EHEM_ERR_DEVICE (the device zeroes its
+ * output). CBC has NO integrity: a ciphertext modified so that the padding
+ * stays valid — or a wrong `iv`, which changes only the first block —
+ * decrypts with EHEM_OK to changed data; authenticate CBC ciphertexts
+ * yourself or use GCM / ChaCha20-Poly1305. In modes 1/2 a failed load of
+ * the own key is 400 here (406 in ehem_encrypt).
+ *
+ * EHEM_ERR_ARG with no network I/O on ehem_encrypt's list (with msg_len
+ * outside 1..EHEM_CIPHER_CT_MAX) plus: a CBC msg_len that is not a multiple
+ * of 16; a NULL iv or an iv_len the alg does not take; an AEAD alg without
+ * a 16-byte tag (NULL, or tag_len other than 16); a nonzero tag_len with a
+ * CBC alg.
  *
  * On success writes *out (caller frees with ehem_plaintext_free(), which
- * zeroizes). A zero-length plaintext (external all-padding CBC input) is
- * legal: plaintext_len 0.
+ * zeroizes). A zero-length plaintext (a CBC ciphertext of one all-padding
+ * block) is legal: plaintext_len 0.
+ *
+ * implements: REQ-OPS-006
  */
 EHEM_API ehem_rc ehem_decrypt(ehem_ctx *ctx, const char *kid, const char *alg,
                               const uint8_t *msg, size_t msg_len,
                               const uint8_t *iv, size_t iv_len,
                               const uint8_t *tag, size_t tag_len,
                               const uint8_t *aad, size_t aad_len,
-                              const char *ext_kid,
-                              const uint8_t *pubkey, size_t pubkey_len,
-                              const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                              const ehem_derive_args *derive,
                               ehem_plaintext **out);
 
 /* Release (and zeroize) plaintext from ehem_decrypt(). NULL is a no-op. */
@@ -404,7 +522,7 @@ EHEM_API void ehem_plaintext_free(ehem_plaintext *p);
  * implements: REQ-OPS-009
  *
  * RFC 3394 AES Key Wrap under a device-held KEK: POST /api/crypto/cipher/
- * wrap and /unwrap. Two KEK flows, as encrypt/decrypt:
+ * wrap and /unwrap. Two KEK flows:
  *   - DIRECT (no peer): `kid` names an AES key; the requested width must be
  *     ≤ the stored key's width (an AES-256 key serves AES128/192/256 by
  *     truncation; a narrower key with a wider alg → 406).
@@ -412,7 +530,7 @@ EHEM_API void ehem_plaintext_free(ehem_plaintext *p);
  *     HKDF-SHA256(ECDH secret, salt=∅, info = "encedo-kek" ‖ ctx-bytes,
  *     L = width). NOTE the info prefix (firmware crypto.c:57
  *     CRYPTO_HKDF_CONTEXT_KEK): it is "encedo-kek" — NOT the doc/handler
- *     comment's "encedo" and NOT encrypt's "encedo-aes". Unlike keymgmt
+ *     comment's "encedo". Unlike keymgmt
  *     derive, this HKDF uses the ECDH secret's REAL length, so the KEK is
  *     externally reproducible.
  *
@@ -445,7 +563,7 @@ typedef struct ehem_unwrapped {
  * a caller-owned blob. EHEM_ERR_ARG (no I/O) on: kid not 32 hex; NULL/empty
  * msg or msg_len > EHEM_WRAP_MSG_MAX; an alg that is not one of the three
  * literals; both ext_kid and pubkey; pubkey_len > EHEM_ECDH_PUBKEY_MAX;
- * hkdf_ctx_len > EHEM_CIPHER_HKDF_CTX_MAX; iv given but not exactly 8
+ * hkdf_ctx_len > EHEM_HKDF_CTX_MAX; iv given but not exactly 8
  * bytes. Alignment (multiple-of-8, ≥ 16) is enforced by the device: 406 →
  * EHEM_ERR_DEVICE. 403 → EHEM_ERR_SCOPE_DENIED (exact per-KID scope, as
  * sign/encrypt — one cached token serves all uses of the key).
@@ -604,9 +722,11 @@ EHEM_API ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
  * fw v1.2.2 has no random endpoint; the only reachable device-RNG source is
  * the fresh 16-byte IV `cipher/encrypt` generates on every call. This
  * routine performs ⌈len/16⌉ AES128-CBC encryptions of a throwaway
- * single-zero-byte payload with the caller-designated AES key `kid`
- * (AES128-* works with ANY stored AES key width) and concatenates the
- * returned IVs; the ciphertexts are discarded. COST: one authenticated
+ * single-zero-byte payload with the caller-designated AES key `kid` and
+ * concatenates the returned IVs; the ciphertexts are discarded. Firmware
+ * 1.3.x requires the stored key size to equal the alg's (ehem_encrypt), so
+ * `kid` must be an AES128 key there — any other key is the device's 400 →
+ * EHEM_ERR_ARG. COST: one authenticated
  * round-trip per 16 bytes — budget accordingly (REQ-NET-006 pacing applies
  * between requests when configured).
  *

@@ -2,14 +2,17 @@
  * test_cipher.c — the cipher encrypt/decrypt bindings (src/proto_crypto.c)
  * driven offline through the fake transport.
  *
- * verifies: REQ-OPS-006 (encrypt body carries {kid,msg(b64),alg} + aad/
- *           ext_kid/pubkey/ctx only when given and NEVER an iv field;
- *           decrypt body adds iv/tag when given; ciphertext/iv/tag/plaintext
- *           decoded into caller-owned buffers with the ECB no-iv shape
- *           preserved; EHEM_ERR_ARG guards [alg length, aad > 16, iv/tag ≠
- *           16, hkdf_ctx > 64, msg bounds] with zero I/O; 403 →
- *           SCOPE_DENIED, 400/406 → EHEM_ERR_DEVICE; encrypt+decrypt share
- *           ONE per-KID token)
+ * verifies: REQ-OPS-006 (firmware 1.3.1 form, D13: the encrypt body
+ *           {kid, msg, alg} + aad / ext_kid | pubkey / hkdf_ctx / hkdf_salt
+ *           only when given — never `ctx` or `iv` — and the decrypt body
+ *           adding `iv` always and `tag` for AEAD only, byte-exact for CBC,
+ *           GCM and ChaCha20-Poly1305 in mode 0 and the derived modes; the
+ *           reply iv decoded per alg (CBC 16, GCM / ChaCha 12) with the AEAD
+ *           tag required, anything else EHEM_ERR_PROTOCOL; the 7-literal
+ *           allowlist, msg / aad / iv / tag / derive pre-validation with
+ *           zero I/O; device 400 / 403 / 404 / 406 / 409 → ARG /
+ *           SCOPE_DENIED / NOT_FOUND / DEVICE / STATE; encrypt + decrypt
+ *           share ONE per-KID token)
  *
  * Helpers mirror test_sign.c / test_hmac.c.
  */
@@ -84,24 +87,81 @@ static ehem_ctx *logged_in_ctx(ehem_transport *fake)
 static const uint8_t MSG3[3] = { 0x01, 0x02, 0x03 };   /* b64 "AQID" */
 static const uint8_t AAD2[2] = { 0x61, 0x62 };         /* b64 "YWI=" */
 static const uint8_t CTX3[3] = { 0x63, 0x74, 0x78 };   /* b64 "Y3R4" */
+static const uint8_t SALT2[2] = { 0x73, 0x61 };        /* b64 "c2E=" */
+static const uint8_t PUB3[3] = { 0x0a, 0x0b, 0x0c };   /* b64 "CgsM" */
 
-/* 16 bytes 0x00..0x0f: b64 "AAECAwQFBgcICQoLDA0ODw==". */
-static const uint8_t IV16[16] = {
+/* 0x00.. in increasing length: the IV / nonce fixtures. */
+static const uint8_t SEQ[32] = {
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
     0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
 };
-#define IV16_B64 "AAECAwQFBgcICQoLDA0ODw=="
+#define IV12  (SEQ)               /* 12 bytes 0x00..0x0b */
+#define IV16  (SEQ)               /* 16 bytes 0x00..0x0f */
+#define TAG16 (SEQ + 16)          /* 16 bytes 0x10..0x1f */
+#define IV12_B64  "AAECAwQFBgcICQoL"
+#define IV13_B64  "AAECAwQFBgcICQoLDA=="
+#define IV16_B64  "AAECAwQFBgcICQoLDA0ODw=="
+#define TAG16_B64 "EBESExQVFhcYGRobHB0eHw=="
+#define TAG15_B64 "EBESExQVFhcYGRobHB0e"
+#define CT16_B64  "ICEiIyQlJicoKSorLC0uLw=="   /* 0x20..0x2f */
 
-/* GCM-shaped response: ciphertext {4,5,11,12}, iv = IV16, tag = IV16. */
-static const char GCM_RESP[] =
-    "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV16_B64 "\","
-    "\"tag\":\"" IV16_B64 "\"}";
-/* ECB-shaped response: ciphertext only. */
-static const char ECB_RESP[] = "{\"ciphertext\":\"BAULDA==\"}";
-static const uint8_t CT_RAW[4] = { 0x04, 0x05, 0x0b, 0x0c };
+static const uint8_t CT_RAW[4] = { 0x04, 0x05, 0x0b, 0x0c };   /* "BAULDA==" */
+
+/* The 1.3.1 reply shapes (OAS 12056-12082). */
+static const char AEAD_RESP[] =   /* GCM / ChaCha: 12-byte iv + 16-byte tag */
+    "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV12_B64 "\","
+    "\"tag\":\"" TAG16_B64 "\"}";
+static const char CBC_RESP[] =    /* CBC: 16-byte iv, no tag */
+    "{\"ciphertext\":\"" CT16_B64 "\",\"iv\":\"" IV16_B64 "\"}";
+
+#define BODY_HEAD(alg) "{\"kid\":\"" TEST_KID "\",\"msg\":\"AQID\"," \
+                       "\"alg\":\"" alg "\""
+
+/* One encrypt of MSG3 against a fresh logged-in context whose single reply
+ * is `reply`: asserts the rc, the http_status of a failure and the iv / tag
+ * lengths of a success. */
+static void encrypt_reply_case(const char *alg, const char *reply,
+                               ehem_rc want, size_t want_iv_len,
+                               size_t want_tag_len)
+{
+    ehem_transport *fake = fake_transport_new();
+    ehem_ctx *ctx;
+    ehem_ciphertext *ct = NULL;
+    ehem_rc rc;
+
+    assert_non_null(fake);
+    push_login(fake, "cr");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, reply),
+                     0);
+    ctx = logged_in_ctx(fake);
+    rc = ehem_encrypt(ctx, TEST_KID, alg, MSG3, sizeof MSG3, NULL, 0, NULL,
+                      &ct);
+    if (rc != want) {
+        fail_msg("alg %s reply %s: rc=%s, wanted %s", alg, reply,
+                 ehem_rc_str(rc), ehem_rc_str(want));
+    }
+    if (want == EHEM_OK) {
+        assert_non_null(ct);
+        assert_int_equal((int)ct->iv_len, (int)want_iv_len);
+        assert_memory_equal(ct->iv, SEQ, want_iv_len);
+        assert_int_equal((int)ct->tag_len, (int)want_tag_len);
+        if (want_tag_len > 0) {
+            assert_memory_equal(ct->tag, TAG16, 16);
+        }
+    } else {
+        assert_null(ct);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    ehem_ciphertext_free(ct);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
 
 /* -------------------------------------------------------------------------- */
-/* encrypt: bodies + response shapes                                           */
+/* encrypt: mode-0 bodies + reply shapes                                       */
 /* -------------------------------------------------------------------------- */
 
 static void test_encrypt_gcm_body_and_shape(void **state)
@@ -113,21 +173,28 @@ static void test_encrypt_gcm_body_and_shape(void **state)
     assert_non_null(fake);
     push_login(fake, "c1");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  GCM_RESP), 0);
+                                                  AEAD_RESP), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CBC_RESP), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  AEAD_RESP), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_ciphertext *ct = NULL;
 
+    /* GCM, mode 0, with aad: 12-byte iv, 16-byte tag. */
     assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
                                   MSG3, sizeof MSG3, AAD2, sizeof AAD2,
-                                  NULL, NULL, 0, NULL, 0, &ct), EHEM_OK);
+                                  NULL, &ct), EHEM_OK);
     assert_non_null(ct);
     assert_int_equal((int)ct->ciphertext_len, 4);
     assert_memory_equal(ct->ciphertext, CT_RAW, 4);
-    assert_true(ct->has_iv);
-    assert_memory_equal(ct->iv, IV16, 16);
-    assert_true(ct->has_tag);
-    assert_memory_equal(ct->tag, IV16, 16);
+    assert_int_equal((int)ct->iv_len, EHEM_CIPHER_GCM_IV_LEN);
+    assert_memory_equal(ct->iv, IV12, 12);
+    assert_int_equal((int)ct->tag_len, EHEM_CIPHER_TAG_LEN);
+    assert_memory_equal(ct->tag, TAG16, 16);
+    ehem_ciphertext_free(ct);
+    ct = NULL;
 
     const fake_captured_request *r = fake_transport_request(fake, 2);
     assert_non_null(r);
@@ -135,14 +202,78 @@ static void test_encrypt_gcm_body_and_shape(void **state)
     assert_string_equal(r->path, "/api/crypto/cipher/encrypt");
     /* No iv field EVER on encrypt (device generates it). */
     assert_string_equal((const char *)r->body,
-                        "{\"kid\":\"" TEST_KID "\",\"msg\":\"AQID\","
-                        "\"alg\":\"AES256-GCM\",\"aad\":\"YWI=\"}");
+                        BODY_HEAD("AES256-GCM") ",\"aad\":\"YWI=\"}");
 
+    /* CBC, mode 0: 16-byte iv, tag_len 0. */
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES128_CBC,
+                                  MSG3, sizeof MSG3, NULL, 0, NULL, &ct),
+                     EHEM_OK);
+    assert_int_equal((int)ct->ciphertext_len, 16);
+    assert_int_equal((int)ct->iv_len, EHEM_CIPHER_CBC_IV_LEN);
+    assert_memory_equal(ct->iv, IV16, 16);
+    assert_int_equal((int)ct->tag_len, 0);
     ehem_ciphertext_free(ct);
+    ct = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+                        BODY_HEAD("AES128-CBC") "}");
+
+    /* ChaCha20-Poly1305, mode 0, with aad: 12-byte nonce, 16-byte tag. */
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID,
+                                  EHEM_CIPHER_ALG_CHACHA20_POLY1305,
+                                  MSG3, sizeof MSG3, AAD2, sizeof AAD2,
+                                  NULL, &ct), EHEM_OK);
+    assert_int_equal((int)ct->iv_len, EHEM_CIPHER_CHACHA_NONCE_LEN);
+    assert_int_equal((int)ct->tag_len, EHEM_CIPHER_TAG_LEN);
+    ehem_ciphertext_free(ct);
+    assert_string_equal((const char *)fake_transport_request(fake, 4)->body,
+                        BODY_HEAD("CHACHA20-POLY1305") ",\"aad\":\"YWI=\"}");
+
     ehem_ciphertext_free(NULL);       /* NULL-safe */
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
+
+    /* Reply shapes that are not 1.3.1's → EHEM_ERR_PROTOCOL, http 200. */
+    encrypt_reply_case("AES192-GCM",
+        "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV16_B64 "\","
+        "\"tag\":\"" TAG16_B64 "\"}", EHEM_ERR_PROTOCOL, 0, 0);
+    encrypt_reply_case("AES256-GCM",
+        "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV13_B64 "\","
+        "\"tag\":\"" TAG16_B64 "\"}", EHEM_ERR_PROTOCOL, 0, 0);
+    encrypt_reply_case("AES256-CBC",
+        "{\"ciphertext\":\"" CT16_B64 "\",\"iv\":\"" IV12_B64 "\"}",
+        EHEM_ERR_PROTOCOL, 0, 0);
+    encrypt_reply_case("AES256-CBC", "{\"ciphertext\":\"" CT16_B64 "\"}",
+                       EHEM_ERR_PROTOCOL, 0, 0);            /* no iv */
+    encrypt_reply_case("AES256-GCM",
+        "{\"ciphertext\":\"BAULDA==\",\"tag\":\"" TAG16_B64 "\"}",
+        EHEM_ERR_PROTOCOL, 0, 0);                            /* no iv */
+    encrypt_reply_case("AES256-GCM",
+        "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV12_B64 "\"}",
+        EHEM_ERR_PROTOCOL, 0, 0);                            /* no tag */
+    encrypt_reply_case("AES256-GCM",
+        "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV12_B64 "\","
+        "\"tag\":\"" TAG15_B64 "\"}", EHEM_ERR_PROTOCOL, 0, 0);
+    encrypt_reply_case("CHACHA20-POLY1305",
+        "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV12_B64 "\"}",
+        EHEM_ERR_PROTOCOL, 0, 0);                            /* no tag */
+    encrypt_reply_case("CHACHA20-POLY1305",
+        "{\"ciphertext\":\"BAULDA==\",\"iv\":\"" IV16_B64 "\","
+        "\"tag\":\"" TAG16_B64 "\"}", EHEM_ERR_PROTOCOL, 0, 0);
+    encrypt_reply_case("AES256-GCM",
+        "{\"ciphertext\":\"BAULDA==\",\"iv\":\"AAEC!wQFBgcICQoL\","
+        "\"tag\":\"" TAG16_B64 "\"}", EHEM_ERR_PROTOCOL, 0, 0);   /* bad b64 */
+    encrypt_reply_case("AES256-GCM",
+        "{\"iv\":\"" IV12_B64 "\",\"tag\":\"" TAG16_B64 "\"}",
+        EHEM_ERR_PROTOCOL, 0, 0);                         /* no ciphertext */
+    /* The accepted shapes through the same helper. */
+    encrypt_reply_case("AES192-GCM", AEAD_RESP, EHEM_OK, 12, 16);
+    encrypt_reply_case("AES192-CBC", CBC_RESP, EHEM_OK, 16, 0);
+    encrypt_reply_case("CHACHA20-POLY1305", AEAD_RESP, EHEM_OK, 12, 16);
 }
+
+/* -------------------------------------------------------------------------- */
+/* encrypt: ECB refused, derived-mode bodies                                   */
+/* -------------------------------------------------------------------------- */
 
 static void test_encrypt_ecb_shape_and_derived_body(void **state)
 {
@@ -152,44 +283,122 @@ static void test_encrypt_ecb_shape_and_derived_body(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "c2");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  ECB_RESP), 0);
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  GCM_RESP), 0);
+    for (int i = 0; i < 6; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      i == 1 ? CBC_RESP
+                                                             : AEAD_RESP), 0);
+    }
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_ciphertext *ct = NULL;
-
-    /* ECB: no iv/tag in the response — shape preserved. */
     static const uint8_t block16[16] = { 0 };
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES128_ECB,
-                                  block16, sizeof block16, NULL, 0,
-                                  NULL, NULL, 0, NULL, 0, &ct), EHEM_OK);
-    assert_false(ct->has_iv);
-    assert_false(ct->has_tag);
+    ehem_derive_args d;
+
+    /* ECB is compiled out of 1.3.x: refused locally, nothing sent. */
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES128-ECB", block16,
+                                  sizeof block16, NULL, 0, NULL, &ct),
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_null(ct);
+    /* Not even the per-KID token was fetched (the login is lazy). */
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    /* Mode 2 (pubkey), GCM, with hkdf_ctx and hkdf_salt. */
+    memset(&d, 0, sizeof d);
+    d.pubkey = PUB3;
+    d.pubkey_len = sizeof PUB3;
+    d.hkdf_ctx = CTX3;
+    d.hkdf_ctx_len = sizeof CTX3;
+    d.hkdf_salt = SALT2;
+    d.hkdf_salt_len = sizeof SALT2;
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
+                                  MSG3, sizeof MSG3, NULL, 0, &d, &ct),
+                     EHEM_OK);
+    assert_int_equal((int)ct->iv_len, 12);
     ehem_ciphertext_free(ct);
     ct = NULL;
+    const char *body = (const char *)fake_transport_request(fake, 2)->body;
+    assert_string_equal(body, BODY_HEAD("AES256-GCM")
+                        ",\"pubkey\":\"CgsM\",\"hkdf_ctx\":\"Y3R4\","
+                        "\"hkdf_salt\":\"c2E=\"}");
+    assert_null(strstr(body, "\"ctx\""));   /* the 1.x field name is gone */
+    assert_null(strstr(body, "\"iv\""));
 
-    /* ECDH-derived flow: pubkey + hkdf ctx ride the body. */
-    static const uint8_t pub3[3] = { 0x0a, 0x0b, 0x0c };   /* "CgsM" */
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
-                                  MSG3, sizeof MSG3, NULL, 0,
-                                  NULL, pub3, sizeof pub3,
-                                  CTX3, sizeof CTX3, &ct), EHEM_OK);
+    /* Mode 2, CBC: the same derive members. */
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES128_CBC,
+                                  MSG3, sizeof MSG3, NULL, 0, &d, &ct),
+                     EHEM_OK);
+    assert_int_equal((int)ct->iv_len, 16);
+    assert_int_equal((int)ct->tag_len, 0);
     ehem_ciphertext_free(ct);
-    const fake_captured_request *r = fake_transport_request(fake, 3);
-    assert_non_null(r);
-    assert_string_equal((const char *)r->body,
-                        "{\"kid\":\"" TEST_KID "\",\"msg\":\"AQID\","
-                        "\"alg\":\"AES256-GCM\",\"pubkey\":\"CgsM\","
-                        "\"ctx\":\"Y3R4\"}");
+    ct = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+                        BODY_HEAD("AES128-CBC")
+                        ",\"pubkey\":\"CgsM\",\"hkdf_ctx\":\"Y3R4\","
+                        "\"hkdf_salt\":\"c2E=\"}");
 
+    /* Mode 2, ChaCha20-Poly1305 with aad: aad precedes the derive members. */
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID,
+                                  EHEM_CIPHER_ALG_CHACHA20_POLY1305,
+                                  MSG3, sizeof MSG3, AAD2, sizeof AAD2, &d,
+                                  &ct), EHEM_OK);
+    assert_int_equal((int)ct->iv_len, EHEM_CIPHER_CHACHA_NONCE_LEN);
+    assert_int_equal((int)ct->tag_len, 16);
+    ehem_ciphertext_free(ct);
+    ct = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 4)->body,
+                        BODY_HEAD("CHACHA20-POLY1305")
+                        ",\"aad\":\"YWI=\",\"pubkey\":\"CgsM\","
+                        "\"hkdf_ctx\":\"Y3R4\",\"hkdf_salt\":\"c2E=\"}");
+
+    /* Mode 1 (ext_kid), hkdf_ctx only: no salt member. */
+    memset(&d, 0, sizeof d);
+    d.ext_kid = PEER_KID;
+    d.hkdf_ctx = CTX3;
+    d.hkdf_ctx_len = sizeof CTX3;
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
+                                  MSG3, sizeof MSG3, NULL, 0, &d, &ct),
+                     EHEM_OK);
+    ehem_ciphertext_free(ct);
+    ct = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 5)->body,
+                        BODY_HEAD("AES256-GCM")
+                        ",\"ext_kid\":\"" PEER_KID "\",\"hkdf_ctx\":\"Y3R4\"}");
+
+    /* Mode 2 with neither hkdf input; a non-NULL pointer with length 0
+     * omits the member like NULL. */
+    memset(&d, 0, sizeof d);
+    d.pubkey = PUB3;
+    d.pubkey_len = sizeof PUB3;
+    d.hkdf_ctx = CTX3;          /* len 0 → omitted */
+    d.hkdf_salt = SALT2;        /* len 0 → omitted */
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
+                                  MSG3, sizeof MSG3, NULL, 0, &d, &ct),
+                     EHEM_OK);
+    ehem_ciphertext_free(ct);
+    ct = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 6)->body,
+                        BODY_HEAD("AES256-GCM") ",\"pubkey\":\"CgsM\"}");
+
+    /* The reserved prefix needs all 7 bytes: "encedo" (6 B) is sent. */
+    static const uint8_t encedo6[6] = { 'e', 'n', 'c', 'e', 'd', 'o' };
+    d.hkdf_ctx = encedo6;
+    d.hkdf_ctx_len = sizeof encedo6;
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
+                                  MSG3, sizeof MSG3, NULL, 0, &d, &ct),
+                     EHEM_OK);
+    ehem_ciphertext_free(ct);
+    assert_string_equal((const char *)fake_transport_request(fake, 7)->body,
+                        BODY_HEAD("AES256-GCM")
+                        ",\"pubkey\":\"CgsM\",\"hkdf_ctx\":\"ZW5jZWRv\"}");
+
+    assert_int_equal((int)fake_transport_request_count(fake), 8);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
 /* -------------------------------------------------------------------------- */
-/* decrypt: body + token sharing                                               */
+/* decrypt: bodies, token sharing, iv / tag rules                              */
 /* -------------------------------------------------------------------------- */
 
 static void test_decrypt_body_and_token_share(void **state)
@@ -201,27 +410,33 @@ static void test_decrypt_body_and_token_share(void **state)
     assert_non_null(fake);
     push_login(fake, "c3");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  GCM_RESP), 0);
+                                                  AEAD_RESP), 0);
+    for (int i = 0; i < 5; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      "{\"plaintext\":\"AQID\"}"),
+                         0);
+    }
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-                                                  "{\"plaintext\":\"AQID\"}"),
-                     0);
+                                                  "{\"plaintext\":\"\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_ciphertext *ct = NULL;
     ehem_plaintext *pt = NULL;
+    ehem_derive_args d;
 
     assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
                                   MSG3, sizeof MSG3, AAD2, sizeof AAD2,
-                                  NULL, NULL, 0, NULL, 0, &ct), EHEM_OK);
+                                  NULL, &ct), EHEM_OK);
+    /* GCM, the 12-byte iv straight from the ciphertext struct. */
     assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
                                   ct->ciphertext, ct->ciphertext_len,
-                                  ct->iv, sizeof ct->iv,
-                                  ct->tag, sizeof ct->tag,
-                                  AAD2, sizeof AAD2,
-                                  NULL, NULL, 0, NULL, 0, &pt), EHEM_OK);
+                                  ct->iv, ct->iv_len, ct->tag, ct->tag_len,
+                                  AAD2, sizeof AAD2, NULL, &pt), EHEM_OK);
     assert_non_null(pt);
     assert_int_equal((int)pt->plaintext_len, 3);
     assert_memory_equal(pt->plaintext, MSG3, 3);
+    ehem_plaintext_free(pt);
+    pt = NULL;
 
     /* 4 requests: ONE token acquisition served encrypt and decrypt. */
     assert_int_equal((int)fake_transport_request_count(fake), 4);
@@ -230,19 +445,216 @@ static void test_decrypt_body_and_token_share(void **state)
     assert_string_equal(r->path, "/api/crypto/cipher/decrypt");
     assert_string_equal((const char *)r->body,
                         "{\"kid\":\"" TEST_KID "\",\"msg\":\"BAULDA==\","
-                        "\"alg\":\"AES256-GCM\",\"iv\":\"" IV16_B64 "\","
-                        "\"tag\":\"" IV16_B64 "\",\"aad\":\"YWI=\"}");
+                        "\"alg\":\"AES256-GCM\",\"iv\":\"" IV12_B64 "\","
+                        "\"tag\":\"" TAG16_B64 "\",\"aad\":\"YWI=\"}");
+
+    /* GCM with a 16-byte (legacy) iv is accepted. */
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES128_GCM,
+                                  CT_RAW, sizeof CT_RAW, IV16, 16, TAG16, 16,
+                                  NULL, 0, NULL, &pt), EHEM_OK);
+    ehem_plaintext_free(pt);
+    pt = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 4)->body,
+                        "{\"kid\":\"" TEST_KID "\",\"msg\":\"BAULDA==\","
+                        "\"alg\":\"AES128-GCM\",\"iv\":\"" IV16_B64 "\","
+                        "\"tag\":\"" TAG16_B64 "\"}");
+
+    /* CBC: iv 16, no tag member. */
+    static const uint8_t ct16[16] = {
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+        0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    };
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_CBC,
+                                  ct16, sizeof ct16, IV16, 16, NULL, 0,
+                                  NULL, 0, NULL, &pt), EHEM_OK);
+    ehem_plaintext_free(pt);
+    pt = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 5)->body,
+                        "{\"kid\":\"" TEST_KID "\",\"msg\":\"" CT16_B64 "\","
+                        "\"alg\":\"AES256-CBC\",\"iv\":\"" IV16_B64 "\"}");
+
+    /* ChaCha20-Poly1305: 12-byte nonce + tag. */
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID,
+                                  EHEM_CIPHER_ALG_CHACHA20_POLY1305,
+                                  CT_RAW, sizeof CT_RAW, IV12, 12, TAG16, 16,
+                                  NULL, 0, NULL, &pt), EHEM_OK);
+    ehem_plaintext_free(pt);
+    pt = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 6)->body,
+                        "{\"kid\":\"" TEST_KID "\",\"msg\":\"BAULDA==\","
+                        "\"alg\":\"CHACHA20-POLY1305\",\"iv\":\"" IV12_B64
+                        "\",\"tag\":\"" TAG16_B64 "\"}");
+
+    /* Mode 2 GCM with hkdf_ctx + hkdf_salt (and aad). */
+    memset(&d, 0, sizeof d);
+    d.pubkey = PUB3;
+    d.pubkey_len = sizeof PUB3;
+    d.hkdf_ctx = CTX3;
+    d.hkdf_ctx_len = sizeof CTX3;
+    d.hkdf_salt = SALT2;
+    d.hkdf_salt_len = sizeof SALT2;
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_GCM,
+                                  CT_RAW, sizeof CT_RAW, IV12, 12, TAG16, 16,
+                                  AAD2, sizeof AAD2, &d, &pt), EHEM_OK);
+    ehem_plaintext_free(pt);
+    pt = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 7)->body,
+                        "{\"kid\":\"" TEST_KID "\",\"msg\":\"BAULDA==\","
+                        "\"alg\":\"AES256-GCM\",\"iv\":\"" IV12_B64 "\","
+                        "\"tag\":\"" TAG16_B64 "\",\"aad\":\"YWI=\","
+                        "\"pubkey\":\"CgsM\",\"hkdf_ctx\":\"Y3R4\","
+                        "\"hkdf_salt\":\"c2E=\"}");
+
+    /* A zero-length plaintext is legal (one all-padding CBC block). */
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_CBC,
+                                  ct16, sizeof ct16, IV16, 16, NULL, 0,
+                                  NULL, 0, NULL, &pt), EHEM_OK);
+    assert_non_null(pt);
+    assert_int_equal((int)pt->plaintext_len, 0);
+    ehem_plaintext_free(pt);
+    pt = NULL;
+    assert_int_equal((int)fake_transport_request_count(fake), 9);
+
+    /* The iv / tag / CBC-length rules: EHEM_ERR_ARG, http 0, nothing sent. */
+    static const uint8_t ct17[17] = { 0 };
+    struct {
+        const char *alg;
+        const uint8_t *msg;
+        size_t msg_len;
+        const uint8_t *iv;
+        size_t iv_len;
+        const uint8_t *tag;
+        size_t tag_len;
+        const char *why;
+    } bad[] = {
+        { "AES256-GCM", CT_RAW, 4, IV16, 15, TAG16, 16, "GCM iv 15" },
+        { "AES256-GCM", CT_RAW, 4, IV16, 13, TAG16, 16, "GCM iv 13" },
+        { "AES256-CBC", ct16, 16, IV12, 12, NULL, 0, "CBC iv 12" },
+        { "CHACHA20-POLY1305", CT_RAW, 4, IV16, 16, TAG16, 16,
+          "ChaCha nonce 16" },
+        { "AES256-GCM", CT_RAW, 4, NULL, 0, TAG16, 16, "NULL iv" },
+        { "AES256-GCM", CT_RAW, 4, NULL, 12, TAG16, 16, "NULL iv, len 12" },
+        { "AES256-CBC", ct16, 16, NULL, 0, NULL, 0, "CBC NULL iv" },
+        { "AES256-GCM", CT_RAW, 4, IV12, 12, NULL, 0, "GCM no tag" },
+        { "AES256-GCM", CT_RAW, 4, IV12, 12, TAG16, 15, "GCM tag 15" },
+        { "AES256-GCM", CT_RAW, 4, IV12, 12, NULL, 16, "GCM NULL tag" },
+        { "CHACHA20-POLY1305", CT_RAW, 4, IV12, 12, NULL, 0, "ChaCha no tag" },
+        { "AES256-CBC", ct16, 16, IV16, 16, TAG16, 16, "tag with CBC" },
+        { "AES256-CBC", ct16, 16, IV16, 16, NULL, 16, "tag_len with CBC" },
+        { "AES256-CBC", ct17, 17, IV16, 16, NULL, 0, "CBC msg 17" },
+        { "AES128-CBC", ct16, 15, IV16, 16, NULL, 0, "CBC msg 15" },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        ehem_rc rc = ehem_decrypt(ctx, TEST_KID, bad[i].alg, bad[i].msg,
+                                  bad[i].msg_len, bad[i].iv, bad[i].iv_len,
+                                  bad[i].tag, bad[i].tag_len, NULL, 0, NULL,
+                                  &pt);
+        if (rc != EHEM_ERR_ARG) {
+            fail_msg("decrypt %s: rc=%s, wanted EHEM_ERR_ARG", bad[i].why,
+                     ehem_rc_str(rc));
+        }
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_null(pt);
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 9);
 
     ehem_ciphertext_free(ct);
-    ehem_plaintext_free(pt);
     ehem_plaintext_free(NULL);        /* NULL-safe */
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
+/* A CBC ehem_ciphertext decrypts through its own iv / iv_len / tag /
+ * tag_len: the tag array is never NULL, tag_len 0 omits the member (the
+ * pattern the docs prescribe for every alg). */
+static void test_decrypt_cbc_from_ciphertext(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "c5");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CBC_RESP), 0);
+    for (int i = 0; i < 2; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      "{\"plaintext\":\"AQID\"}"),
+                         0);
+    }
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_ciphertext *ct = NULL;
+    ehem_plaintext *pt = NULL;
+    static const char cbc_body[] =
+        "{\"kid\":\"" TEST_KID "\",\"msg\":\"" CT16_B64 "\","
+        "\"alg\":\"AES256-CBC\",\"iv\":\"" IV16_B64 "\"}";
+
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_CBC,
+                                  MSG3, sizeof MSG3, NULL, 0, NULL, &ct),
+                     EHEM_OK);
+    assert_non_null(ct);
+    assert_int_equal((int)ct->iv_len, EHEM_CIPHER_CBC_IV_LEN);
+    assert_int_equal((int)ct->tag_len, 0);
+
+    /* Straight from the struct: a non-NULL tag pointer with tag_len 0. */
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_CBC,
+                                  ct->ciphertext, ct->ciphertext_len,
+                                  ct->iv, ct->iv_len, ct->tag, ct->tag_len,
+                                  NULL, 0, NULL, &pt), EHEM_OK);
+    assert_non_null(pt);
+    assert_int_equal((int)pt->plaintext_len, 3);
+    assert_memory_equal(pt->plaintext, MSG3, 3);
+    ehem_plaintext_free(pt);
+    pt = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+                        cbc_body);
+
+    /* Any non-NULL tag with tag_len 0 is likewise "no tag". */
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_CBC,
+                                  ct->ciphertext, ct->ciphertext_len,
+                                  ct->iv, ct->iv_len, TAG16, 0,
+                                  NULL, 0, NULL, &pt), EHEM_OK);
+    ehem_plaintext_free(pt);
+    pt = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 4)->body,
+                        cbc_body);
+    assert_null(strstr((const char *)fake_transport_request(fake, 4)->body,
+                       "\"tag\""));
+
+    /* A nonzero tag_len stays refused, the pointer NULL or not. */
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_CBC,
+                                  ct->ciphertext, ct->ciphertext_len,
+                                  ct->iv, ct->iv_len, ct->tag,
+                                  EHEM_CIPHER_TAG_LEN, NULL, 0, NULL, &pt),
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_null(pt);
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, EHEM_CIPHER_ALG_AES256_CBC,
+                                  ct->ciphertext, ct->ciphertext_len,
+                                  ct->iv, ct->iv_len, NULL, 1, NULL, 0, NULL,
+                                  &pt), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_null(pt);
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+
+    ehem_ciphertext_free(ct);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 /* -------------------------------------------------------------------------- */
-/* pre-validation (no I/O)                                                     */
+/* pre-validation (no I/O) and the limits that are sent                        */
 /* -------------------------------------------------------------------------- */
+
+/* An EHEM_ERR_ARG refusal recorded with http_status 0 (no device reply). */
+static void assert_arg_http0(ehem_ctx *ctx, ehem_rc rc, const char *why)
+{
+    if (rc != EHEM_ERR_ARG) {
+        fail_msg("%s: rc=%s, wanted EHEM_ERR_ARG", why, ehem_rc_str(rc));
+    }
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+}
 
 static void test_cipher_arg_guards(void **state)
 {
@@ -256,65 +668,160 @@ static void test_cipher_arg_guards(void **state)
     ehem_ciphertext *ct = NULL;
     ehem_plaintext *pt = NULL;
     static uint8_t big[EHEM_CIPHER_CT_MAX + 1];
-    static uint8_t big_aad[EHEM_CIPHER_AAD_MAX + 1];
-    static uint8_t big_hctx[EHEM_CIPHER_HKDF_CTX_MAX + 1];
-    uint8_t iv15[15] = { 0 };
+    static uint8_t aad257[EHEM_CIPHER_AAD_MAX + 1];
+    static uint8_t h129[EHEM_HKDF_CTX_MAX + 1];
+    static uint8_t pub68[EHEM_ECDH_PUBKEY_MAX + 1];
+    static const uint8_t encedo_x[8] = { 'e', 'n', 'c', 'e', 'd', 'o', '-',
+                                         'x' };
+    static const uint8_t encedo_dash[7] = { 'e', 'n', 'c', 'e', 'd', 'o',
+                                            '-' };
+    ehem_derive_args d;
+    size_t i;
 
+    /* NULL pointers (http_status 0 asserted wherever there is a ctx). */
     assert_int_equal(ehem_encrypt(NULL, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, &ct),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, "nope", "AES256-GCM", MSG3, 3,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, &ct),
-                     EHEM_ERR_ARG);
-    /* alg must be exactly 10 chars (device rule pre-validated). */
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES-GCM", MSG3, 3,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, &ct),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM!", MSG3, 3,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, &ct),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", NULL, 3,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, &ct),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 0,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, &ct),
-                     EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", big,
-                                  EHEM_CIPHER_MSG_MAX + 1, NULL, 0,
-                                  NULL, NULL, 0, NULL, 0, &ct), EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  big_aad, sizeof big_aad, NULL, NULL, 0,
-                                  NULL, 0, &ct), EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  NULL, 2, NULL, NULL, 0, NULL, 0, &ct),
-                     EHEM_ERR_ARG);   /* NULL aad, nonzero len */
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  NULL, 0, PEER_KID, MSG3, 3, NULL, 0, &ct),
-                     EHEM_ERR_ARG);   /* both peers */
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  NULL, 0, NULL, NULL, 0, big_hctx,
-                                  sizeof big_hctx, &ct), EHEM_ERR_ARG);
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, NULL),
-                     EHEM_ERR_ARG);
+                                  NULL, 0, NULL, &ct), EHEM_ERR_ARG);
+    assert_arg_http0(ctx, ehem_encrypt(ctx, NULL, "AES256-GCM", MSG3, 3,
+                                       NULL, 0, NULL, &ct), "NULL kid");
+    assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-GCM", NULL, 3,
+                                       NULL, 0, NULL, &ct), "NULL msg");
+    assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
+                                       NULL, 0, NULL, NULL), "NULL out");
+    assert_arg_http0(ctx, ehem_decrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
+                                       IV12, 12, TAG16, 16, NULL, 0, NULL,
+                                       NULL), "decrypt NULL out");
+    assert_arg_http0(ctx, ehem_encrypt(ctx, "nope", "AES256-GCM", MSG3, 3,
+                                       NULL, 0, NULL, &ct), "bad kid");
 
-    /* Decrypt-specific: iv/tag exact-16 rule; ct bound is 2064. */
-    assert_int_equal(ehem_decrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  iv15, sizeof iv15, NULL, 0, NULL, 0,
-                                  NULL, NULL, 0, NULL, 0, &pt), EHEM_ERR_ARG);
-    assert_int_equal(ehem_decrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  IV16, 16, iv15, sizeof iv15, NULL, 0,
-                                  NULL, NULL, 0, NULL, 0, &pt), EHEM_ERR_ARG);
-    assert_int_equal(ehem_decrypt(ctx, TEST_KID, "AES256-GCM", NULL, 16,
-                                  IV16, 16, NULL, 0, NULL, 0,
-                                  NULL, NULL, 0, NULL, 0, &pt), EHEM_ERR_ARG);
-    assert_int_equal(ehem_decrypt(ctx, TEST_KID, "AES256-GCM", big,
-                                  sizeof big, IV16, 16, NULL, 0, NULL, 0,
-                                  NULL, NULL, 0, NULL, 0, &pt), EHEM_ERR_ARG);
+    /* The allowlist: the seven literals only, case-sensitive; ECB gone. */
+    static const char *const bad_algs[] = {
+        "AES256-ECB", "AES128-ECB", "AES192-ECB", "aes256-gcm", "AES-GCM",
+        "AES256-GCM!", "AES256GCM", "", "chacha20-poly1305", "CHACHA20",
+        "AES512-GCM", NULL,
+    };
+    for (i = 0; i < sizeof bad_algs / sizeof bad_algs[0]; i++) {
+        const char *why = bad_algs[i] ? bad_algs[i] : "NULL";
+        assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, bad_algs[i], MSG3, 3,
+                                           NULL, 0, NULL, &ct), why);
+        assert_arg_http0(ctx, ehem_decrypt(ctx, TEST_KID, bad_algs[i], MSG3, 3,
+                                           IV12, 12, TAG16, 16, NULL, 0, NULL,
+                                           &pt), why);
+    }
+
+    /* msg bounds: encrypt 1..2048, decrypt 1..2064. */
+    assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 0,
+                                       NULL, 0, NULL, &ct), "encrypt msg 0");
+    assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-GCM", big,
+                                       EHEM_CIPHER_MSG_MAX + 1, NULL, 0, NULL,
+                                       &ct), "encrypt msg 2049");
+    assert_arg_http0(ctx, ehem_decrypt(ctx, TEST_KID, "AES256-GCM", big,
+                                       EHEM_CIPHER_CT_MAX + 1, IV12, 12, TAG16,
+                                       16, NULL, 0, NULL, &pt),
+                     "decrypt msg 2065");
+    assert_arg_http0(ctx, ehem_decrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 0,
+                                       IV12, 12, TAG16, 16, NULL, 0, NULL,
+                                       &pt), "decrypt msg 0");
+
+    /* aad: ≤ 256, no NULL behind a length, never with CBC. */
+    assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
+                                       aad257, sizeof aad257, NULL, &ct),
+                     "encrypt aad 257");
+    assert_arg_http0(ctx, ehem_decrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
+                                       IV12, 12, TAG16, 16, aad257,
+                                       sizeof aad257, NULL, &pt),
+                     "decrypt aad 257");
+    assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
+                                       NULL, 2, NULL, &ct), "NULL aad, len 2");
+    assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-CBC", MSG3, 3,
+                                       AAD2, sizeof AAD2, NULL, &ct),
+                     "encrypt aad with CBC");
+    assert_arg_http0(ctx, ehem_decrypt(ctx, TEST_KID, "AES256-CBC", big, 16,
+                                       IV16, 16, NULL, 0, AAD2, sizeof AAD2,
+                                       NULL, &pt), "decrypt aad with CBC");
+
+    /* derive: exactly one peer, its formats, the hkdf limits, the prefix. */
+    struct {
+        const char *ext_kid;
+        const uint8_t *pubkey;
+        size_t pubkey_len;
+        const uint8_t *hctx;
+        size_t hctx_len;
+        const uint8_t *salt;
+        size_t salt_len;
+        const char *why;
+    } bad[] = {
+        { PEER_KID, PUB3, 3, NULL, 0, NULL, 0, "both peers" },
+        { NULL, NULL, 0, NULL, 0, NULL, 0, "no peer" },
+        { NULL, NULL, 0, CTX3, 3, SALT2, 2, "no peer, hkdf inputs" },
+        { "nothex", NULL, 0, NULL, 0, NULL, 0, "ext_kid not hex" },
+        { NULL, pub68, sizeof pub68, NULL, 0, NULL, 0, "pubkey 68" },
+        { NULL, NULL, 32, NULL, 0, NULL, 0, "NULL pubkey, len 32" },
+        { NULL, PUB3, 0, NULL, 0, NULL, 0, "pubkey len 0" },
+        { NULL, PUB3, 3, h129, sizeof h129, NULL, 0, "hkdf_ctx 129" },
+        { NULL, PUB3, 3, NULL, 0, h129, sizeof h129, "hkdf_salt 129" },
+        { NULL, PUB3, 3, NULL, 3, NULL, 0, "NULL hkdf_ctx, len 3" },
+        { NULL, PUB3, 3, NULL, 0, NULL, 3, "NULL hkdf_salt, len 3" },
+        { NULL, PUB3, 3, encedo_x, sizeof encedo_x, NULL, 0, "encedo-x" },
+        { NULL, PUB3, 3, encedo_dash, sizeof encedo_dash, NULL, 0, "encedo-" },
+    };
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        memset(&d, 0, sizeof d);
+        d.ext_kid = bad[i].ext_kid;
+        d.pubkey = bad[i].pubkey;
+        d.pubkey_len = bad[i].pubkey_len;
+        d.hkdf_ctx = bad[i].hctx;
+        d.hkdf_ctx_len = bad[i].hctx_len;
+        d.hkdf_salt = bad[i].salt;
+        d.hkdf_salt_len = bad[i].salt_len;
+        assert_arg_http0(ctx, ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3,
+                                           3, NULL, 0, &d, &ct), bad[i].why);
+        assert_arg_http0(ctx, ehem_decrypt(ctx, TEST_KID, "AES256-GCM", MSG3,
+                                           3, IV12, 12, TAG16, 16, NULL, 0, &d,
+                                           &pt), bad[i].why);
+    }
 
     assert_int_equal((int)fake_transport_request_count(fake), 0);
     assert_null(ct);
     assert_null(pt);
+
+    /* The upper limits themselves are sent: aad 256, hkdf_ctx 128 and
+     * hkdf_salt 128, encrypt msg 2048, decrypt msg 2064 (CBC, 129 blocks). */
+    static uint8_t aad256[EHEM_CIPHER_AAD_MAX];
+    static uint8_t h128[EHEM_HKDF_CTX_MAX];
+    memset(h128, 'h', sizeof h128);
+    push_login(fake, "c4");
+    for (i = 0; i < 3; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      AEAD_RESP), 0);
+    }
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"plaintext\":\"AQID\"}"),
+                     0);
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
+                                  aad256, sizeof aad256, NULL, &ct), EHEM_OK);
+    ehem_ciphertext_free(ct);
+    ct = NULL;
+    memset(&d, 0, sizeof d);
+    d.pubkey = PUB3;
+    d.pubkey_len = sizeof PUB3;
+    d.hkdf_ctx = h128;
+    d.hkdf_ctx_len = sizeof h128;
+    d.hkdf_salt = h128;
+    d.hkdf_salt_len = EHEM_HKDF_SALT_MAX;
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
+                                  NULL, 0, &d, &ct), EHEM_OK);
+    ehem_ciphertext_free(ct);
+    ct = NULL;
+    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", big,
+                                  EHEM_CIPHER_MSG_MAX, NULL, 0, NULL, &ct),
+                     EHEM_OK);
+    ehem_ciphertext_free(ct);
+    ct = NULL;
+    assert_int_equal(ehem_decrypt(ctx, TEST_KID, "AES256-CBC", big,
+                                  EHEM_CIPHER_CT_MAX, IV16, 16, NULL, 0,
+                                  NULL, 0, NULL, &pt), EHEM_OK);
+    ehem_plaintext_free(pt);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -324,7 +831,8 @@ static void test_cipher_arg_guards(void **state)
 /* device error mapping                                                        */
 /* -------------------------------------------------------------------------- */
 
-static void expect_device_status(ehem_rc want_rc, long status, const char *body)
+static void expect_device_status(int decrypt, ehem_rc want_rc, long status,
+                                 const char *body)
 {
     set_now(EJWT_FX_NOW);
     ehem_transport *fake = fake_transport_new();
@@ -335,11 +843,23 @@ static void expect_device_status(ehem_rc want_rc, long status, const char *body)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_ciphertext *ct = NULL;
+    ehem_plaintext *pt = NULL;
+    ehem_rc rc;
 
-    assert_int_equal(ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3,
-                                  NULL, 0, NULL, NULL, 0, NULL, 0, &ct),
-                     want_rc);
+    if (decrypt) {
+        rc = ehem_decrypt(ctx, TEST_KID, "AES256-GCM", CT_RAW, sizeof CT_RAW,
+                          IV12, 12, TAG16, 16, NULL, 0, NULL, &pt);
+    } else {
+        rc = ehem_encrypt(ctx, TEST_KID, "AES256-GCM", MSG3, 3, NULL, 0,
+                          NULL, &ct);
+    }
+    if (rc != want_rc) {
+        fail_msg("%s status %ld: rc=%s, wanted %s",
+                 decrypt ? "decrypt" : "encrypt", status, ehem_rc_str(rc),
+                 ehem_rc_str(want_rc));
+    }
     assert_null(ct);
+    assert_null(pt);
     assert_int_equal(ehem_last_error(ctx)->http_status, status);
 
     ehem_ctx_destroy(ctx);
@@ -350,13 +870,18 @@ static void expect_device_status(ehem_rc want_rc, long status, const char *body)
 static void test_cipher_device_errors(void **state)
 {
     (void)state;
-    expect_device_status(EHEM_ERR_SCOPE_DENIED, 403, "{\"error\":\"scope\"}");
-    /* 400: bad alg literal / ECB not block-aligned → ARG, http_status 400. */
-    expect_device_status(EHEM_ERR_ARG, 400, "{\"error\":\"alg\"}");
-    /* 409 (FLS / not initialised / busy) → STATE. */
-    expect_device_status(EHEM_ERR_STATE, 409, NULL);
-    /* 406: key/width mismatch, GCM tag mismatch (decrypt), ECDH failure. */
-    expect_device_status(EHEM_ERR_DEVICE, 406, NULL);
+    for (int dec = 0; dec <= 1; dec++) {
+        /* 400: a field error, a mode-0 key not of the alg's size → ARG. */
+        expect_device_status(dec, EHEM_ERR_ARG, 400, NULL);
+        expect_device_status(dec, EHEM_ERR_SCOPE_DENIED, 403, NULL);
+        /* 404: kid not found (the second lookup). */
+        expect_device_status(dec, EHEM_ERR_NOT_FOUND, 404, NULL);
+        /* 406: AEAD / padding / library / HKDF / ECDH failure. */
+        expect_device_status(dec, EHEM_ERR_DEVICE, 406, NULL);
+        /* 409: FLS, not initialised, busy, repository not ready. */
+        expect_device_status(dec, EHEM_ERR_STATE, 409, NULL);
+        expect_device_status(dec, EHEM_ERR_DEVICE, 500, NULL);
+    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -456,6 +981,12 @@ static void test_wrap_guards_and_406(void **state)
                                NULL, 0, NULL, 0, NULL, 0, &w), EHEM_ERR_ARG);
     assert_int_equal(ehem_wrap(ctx, "xyz", "AES256", M16, 16, NULL, NULL,
                                0, NULL, 0, NULL, 0, &w), EHEM_ERR_ARG);
+    /* The hkdf_ctx cap is the shared EHEM_HKDF_CTX_MAX (128) since the 1.x
+     * EHEM_CIPHER_HKDF_CTX_MAX (64) is gone (REQ-OPS-006). */
+    static uint8_t hctx129[EHEM_HKDF_CTX_MAX + 1];
+    assert_int_equal(ehem_wrap(ctx, TEST_KID, "AES256", M16, 16, NULL, P, 3,
+                               hctx129, sizeof hctx129, NULL, 0, &w),
+                     EHEM_ERR_ARG);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
     /* Device-side rejection (tamper/width/alignment) → DEVICE + payload. */
@@ -479,6 +1010,7 @@ int main(void)
         cmocka_unit_test(test_encrypt_gcm_body_and_shape),
         cmocka_unit_test(test_encrypt_ecb_shape_and_derived_body),
         cmocka_unit_test(test_decrypt_body_and_token_share),
+        cmocka_unit_test(test_decrypt_cbc_from_ciphertext),
         cmocka_unit_test(test_cipher_arg_guards),
         cmocka_unit_test(test_cipher_device_errors),
         /* REQ-OPS-009: wrap/unwrap. */
