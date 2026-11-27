@@ -3,7 +3,9 @@
  *
  * implements: REQ-AUTH-001 (the eJWT challenge–response), REQ-AUTH-002 (the
  *             cache keyed by scope set, with silent refresh + credential
- *             retention), REQ-AUTH-014 (scope sets: the internal set form)
+ *             retention), REQ-AUTH-014 (scope sets: the internal set form),
+ *             REQ-OPS-010 (the any-token posture: ehem_auth_any_token and
+ *             its 401 retry, below)
  *
  * SCOPE SETS (REQ-AUTH-014). Everywhere this header (and proto_common.h)
  * takes a `scope`, it is ONE value or a SET in the public space-separated
@@ -130,6 +132,85 @@ ehem_rc ehem_auth_reacquire(ehem_ctx *ctx, const char *scope,
  * NULL-safe on ctx / an unlogged-in context (no-op).
  */
 void ehem_auth_invalidate(ehem_ctx *ctx, const char *scope);
+
+/*
+ * THE ANY-TOKEN POSTURE (REQ-OPS-010, user decision D11). Some endpoints
+ * check no scope, only that a bearer sent to them is valid (OAS 252-257).
+ * A binding for one declares EHEM_PROTO_SCOPE_ANY (proto_common.h) instead
+ * of a scope, and the request path picks the Authorization header with
+ * ehem_auth_any_token() and, on a 401 to a sent bearer,
+ * ehem_auth_any_reacquire(). What the DEVICE accepts differs per endpoint:
+ *   - GET /api/crypto/random[/<n>] and POST system/config/attestation
+ *     without kid: no token at all while the device is uninitialised, any
+ *     valid bearer of every role (M included) once it is initialised (OAS
+ *     252-257, 616, 2707-2710);
+ *   - hpke/seal to a pubkey (STEP-M14-230): a token is always needed — an
+ *     uninitialised device answers 409 before it looks at the token (OAS
+ *     7390) — and role M is refused with 403 (OAS 256-257, 616, 7384); how
+ *     a role-M bearer picked by rule 1 is handled is that binding's call.
+ * The header choice is the same for all of them:
+ *   1. the cache holds an unexpired bearer — any scope set, seeded or
+ *      logged in for, with or without a session → the most recently stored
+ *      one (no login, no phone push);
+ *   2. none, but a session is in effect (ehem_auth_has_session) → ONE
+ *      bearer for EHEM_AUTH_ANY_SCOPE ("keymgmt:search", the narrowest
+ *      real read-only grant) through ehem_auth_ensure_token — one
+ *      passphrase exchange, or one push in mobile mode; it then serves
+ *      later any-token requests by rule 1. A session without a retained
+ *      credential (no_credential_retention after its first login) makes
+ *      this EHEM_ERR_AUTH_EXPIRED with no traffic, as for every miss;
+ *   3. neither → no Authorization header at all, what an uninitialised
+ *      device expects on random and attestation; an initialised device
+ *      answers 401 → EHEM_ERR_AUTH_FAILED with the detail "device is
+ *      initialised: log in first (ehem_login or ehem_login_mobile)" and no
+ *      retry (nothing was sent to retry).
+ * A 401 to a SENT bearer (reused or acquired) drops every entry holding it
+ * and acquires EHEM_AUTH_ANY_SCOPE once — rule 2, never the dropped entry's
+ * set (the accepted exception to REQ-AUTH-014's 401 rule). Without a session
+ * there is no retry and the 401 stays EHEM_ERR_AUTH_FAILED. A session
+ * without a retained credential cannot acquire one either: the call ends
+ * with that acquisition's EHEM_ERR_AUTH_EXPIRED, http_status 0, nothing
+ * resent — as the scoped path's ehem_auth_reacquire does.
+ */
+#define EHEM_AUTH_ANY_SCOPE "keymgmt:search"
+
+/*
+ * Rule 1: the most recently stored unexpired cache entry (outside the 60 s
+ * skew), whatever its scope set. True with *token (the bearer) and *key (the
+ * entry's scope set) borrowed from the cache — valid until the next auth
+ * operation on `ctx`; false (both NULL) when the cache holds none. Either
+ * out pointer may be NULL. NULL-safe on ctx.
+ */
+bool ehem_auth_any_cached(ehem_ctx *ctx, const char **token, const char **key);
+
+/*
+ * True iff a session is in effect on `ctx`: ehem_login() or
+ * ehem_login_mobile() was called since the context was created or since the
+ * last ehem_logout() — whether or not its passphrase is still retained. A
+ * bearer seeded without a login (a direct ehem_ext_confirm_* call) is no
+ * session. NULL-safe (false).
+ */
+bool ehem_auth_has_session(const ehem_ctx *ctx);
+
+/*
+ * The any-token header choice (rules 1-3 above). EHEM_OK with *token_out the
+ * bearer to send (borrowed, as ehem_auth_ensure_token's), or NULL for rule
+ * 3 — send no Authorization header; otherwise the rule-2 acquisition's
+ * failure, recorded on `ctx`. EHEM_ERR_ARG on a NULL ctx / token_out.
+ */
+ehem_rc ehem_auth_any_token(ehem_ctx *ctx, const char **token_out);
+
+/*
+ * The 401 retry of an any-token request that was sent with `sent_token`:
+ * every cache entry holding that bearer is dropped (scrubbed); then, with a
+ * session in effect, ONE fresh acquisition of EHEM_AUTH_ANY_SCOPE — never a
+ * cache hit — whose bearer comes back in *token_out (failures as
+ * ehem_auth_ensure_token's acquisition); without a session EHEM_OK with
+ * *token_out NULL — no retry, the caller keeps the 401. EHEM_ERR_ARG on a
+ * NULL ctx / token_out.
+ */
+ehem_rc ehem_auth_any_reacquire(ehem_ctx *ctx, const char *sent_token,
+                                const char **token_out);
 
 /*
  * Seed the set-keyed cache with an externally-acquired bearer (the ExtAuth

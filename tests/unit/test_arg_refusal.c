@@ -170,8 +170,8 @@ static void test_crypto_refusals(void **state)
             "crypto/mldsa/sign");
     REFUSED(ehem_mldsa_verify(ctx, KID, NULL, b, sizeof b, NULL, 0, NULL, 4),
             "crypto/mldsa/verify");
-    REFUSED(ehem_random(ctx, NULL, buf, sizeof buf), "crypto/random");
-    REFUSED(ehem_random(ctx, KID, NULL, sizeof buf), "crypto/random");
+    REFUSED(ehem_random(ctx, NULL, sizeof buf), "crypto/random");
+    REFUSED(ehem_random(ctx, buf, 0), "crypto/random");
     REFUSED(ehem_kdf(ctx, NULL, EHEM_KDF_ALG_HKDF, NULL, 0, NULL, 0, okm,
                      sizeof okm), "crypto/kdf");
     REFUSED(ehem_kdf(ctx, KID, "hkdf", NULL, 0, NULL, 0, okm, sizeof okm),

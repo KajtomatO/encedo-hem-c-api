@@ -1075,7 +1075,7 @@ static bool decode_reply_exact(ehem_json *root, const char *name,
         return false;   /* (size_t)-1 (bad / too long) never equals */
     }
     memcpy(out, buf, want_len);
-    ehem_zeroize(buf, sizeof buf);   /* an IV ehem_random hands out */
+    ehem_zeroize(buf, sizeof buf);   /* device-generated IV / tag bytes */
     return true;
 }
 
@@ -1130,7 +1130,8 @@ ehem_rc ehem_encrypt(ehem_ctx *ctx, const char *kid, const char *alg,
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
     /* Secret both ways (REQ-API-014): the body carries the plaintext, and
-     * the reply's IV is what ehem_random hands out. */
+     * the reply stays on the secret path (its IV was 1.x ehem_random's
+     * output; 2.0 reads GET /api/crypto/random instead). */
     rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST,
                                        "/api/crypto/cipher/encrypt", body,
                                        scope, EHEM_TLS_REQ_DEFAULT,
@@ -2403,61 +2404,87 @@ ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid, const char *mode,
                          "size, or the device could not run the check)");
 }
 
-/*
- * implements: REQ-OPS-002 — device hardware RNG via the encrypt-IV harvest.
- * Rides the REQ-OPS-006 binding: AES128-CBC over one zero byte returns a
- * fresh device-generated 16-byte IV per call; ciphertexts are discarded.
- */
-ehem_rc ehem_random(ehem_ctx *ctx, const char *kid, uint8_t *buf, size_t len)
+/* A failed ehem_random: the WHOLE of `buf` is zeroized before the call
+ * returns — earlier chunks included — so a caller never holds a short or
+ * partial random value (REQ-OPS-010). Returns `rc`. */
+static ehem_rc random_fail(uint8_t *buf, size_t len, ehem_rc rc)
 {
-    static const uint8_t throwaway[1] = { 0x00 };
+    ehem_zeroize(buf, len);
+    return rc;
+}
+
+/*
+ * implements: REQ-OPS-010 — ehem_random over GET /api/crypto/random/<n>:
+ *             device DRBG output in ceil(len / 8192) requests, each n =
+ *             min(remaining, EHEM_RANDOM_MAX_PER_REQUEST) in decimal, no
+ *             body, the any-token posture (EHEM_PROTO_SCOPE_ANY); each
+ *             `rnd` strict base64 of exactly n bytes, else
+ *             EHEM_ERR_PROTOCOL; buf zeroized whole on every failure.
+ *             REQ-API-014 (the reply carries random bytes:
+ *             EHEM_PROTO_SECRET, the tree freed with ehem_json_free_secret,
+ *             decoded straight into buf with no scratch copy)
+ */
+ehem_rc ehem_random(ehem_ctx *ctx, uint8_t *buf, size_t len)
+{
     size_t filled = 0;
-    ehem_rc rc;
 
     if (ctx == NULL) {
+        if (buf != NULL) {
+            ehem_zeroize(buf, len);
+        }
         return EHEM_ERR_ARG;
     }
     ehem_ctx_clear_error(ctx);
-    if (kid == NULL || buf == NULL) {
+    if (buf == NULL || len == 0) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "crypto/random: kid and buf are required");
-    }
-
-    if (!ehem_proto_is_kid_hex(kid)) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "crypto/random: kid must be exactly 32 hex chars");
-    }
-    if (len < 1) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "crypto/random: len must be at least 1");
+                             "crypto/random: buf is required and len must "
+                             "be at least 1");
     }
 
     while (filled < len) {
-        ehem_ciphertext *ct = NULL;
-        size_t take;
+        size_t n = len - filled;
+        char path[32];
+        ehem_json *root = NULL;
+        const char *rnd;
+        size_t rnd_len, got;
+        ehem_rc rc;
 
-        /* Stored key (derive NULL). On firmware 1.3.x AES128-CBC needs an
-         * AES128 key (the exact-size rule, REQ-OPS-006); STEP-M14-200
-         * replaces this harvest with GET /api/crypto/random. */
-        rc = ehem_encrypt(ctx, kid, EHEM_CIPHER_ALG_AES128_CBC,
-                          throwaway, sizeof throwaway, NULL, 0, NULL, &ct);
+        if (n > EHEM_RANDOM_MAX_PER_REQUEST) {
+            n = EHEM_RANDOM_MAX_PER_REQUEST;
+        }
+        /* Always the /<n> form, so every reply has a length to match. */
+        snprintf(path, sizeof path, "/api/crypto/random/%lu",
+                 (unsigned long)n);
+
+        rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_GET, path, NULL,
+                                           EHEM_PROTO_SCOPE_ANY,
+                                           EHEM_TLS_REQ_DEFAULT,
+                                           EHEM_PROTO_SECRET, &root);
         if (rc != EHEM_OK) {
-            ehem_zeroize(buf, filled);   /* no partial entropy on failure */
-            return rc;
+            return random_fail(buf, len, rc);
         }
-        /* ehem_encrypt guarantees iv_len == EHEM_CIPHER_CBC_IV_LEN for CBC
-         * (any other reply iv is EHEM_ERR_PROTOCOL there). */
-        take = len - filled;
-        if (take > ct->iv_len) {
-            take = ct->iv_len;
+        if (!ehem_json_get_string(root, "rnd", &rnd)) {
+            ehem_json_free_secret(root);
+            return random_fail(buf, len,
+                               ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                                             "%s: response 'rnd' missing or "
+                                             "not a string", path));
         }
-        memcpy(buf + filled, ct->iv, take);
-        filled += take;
-        /* The IV is the random output (REQ-API-014): wiped before the
-         * ciphertext struct goes back to the heap; the reply carrying it was
-         * wiped by ehem_encrypt's secret path. */
-        ehem_zeroize(ct->iv, sizeof ct->iv);
-        ehem_ciphertext_free(ct);
+        /* Strict (padded, canonical — the firmware's encoder) and exactly n
+         * bytes: the decoder stops at n, so a longer value fails too. */
+        rnd_len = strlen(rnd);
+        got = ehem_b64_std_is_canonical(rnd, rnd_len)
+                  ? ehem_b64_std_decode(rnd, rnd_len, buf + filled, n)
+                  : (size_t)-1;
+        ehem_json_free_secret(root);
+        if (got != n) {
+            return random_fail(buf, len,
+                               ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                                             "%s: response 'rnd' is not "
+                                             "base64 of exactly %lu bytes",
+                                             path, (unsigned long)n));
+        }
+        filled += n;
     }
     return EHEM_OK;
 }

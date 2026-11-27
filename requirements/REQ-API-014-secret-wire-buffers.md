@@ -120,6 +120,15 @@ costs no diagnostics.
       `ehem_json_free_secret`, `ehem_json_string_free_secret`) / plain
       `{verified, step}` reply through `ehem_proto_request_any_2xx`
       (payload kept, as `ehem_hmac_verify`).
+
+      — 2026-11-27 (STEP-M14-200): the native random endpoint is in the
+      tree — `ehem_random` (src/proto_crypto.c) requests every
+      `GET /api/crypto/random/<n>` with `EHEM_PROTO_SECRET` (scope
+      `EHEM_PROTO_SCOPE_ANY`), frees the tree with
+      `ehem_json_free_secret` and decodes `rnd` straight into the
+      caller's `buf` (no scratch copy), which it zeroes whole on every
+      failure; the IV harvest through `ehem_encrypt` is gone (the
+      encrypt reply stays on the secret path).
 - [x] Unit (Linux, a dedicated test binary with a link-time wrapper around
       `free` and `realloc`, fake transport): for one request of each listed
       binding — success, a malformed reply (PROTOCOL) and a device error —
@@ -168,6 +177,17 @@ costs no diagnostics.
       tree and the OTP body tree freed without the wipe, generate's reply
       without the flag — each killed by test_secret_wire (and test_kdf /
       test_otp where they see it). Green under `./dev test asan` too.
+
+      — 2026-11-27 (STEP-M14-200): `test_wire_random` rewritten for
+      `GET /api/crypto/random/32` (still 18/18): success, a malformed
+      reply, a one-byte-short `rnd` (decoded into `buf`, then refused)
+      and a 409 carrying the secret — no released block holds the
+      32-byte reply marker raw or as base64, nor the reused
+      `keymgmt:use:<kid>` bearer's signature (the any-token rule sends
+      the prefetched bearer), `device_payload` NULL on every failure,
+      `buf` all zero on every failure; mutants without
+      `EHEM_PROTO_SECRET` and with a plain `ehem_json_free` of the tree
+      are killed by it (scratchpad step-m14-200/mut/mut.log).
 - [x] Unit: a secret-bearing request that fails with a malformed body
       leaves `ehem_last_error()->device_payload` NULL; a non-secret request
       keeps today's payload copy. — 2026-11-27 (STEP-M14-190):
@@ -194,6 +214,9 @@ costs no diagnostics.
       — 2026-11-27 (STEP-M14-190): gcc 43/43, clang 43/43, OpenSSL gcc /
       clang 43/43, ASan 43/43 with no AddressSanitizer / LeakSanitizer
       report; 0 warning lines.
+      — 2026-11-27 (STEP-M14-200, `ehem_random` on the path): gcc /
+      clang 44/44, OpenSSL gcc / clang 44/44, ASan 44/44, no sanitizer
+      report, 0 warning lines.
 - [x] docs/API-GUIDE.md "Conventions" states what is wiped and what is out
       of scope. — 2026-11-27 (STEP-M14-190): "Memory and ownership" (the
       wire copies, the reply list, `device_payload` NULL, the out-of-scope

@@ -4,7 +4,8 @@
  * HTTP→rc mapping (the device table of REQ-API-013 beside the generic 1.x
  * table for the cloud legs), the device request limits checked before
  * anything is sent (REQ-NET-007), the optional client-side request pace
- * (REQ-NET-006), and the secret-bearing request flag (REQ-API-014).
+ * (REQ-NET-006), the secret-bearing request flag (REQ-API-014), and the
+ * any-token posture of EHEM_PROTO_SCOPE_ANY (REQ-OPS-010).
  */
 #define _POSIX_C_SOURCE 199309L   /* nanosleep / struct timespec under -std=c99 */
 
@@ -131,6 +132,37 @@ static bool is_device_path(const char *path)
     return path != NULL && path[0] == '/';
 }
 
+/* True iff `scope` is the any-token sentinel (proto_common.h, REQ-OPS-010). */
+static bool is_scope_any(const char *scope)
+{
+    return scope != NULL && strcmp(scope, EHEM_PROTO_SCOPE_ANY) == 0;
+}
+
+/*
+ * A 401 to an any-token request that the request path does not retry: sent
+ * without a bearer (rule 3 — the device is initialised), or with one while no
+ * session can acquire another. EHEM_ERR_AUTH_FAILED, http_status 401, the
+ * log-in hint; a secret-bearing request keeps the body out of
+ * device_payload (REQ-API-014).
+ * implements: REQ-OPS-010 (the "log in first" 401)
+ */
+static ehem_rc fail_any_401(ehem_ctx *ctx, const char *path,
+                            const ehem_response *resp, unsigned flags,
+                            bool sent_bearer)
+{
+    const char *payload = ((flags & EHEM_PROTO_SECRET) != 0u)
+                              ? NULL : (const char *)resp->body;
+    if (!sent_bearer) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_AUTH_FAILED, 401, payload,
+                             "%s: HTTP 401 (device is initialised: log in "
+                             "first (ehem_login or ehem_login_mobile))", path);
+    }
+    return ehem_ctx_fail(ctx, EHEM_ERR_AUTH_FAILED, 401, payload,
+                         "%s: HTTP 401 (the cached bearer was refused and no "
+                         "session is in effect to acquire another: log in "
+                         "first (ehem_login or ehem_login_mobile))", path);
+}
+
 /* Record a non-2xx response on the context: the device table with its message
  * class (and, on a scope 403, the declared scope — 1.3.1 error bodies are
  * empty, OAS 327) for a device request, the generic table for a cloud leg.
@@ -158,7 +190,8 @@ static ehem_rc fail_http_status(ehem_ctx *ctx, const char *path,
     if (resp->status == 403 && scope != NULL && !is_rtc_path(path)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_SCOPE_DENIED, 403, payload,
                              "%s: HTTP 403 (%s; declared scope '%s')",
-                             path, cls, scope);
+                             path, cls,
+                             is_scope_any(scope) ? "any valid token" : scope);
     }
     return ehem_ctx_fail(ctx, ehem_proto_map_device_status(path, resp->status),
                          resp->status, payload, "%s: HTTP %ld (%s)",
@@ -334,16 +367,23 @@ static ehem_rc request_raw(ehem_ctx *ctx, ehem_http_method method,
      * scope — one value, or the set an operation needs in one token
      * (REQ-AUTH-014) — up front so it rides on every attempt (incl. a
      * cert-recovery resend). A NULL scope is an unauthenticated binding / the
-     * login itself. */
+     * login itself. EHEM_PROTO_SCOPE_ANY takes the any-token choice
+     * (REQ-OPS-010): a cached bearer, a keymgmt:search one, or no header
+     * (token NULL).
+     * implements: REQ-OPS-010 (the any-token header in the shared path) */
     if (scope != NULL) {
         const char *token = NULL;
-        rc = ehem_auth_ensure_token(ctx, scope, &token);
+        rc = is_scope_any(scope) ? ehem_auth_any_token(ctx, &token)
+                                 : ehem_auth_ensure_token(ctx, scope, &token);
         if (rc != EHEM_OK) {
             return rc;   /* auth layer already recorded last-error */
         }
-        bearer = make_bearer(token);
-        if (bearer == NULL) {
-            return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+        if (token != NULL) {
+            bearer = make_bearer(token);
+            if (bearer == NULL) {
+                return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL,
+                                     "out of memory");
+            }
         }
     }
 
@@ -430,14 +470,40 @@ static ehem_rc request_raw(ehem_ctx *ctx, ehem_http_method method,
      * implements: REQ-AUTH-003 (the 401 set retry), REQ-AUTH-014 (the 401
      *             rule: the dropped entry's set comes back in one
      *             acquisition)
+     *
+     * An any-token request (REQ-OPS-010) sent WITHOUT a bearer has nothing
+     * to retry: its 401 is the initialised device asking for a login. Sent
+     * with one, the retry's bearer is a fresh keymgmt:search acquisition
+     * when a session is in effect (ehem_auth_any_reacquire); without a
+     * session the 401 stands.
+     * implements: REQ-OPS-010 (the any-token 401 handling)
      */
     if (resp.status == 401 && scope != NULL) {
         const char *token = NULL;
+        bool any = is_scope_any(scope);
+
+        if (any && (bearer == NULL || !ehem_auth_has_session(ctx))) {
+            bool sent = (bearer != NULL);
+            if (sent) {
+                /* Drop the refused bearer; without a session nothing is
+                 * acquired (token stays NULL). */
+                (void)ehem_auth_any_reacquire(ctx, bearer + 7, &token);
+                free_bearer(bearer);
+                bearer = NULL;
+            }
+            if (status_out != NULL) {
+                *status_out = 401;       /* this path's own refusal */
+            }
+            rc = fail_any_401(ctx, path, &resp, flags, sent);
+            ehem_response_free(&resp);
+            return rc;
+        }
         ehem_response_free(&resp);
 
         /* `bearer` is "Bearer <token>": the cache entry is found by the
          * token it sent. */
-        rc = ehem_auth_reacquire(ctx, scope, bearer + 7, &token);
+        rc = any ? ehem_auth_any_reacquire(ctx, bearer + 7, &token)
+                 : ehem_auth_reacquire(ctx, scope, bearer + 7, &token);
         free_bearer(bearer);
         bearer = NULL;
         if (rc != EHEM_OK) {

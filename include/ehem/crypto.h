@@ -1,7 +1,7 @@
 /*
  * crypto.h — Encedo HEM C SDK, cryptographic-operation protocol bindings.
  *
- * implements: REQ-OPS-001, REQ-OPS-002, REQ-OPS-003, REQ-OPS-004,
+ * implements: REQ-OPS-001, REQ-OPS-003, REQ-OPS-004, REQ-OPS-010,
  *             REQ-OPS-005, REQ-OPS-006, REQ-OPS-007, REQ-OPS-008,
  *             REQ-OPS-011, REQ-OPS-012, REQ-OPS-014
  *
@@ -11,6 +11,8 @@
  * EXACT per-key scope "keymgmt:use:<kid>" (firmware strcmp; one cached token
  * per key serves get + every crypto op on that key). The X-Wing calls need
  * the values of both their keys in ONE token (a scope set, REQ-AUTH-014).
+ * ehem_random() takes no key: its endpoint accepts any valid token (at the
+ * end of this header).
  */
 #ifndef EHEM_CRYPTO_H
 #define EHEM_CRYPTO_H
@@ -1229,27 +1231,58 @@ EHEM_API ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
                                    const uint8_t *sig, size_t sig_len);
 
 /*
- * Fill `buf` with `len` bytes of DEVICE hardware-RNG output (REQ-OPS-002).
- *
- * fw v1.2.2 has no random endpoint; the only reachable device-RNG source is
- * the fresh 16-byte IV `cipher/encrypt` generates on every call. This
- * routine performs ⌈len/16⌉ AES128-CBC encryptions of a throwaway
- * single-zero-byte payload with the caller-designated AES key `kid` and
- * concatenates the returned IVs; the ciphertexts are discarded. Firmware
- * 1.3.x requires the stored key size to equal the alg's (ehem_encrypt), so
- * `kid` must be an AES128 key there — any other key is the device's 400 →
- * EHEM_ERR_ARG. COST: one authenticated
- * round-trip per 16 bytes — budget accordingly (REQ-NET-006 pacing applies
- * between requests when configured).
- *
- * `kid` must name an existing AES key; the SDK never creates or deletes
- * keys implicitly (hem-tool `random` orchestrates a transient key when the
- * caller has none). Scope: exact "keymgmt:use:<kid>" (one cached token
- * serves all round-trips). Errors map as ehem_encrypt; EHEM_ERR_ARG with
- * no I/O on NULL ctx/kid/buf, malformed kid, or len 0.
+ * The most bytes one GET /api/crypto/random/<n> returns (firmware
+ * API_CRYPTO_RANDOM_MAX; OAS 1.3.1 9038-9047): ehem_random() sends one
+ * request per EHEM_RANDOM_MAX_PER_REQUEST bytes.
  */
-EHEM_API ehem_rc ehem_random(ehem_ctx *ctx, const char *kid,
-                             uint8_t *buf, size_t len);
+#define EHEM_RANDOM_MAX_PER_REQUEST 8192
+
+/*
+ * Fill `buf` with exactly `len` bytes of DEVICE DRBG output (REQ-OPS-010):
+ * the device's wolfCrypt Hash_DRBG, seeded from its TRNG — never raw TRNG
+ * bytes (OAS 1.3.1 6872-7000, 12419-12428). No key is involved, nothing is
+ * created or deleted, and the device writes no audit entry.
+ *
+ * One `GET /api/crypto/random/<n>` per EHEM_RANDOM_MAX_PER_REQUEST (8192)
+ * bytes, in order (n = the remaining length, at most 8192, so 8193 bytes
+ * are two requests: 8192 and 1); each reply's `rnd` must be base64 of
+ * exactly n bytes, else EHEM_ERR_PROTOCOL. On EVERY failure — local,
+ * transport, device or protocol, in any chunk — the whole of `buf` is
+ * zeroed before the call returns, so a short or partial value is never
+ * handed out. The reply and its parsed form are wiped (REQ-API-014).
+ *
+ * Authentication — the endpoint checks no scope and accepts every role; an
+ * uninitialised device needs no token, an initialised one any valid token.
+ * Each request picks its bearer in this order:
+ *   1. the newest unexpired bearer the context has cached, of any scope
+ *      (e.g. the keymgmt:use:<kid> of an earlier ehem_key_get) — no login,
+ *      no phone push;
+ *   2. none cached, but ehem_login() / ehem_login_mobile() was called
+ *      (and no ehem_logout() since): ONE bearer for "keymgmt:search", the
+ *      narrowest read-only grant — one passphrase login, or ONE phone push
+ *      in mobile mode — reused by later calls. A session whose passphrase
+ *      was scrubbed (no_credential_retention) has none to log in with:
+ *      EHEM_ERR_AUTH_EXPIRED with no I/O;
+ *   3. neither: no Authorization header at all — what a fresh
+ *      (uninitialised) device expects; an initialised device answers 401
+ *      → EHEM_ERR_AUTH_FAILED, http_status 401, detail "device is
+ *      initialised: log in first (ehem_login or ehem_login_mobile)".
+ * A 401 to a sent bearer drops it and retries once with a fresh
+ * "keymgmt:search" bearer when a session is in effect. A session without a
+ * retained credential cannot acquire one: EHEM_ERR_AUTH_EXPIRED,
+ * http_status 0, nothing resent (as in rule 2). Without a session the 401
+ * is EHEM_ERR_AUTH_FAILED.
+ *
+ * TLS only: on an http:// context the call is EHEM_ERR_ARG before any
+ * token or I/O (REQ-NET-007). Device statuses: 401 above; 409 (self-test
+ * failure state or busy) → EHEM_ERR_STATE; 418 (TLS required) →
+ * EHEM_ERR_ARG; 500 (allocation, DRBG or encoding failure) →
+ * EHEM_ERR_DEVICE; each with http_status. COST: one round trip per 8192
+ * bytes (REQ-NET-006 pacing applies between them when configured).
+ *
+ * EHEM_ERR_ARG with no network I/O on a NULL ctx or buf, or len 0.
+ */
+EHEM_API ehem_rc ehem_random(ehem_ctx *ctx, uint8_t *buf, size_t len);
 
 #ifdef __cplusplus
 } /* extern "C" */

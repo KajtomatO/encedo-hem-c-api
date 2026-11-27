@@ -10,7 +10,8 @@
  *             and REQ-NET-007 (the device request limits), REQ-API-014 (the
  *             secret-bearing request flag EHEM_PROTO_SECRET); REQ-SYS-017 (the
  *             internal empty-2xx variant ehem_proto_request_any_2xx) and
- *             REQ-SYS-016 (its reply status on a failure).
+ *             REQ-SYS-016 (its reply status on a failure); REQ-OPS-010 (the
+ *             any-token posture EHEM_PROTO_SCOPE_ANY).
  *
  * INTERNAL header. A binding calls ehem_proto_request_json() (or _raw for
  * verbatim-body flows like check-in) and gets back either a parsed JSON
@@ -67,6 +68,34 @@ void ehem_proto_sleep_ms(long ms);
 bool ehem_proto_is_kid_hex(const char *s);
 
 /*
+ * The any-token scope sentinel (REQ-OPS-010, user decision D11): a binding
+ * whose endpoint checks no scope, only that a sent bearer is valid (OAS
+ * 252-257), passes EHEM_PROTO_SCOPE_ANY as the `scope` of
+ * ehem_proto_request_raw / _json / _json_flags / _any_2xx. The endpoints:
+ * GET /api/crypto/random[/<n>] and, later, POST system/config/attestation
+ * without kid — no token at all while the device is uninitialised, any
+ * valid bearer of every role once it is initialised — and hpke/seal to a
+ * pubkey, which always needs a token (409 while uninitialised, OAS 7390)
+ * and refuses role M (403, OAS 256-257, 7384); proto_auth.h has the detail.
+ * The header follows the any-token rule of proto_auth.h: the newest
+ * unexpired cached bearer of any scope set (no login, no push); else, with a
+ * session, one "keymgmt:search" bearer (EHEM_AUTH_ANY_SCOPE: one login, or
+ * one push in mobile mode — a credential-less session is
+ * EHEM_ERR_AUTH_EXPIRED with no traffic); else NO Authorization header. A
+ * 401 on a request sent without a bearer is EHEM_ERR_AUTH_FAILED, the
+ * status kept, with the detail "<path>: HTTP 401 (device is initialised:
+ * log in first (ehem_login or ehem_login_mobile))" and no retry; a 401 on a
+ * sent bearer drops it and retries once with a fresh "keymgmt:search"
+ * bearer when a session is in effect (ehem_auth_any_reacquire) — a session
+ * without a retained credential ends instead with that acquisition's
+ * EHEM_ERR_AUTH_EXPIRED, http_status 0, nothing resent — and without a
+ * session stays EHEM_ERR_AUTH_FAILED with a log-in hint. "*" is no valid
+ * scope value (REQ-AUTH-013), so the sentinel never reaches the token cache
+ * or the wire.
+ */
+#define EHEM_PROTO_SCOPE_ANY "*"
+
+/*
  * Perform one JSON exchange: send `method` to `path` (relative to the device
  * base URL, or an absolute http(s):// URL for the check-in cloud leg) with an
  * optional NUL-terminated JSON body, and return the response body in
@@ -87,6 +116,8 @@ bool ehem_proto_is_kid_hex(const char *s);
  *                  set re-acquired once (ehem_auth_reacquire); a second 401
  *                  maps to EHEM_ERR_AUTH_FAILED. A scope 403 names the
  *                  declared value or set in the detail.
+ *   - EHEM_PROTO_SCOPE_ANY → the any-token posture (above): a cached bearer,
+ *                  a "keymgmt:search" bearer, or no header at all.
  *
  * Handles uniformly, recording ehem_last_error detail and returning the
  * mapped rc on every failure path:

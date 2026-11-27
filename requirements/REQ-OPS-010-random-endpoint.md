@@ -102,55 +102,156 @@ from ever using a short or partial random value. The ARCHITECTURE MFW
 item `misc/rnd` closes with this binding (phase 4).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-200): `ehem_random(ctx, buf, 32)`
+- [x] Unit (fake transport, STEP-M14-200): `ehem_random(ctx, buf, 32)`
       sends one `GET /api/crypto/random/32` with no body, and a reply
-      carrying 32 bytes fills `buf` exactly.
-- [ ] Unit: `len` 8193 → `GET …/8192` then `GET …/1`; `len` 16384 → two
-      `…/8192`; `buf` is the concatenation in order.
-- [ ] Unit: a reply of 31 or 33 decoded bytes, a missing or non-string
+      carrying 32 bytes fills `buf` exactly. — 2026-11-27
+      (STEP-M14-200): tests/unit/test_random.c `test_random_one_request` —
+      one GET `/api/crypto/random/32`, body NULL, no `Content-Type`, the
+      reply's 32 pattern bytes in `buf`, http_status 0; `len` 1 → one
+      `…/1`.
+- [x] Unit: `len` 8193 → `GET …/8192` then `GET …/1`; `len` 16384 → two
+      `…/8192`; `buf` is the concatenation in order. — 2026-11-27
+      (STEP-M14-200): `test_random_chunks` — 8193 → `…/8192`, `…/1`; 16384
+      → `…/8192` twice; 8192 → one request; each `buf` the two patterns in
+      order.
+- [x] Unit: a reply of 31 or 33 decoded bytes, a missing or non-string
       `rnd`, or bad base64 → `EHEM_ERR_PROTOCOL` with all of `buf` zero —
-      also in the 8193 case when only the second reply is bad.
-- [ ] Unit: NULL `ctx` / `buf` and `len` 0 → `EHEM_ERR_ARG` with zero
+      also in the 8193 case when only the second reply is bad. — 2026-11-27
+      (STEP-M14-200): `test_random_bad_rnd` — 31 and 33 bytes, 32 bytes
+      unpadded and non-canonical, `rnd` missing / `null` / numeric, `!!!!`
+      and `""` → PROTOCOL, http_status 200, `device_payload` NULL, a
+      0xA5-prefilled `buf` all zero, one request; a malformed body and a
+      non-object → PROTOCOL / 0; `test_random_second_chunk_fails` — 8193
+      with the first reply good and the second 2 bytes, a 500 or a
+      transport failure → PROTOCOL / DEVICE / NETWORK with all 8193 bytes
+      zero (mutants that wipe only the filled part or nothing are
+      killed).
+- [x] Unit: NULL `ctx` / `buf` and `len` 0 → `EHEM_ERR_ARG` with zero
       transport calls; an `http://` context → `EHEM_ERR_ARG` with zero
-      transport calls (REQ-NET-007).
-- [ ] Unit (any-token rule): a context that never logged in sends no
+      transport calls (REQ-NET-007). — 2026-11-27 (STEP-M14-200):
+      `test_random_arg_guards` — NULL ctx (buf zeroed), NULL buf, len 0 →
+      ARG naming `crypto/random`, http_status 0; a logged-in `http://`
+      context → ARG / 0 "TLS required", `buf` zero, zero requests and no
+      acquisition; test_arg_refusal `test_crypto_refusals` (the refusal
+      replaces a stale device 500).
+- [x] Unit (any-token rule): a context that never logged in sends no
       `Authorization` header; a 401 on it → `EHEM_ERR_AUTH_FAILED`,
-      http_status 401, the "log in first" detail, no login exchange.
-- [ ] Unit: with a cached unexpired `keymgmt:use:<kid>` bearer (from a
+      http_status 401, the "log in first" detail, no login exchange. —
+      2026-11-27 (STEP-M14-200): `test_random_one_request` (no
+      `Authorization`, no acquisition) and `test_random_no_session_401` —
+      AUTH_FAILED, http_status 401, message `/api/crypto/random/32: HTTP
+      401 (device is initialised: log in first (ehem_login or
+      ehem_login_mobile))`, payload NULL, `buf` zero, one request;
+      `test_random_after_logout` — no header again after `ehem_logout`.
+- [x] Unit: with a cached unexpired `keymgmt:use:<kid>` bearer (from a
       preceding `ehem_key_get`) that bearer is sent and no token
       acquisition happens; with two cached bearers the more recently
-      stored one is sent.
-- [ ] Unit: with a session and an empty cache → one login whose eJWT
+      stored one is sent. — 2026-11-27 (STEP-M14-200):
+      `test_random_reuses_cached_bearer` — after `ehem_key_get(KID_A)` the
+      GET carries that bearer, acquisitions stay 1; after
+      `ehem_key_get(KID_B)` the KID_B bearer (the newer) is sent;
+      `test_random_newest_unexpired` — two seeded bearers without a
+      session: the newer one, then (past its exp − 60 s) the older one,
+      no acquisition.
+- [x] Unit: with a session and an empty cache → one login whose eJWT
       `scope` claim is `keymgmt:search`, then the GET with that bearer; a
       second `ehem_random` reuses it (request count asserted); a 401 on a
-      reused bearer → one `keymgmt:search` acquisition and one retry.
-- [ ] Unit: 409 → `EHEM_ERR_STATE`, 418 → `EHEM_ERR_ARG`, 500 →
-      `EHEM_ERR_DEVICE`, each with http_status and `buf` zero.
-- [ ] The IV harvest is gone: `ehem_random` calls no cipher binding, the
+      reused bearer → one `keymgmt:search` acquisition and one retry. —
+      2026-11-27 (STEP-M14-200): `test_random_session_acquires_search` —
+      challenge + POST with the scope claim `"keymgmt:search"`, then the
+      GET with that bearer (3 requests, 1 acquisition); a second call 4
+      requests; an 8193-byte call both chunks on the same bearer (6
+      requests, still 1 acquisition); `test_random_mobile_one_push` —
+      after `ehem_login_mobile` an empty cache → ONE confirmation whose
+      `ext/request` scope is `"keymgmt:search"` (one `confirm_notice`
+      with that scope, 1 acquisition), then the GET with its bearer (6
+      requests); the next call reuses it with no second push (7
+      requests); `test_random_401_reused_bearer` — two cached
+      `keymgmt:use` bearers, a 401 to the newer → one `keymgmt:search`
+      acquisition (not the other cached bearer) and one retry on a fresh
+      connection (10 requests); only the refused entry dropped — once the
+      short-lived `keymgmt:search` bearer expires, rule 1 sends the older
+      `keymgmt:use` bearer, not the refused newer one (11 requests); a 401
+      to that, the re-acquisition and a second 401 → AUTH_FAILED / 401
+      (15 requests); `test_random_401_seeded_no_session` — a 401 to a
+      seeded bearer without a session → AUTH_FAILED / 401 "log in first",
+      no retry, the bearer dropped, the next call without a header;
+      `test_random_credentialless_session` — `no_credential_retention`:
+      the first login's bearer reused, after its expiry AUTH_EXPIRED with
+      no I/O and `buf` zero; `test_random_credentialless_401` — a 401 to
+      that session's reused bearer → AUTH_EXPIRED, http_status 0, "no
+      credential retained for scope 'keymgmt:search'", nothing resent (4
+      requests), the bearer dropped, `buf` zero. Mutants that skip the
+      drop while a session is in effect, or let `ehem_login_mobile` start
+      no session, are killed (scratchpad step-m14-200/mut/mut_review.log).
+- [x] Unit: 409 → `EHEM_ERR_STATE`, 418 → `EHEM_ERR_ARG`, 500 →
+      `EHEM_ERR_DEVICE`, each with http_status and `buf` zero. — 2026-11-27
+      (STEP-M14-200): `test_random_statuses` — 409 → STATE, 418 → ARG, 500
+      → DEVICE, 400 → ARG, 404 → NOT_FOUND, each with its http_status,
+      `device_payload` NULL, `buf` zero, one request.
+- [x] The IV harvest is gone: `ehem_random` calls no cipher binding, the
       1.x harvest unit cases are replaced, and include/ehem/crypto.h,
       docs/API-GUIDE.md (incl. the "harvested from AES-CBC IVs" line) and
       the "Migrating from 1.x" notes describe the 2.0 signature, the
       any-token rule, the chunk size and "device DRBG output"; the
-      docs_coverage gate lists `EHEM_RANDOM_MAX_PER_REQUEST`.
-- [ ] Live on the virtual HEM (logged-in context, no `EHEMTEST` key):
+      docs_coverage gate lists `EHEM_RANDOM_MAX_PER_REQUEST`. — 2026-11-27
+      (STEP-M14-200): src/proto_crypto.c `ehem_random` sends only
+      `GET /api/crypto/random/<n>` (no `ehem_encrypt`, no kid); the three
+      harvest cases of test_random.c replaced by 16 cases; crypto.h (the
+      2.0 prototype, `EHEM_RANDOM_MAX_PER_REQUEST`, "device DRBG output",
+      the any-token rule, the statuses), docs/API-GUIDE.md (the
+      `ehem_random` row rewritten — "harvested from AES128-CBC IVs" gone —,
+      an `EHEM_RANDOM_MAX_PER_REQUEST` row, "Scopes" → "Any-token
+      endpoints", the "Migrating from 1.x" `ehem_random()` row, the cipher
+      row's AES128 advice removed); docs_coverage Passed on every leg
+      with the new macro in the header.
+- [x] Live on the virtual HEM (logged-in context, no `EHEMTEST` key):
       32, 8192 and 8193 bytes come back with exactly those lengths; two
-      32-byte calls differ.
-- [ ] Live: a context created with `no_credential_retention` that ran
+      32-byte calls differ. — 2026-11-27 (STEP-M14-200):
+      tests/integration/test_random_live.c `test_random_lengths` on
+      `v1.3.1-sim` under the hem.lock, gcc / wolfSSL 5.6.6 (16:31Z) and
+      OpenSSL 3.0.13 (16:34Z): 32, 32, 8192 and 8193 bytes EHEM_OK with
+      http_status 0 and nothing written past `len`, the two 32-byte draws
+      differ, key store records 2 before and 2 after. Re-run after the
+      review fixes, with a 1-byte draw added (`…/random/1`, the shortest
+      request): 3/3 on gcc / wolfSSL 5.6.6 (17:10:53Z) and OpenSSL 3.0.13
+      (17:11:07Z) — 1, 32, 32, 8192 and 8193 bytes EHEM_OK, http_status 0,
+      nothing past `len`, records 2 / 2. The module answers `/8193` with
+      400 (probe, 16:32Z), so the 8193-byte EHEM_OK also shows that no
+      request asked for more than 8192; that it is exactly two requests
+      (8192 + 1) is unit-only (`test_random_chunks`).
+- [x] Live: a context created with `no_credential_retention` that ran
       `ehem_key_get` on an `EHEMTEST` key (its passphrase is scrubbed
       after that first login) still gets 64 random bytes — proof that the
       cached `keymgmt:use:<kid>` bearer was reused, since any new
       acquisition would fail `EHEM_ERR_AUTH_EXPIRED`; cleanup per
-      REQ-TEST-003.
-- [ ] Live: a context that never logged in → `EHEM_ERR_AUTH_FAILED`,
+      REQ-TEST-003. — 2026-11-27 (STEP-M14-200):
+      `test_random_reuses_bearer_without_credential`, both builds: an
+      `EHEMTEST` `AES256` key, `ehem_key_get` on the retention-off
+      context, then `ehem_auth_prefetch("keymgmt:search")` →
+      EHEM_ERR_AUTH_EXPIRED / 0 (no credential left), and
+      `ehem_random(64)` → EHEM_OK; the key removed by the tracked
+      cleanup. Green again in the 17:10Z / 17:11Z re-run (both builds).
+- [x] Live: a context that never logged in → `EHEM_ERR_AUTH_FAILED`,
       http_status 401, with the "log in first" detail (the virtual HEM is
-      initialised).
+      initialised). — 2026-11-27 (STEP-M14-200):
+      `test_random_never_logged_in`, both builds: EHEM_ERR_AUTH_FAILED,
+      http_status 401, `/api/crypto/random/32: HTTP 401 (device is
+      initialised: log in first (ehem_login or ehem_login_mobile))`, `buf`
+      zero; a probe through the SDK's request path (scratch, 16:32Z): a
+      well-formed but invalid bearer on a context without a session → 401
+      → AUTH_FAILED with the log-in hint, no retry. Green again in the
+      17:10Z / 17:11Z re-run (both builds).
 - [ ] Live on an uninitialised device (STEP-M14-310 between the attended
       wipe and `ehem_device_init`, or the virtual HEM after a wipe under
       the M14 session's grant, D28): a never-logged-in context gets 32
       bytes with no `Authorization` header on the wire. A session
       implementing STEP-M14-200 without the user's wipe grant defers this
       criterion to STEP-M14-310 and records that in the step's evidence
-      (lead decision L14 of the M14 decomposition).
+      (lead decision L14 of the M14 decomposition). — 2026-11-27
+      (STEP-M14-200): DEFERRED to STEP-M14-310 — no wipe grant in this
+      session (L14); unit-proven only (`test_random_one_request`: no
+      `Authorization` header from a never-logged-in context).
 - [ ] Physical validation (STEP-M14-310): 8193 bytes on the physical
       1.3.1 device; any difference from the OAS is recorded in
       docs/FW-1.3.1-DIFFERENCES.md.

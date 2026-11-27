@@ -331,10 +331,6 @@ static void test_cbc_ecb_and_width_quirk(void **state)
     ehem_ciphertext_free(ct);
     ct = NULL;
 
-    /* ehem_random (REQ-OPS-002, replaced in STEP-M14-200) still harvests the
-     * AES128-CBC IV — on an AES128 key under the exact-size rule. */
-    assert_int_equal(ehem_random(s->ctx, kid128, buf, 20), EHEM_OK);
-
     /* A kid the device does not hold → 404 → NOT_FOUND (OAS 6105-6108). */
     assert_int_equal(ehem_key_delete(s->ctx, kid128), EHEM_OK);
     ehem_test_untrack(&s->reg, kid128);

@@ -126,7 +126,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     "LINKER:--wrap=free" "LINKER:--wrap=realloc")
 endif()
 
-# REQ-OPS-002: ehem_random encrypt-IV harvest — request count, concat, tail.
+# REQ-OPS-010: ehem_random over GET /api/crypto/random/<n> — the chunks, the
+# exact length, the whole-buffer wipe, the any-token header rules.
 ehem_add_unit_test(test_random SOURCES test_random.c)
 
 # REQ-API-013, REQ-NET-007: the 2.0 device status table beside the generic

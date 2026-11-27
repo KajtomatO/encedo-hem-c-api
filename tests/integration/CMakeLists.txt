@@ -214,5 +214,12 @@ add_test(NAME test_auth_live COMMAND test_auth_live)
 set_tests_properties(test_auth_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
 # The two live tests of hem-tool's `random` and `keys rm` (test_random_live,
-# test_keys_rm_live) moved to encedo-hem-tool with the tool — M13, 2026-10-28.
-# The SDK's own live RNG coverage (REQ-OPS-002) stays in test_cipher_live.
+# test_keys_rm_live) moved to encedo-hem-tool with the tool — M13, 2026-10-28
+# (that repository builds this SDK with BUILD_TESTING OFF, so the SDK's own
+# test_random_live below does not clash with its target).
+
+# REQ-OPS-010: live ehem_random over GET /api/crypto/random/<n> — 32 / 8192 /
+# 8193 bytes, distinct draws, the any-token rules (a reused keymgmt:use:<kid>
+# bearer under no_credential_retention, a never-logged-in context's 401).
+# Public API only.
+ehem_add_integration_test(test_random_live SOURCES test_random_live.c)

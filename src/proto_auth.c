@@ -4,7 +4,7 @@
  *
  * implements: REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-004, REQ-AUTH-005,
  *             REQ-AUTH-010, REQ-AUTH-011, REQ-AUTH-012, REQ-AUTH-013,
- *             REQ-AUTH-014
+ *             REQ-AUTH-014, REQ-OPS-010 (the any-token posture)
  *
  * Mirrors the reference python client's Auth (encedo-hem-python-api auth.py):
  * ehem_login() records the credential (lazily, no network); the first
@@ -61,6 +61,8 @@ struct ehem_auth {
     bool    retain;           /* false → scrub passphrase after first use */
     char   *username;         /* last challenge `lbl`, or NULL (debug only) */
     bool    mobile;           /* REQ-AUTH-010: acquire via push-confirm */
+    bool    session;          /* ehem_login / _mobile since create / logout
+                               * (the any-token rule 2, REQ-OPS-010) */
     unsigned long acquisitions;   /* bearers the engine acquired (test seam) */
     struct token_entry *cache;
 };
@@ -1129,6 +1131,105 @@ void ehem_auth_invalidate(ehem_ctx *ctx, const char *scope)
     }
 }
 
+/* -------------------------------------------------------------------------- */
+/* The any-token posture (REQ-OPS-010, decision D11)                          */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * Rule 1: the cache is newest first (cache_put stores at the head, and a
+ * re-acquired set replaces its old entry there), so the first unexpired
+ * entry is the most recently stored usable bearer — whatever its set.
+ * implements: REQ-OPS-010 (any-token rule 1)
+ */
+bool ehem_auth_any_cached(ehem_ctx *ctx, const char **token, const char **key)
+{
+    struct token_entry *e;
+    int64_t now;
+
+    if (token != NULL) {
+        *token = NULL;
+    }
+    if (key != NULL) {
+        *key = NULL;
+    }
+    if (ctx == NULL || ctx->auth == NULL) {
+        return false;
+    }
+    now = auth_now();
+    for (e = ctx->auth->cache; e != NULL; e = e->next) {
+        if (e->exp > now) {
+            if (token != NULL) {
+                *token = e->token;
+            }
+            if (key != NULL) {
+                *key = e->scope;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ehem_auth_has_session(const ehem_ctx *ctx)
+{
+    return ctx != NULL && ctx->auth != NULL && ctx->auth->session;
+}
+
+/*
+ * Rules 1-3 in order: a cached bearer, else keymgmt:search for a session,
+ * else no header (*token_out NULL).
+ * implements: REQ-OPS-010 (the any-token header choice)
+ */
+ehem_rc ehem_auth_any_token(ehem_ctx *ctx, const char **token_out)
+{
+    if (ctx == NULL || token_out == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    *token_out = NULL;
+    if (ehem_auth_any_cached(ctx, token_out, NULL)) {
+        return EHEM_OK;                               /* rule 1 */
+    }
+    if (ehem_auth_has_session(ctx)) {
+        return ehem_auth_ensure_token(ctx, EHEM_AUTH_ANY_SCOPE,
+                                      token_out);     /* rule 2 */
+    }
+    return EHEM_OK;                                   /* rule 3: no header */
+}
+
+/*
+ * The 401 retry: the rejected bearer goes from every entry holding it, and
+ * the retry's bearer comes from rule 2 — a fresh keymgmt:search acquisition
+ * with a session, none without (the 401 stands).
+ * implements: REQ-OPS-010 (the any-token 401 retry), REQ-AUTH-003 (one
+ *             drop-and-retry)
+ */
+ehem_rc ehem_auth_any_reacquire(ehem_ctx *ctx, const char *sent_token,
+                                const char **token_out)
+{
+    struct token_entry **pp;
+
+    if (ctx == NULL || token_out == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    *token_out = NULL;
+    if (ctx->auth != NULL && sent_token != NULL) {
+        pp = &ctx->auth->cache;
+        while (*pp != NULL) {
+            struct token_entry *cur = *pp;
+            if (strcmp(cur->token, sent_token) == 0) {
+                *pp = cur->next;
+                entry_free(cur);
+            } else {
+                pp = &cur->next;
+            }
+        }
+    }
+    if (!ehem_auth_has_session(ctx)) {
+        return EHEM_OK;                    /* no retry: the 401 stays */
+    }
+    return acquire_set(ctx, EHEM_AUTH_ANY_SCOPE, token_out);
+}
+
 unsigned long ehem_auth_test_acquisitions(const ehem_ctx *ctx)
 {
     return (ctx != NULL && ctx->auth != NULL) ? ctx->auth->acquisitions : 0;
@@ -1194,6 +1295,7 @@ ehem_rc ehem_login(ehem_ctx *ctx, const char *passphrase)
     a->passphrase_len = n;
     a->retain         = !ctx->no_credential_retention;
     a->mobile         = false;   /* last login call wins (REQ-AUTH-010) */
+    a->session        = true;    /* the any-token rule 2 (REQ-OPS-010) */
     return EHEM_OK;
 }
 
@@ -1227,7 +1329,8 @@ ehem_rc ehem_login_mobile(ehem_ctx *ctx)
     a->username = NULL;
     scrub_passphrase(a);
 
-    a->mobile = true;
+    a->mobile  = true;
+    a->session = true;   /* the any-token rule 2 (REQ-OPS-010) */
     return EHEM_OK;
 }
 

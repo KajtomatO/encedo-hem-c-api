@@ -395,7 +395,8 @@ static void fr_token(void *p)      { ehem_ext_token_free((char *)p); }
 /* -------------------------------------------------------------------------- */
 
 /* ehem_encrypt: the plaintext (request) is the secret; the reply is
- * requested with EHEM_PROTO_SECRET too (its IV is ehem_random's output). */
+ * requested with EHEM_PROTO_SECRET too (its IV was 1.x ehem_random's
+ * output). */
 static outcome run_encrypt(ehem_transport *fake, ehem_ctx *ctx, variant v,
                            const marks *mk)
 {
@@ -800,33 +801,32 @@ static outcome run_xwing_decaps(ehem_transport *fake, ehem_ctx *ctx, variant v,
     return o;
 }
 
-/* ehem_random: the harvested IV (reply) is the random output — the marker's
- * first 16 bytes; one request for 16 bytes. */
+/* ehem_random (GET /api/crypto/random/32, REQ-OPS-010): the reply's `rnd`
+ * is the random output — the 32-byte marker. The any-token rule reuses the
+ * prefetched keymgmt:use:<kid> bearer, so the window holds the one GET. The
+ * refused reply is one byte short: decoded into buf, then refused — buf must
+ * come back all zero, as on every failure. */
 static outcome run_random(ehem_transport *fake, ehem_ctx *ctx, variant v,
                           const marks *mk)
 {
-    char r[512], ivb[32], ctb[32], iv15[32];
-    uint8_t c[16];
-    uint8_t buf[16];
+    char r[512], short_b64[48];
+    uint8_t buf[32];
+    size_t i;
     ehem_rc rc;
     outcome o;
 
-    make_marker(c, sizeof c);
-    b64(c, sizeof c, ctb, sizeof ctb);
-    b64(mk->rsp, 16, ivb, sizeof ivb);
     switch (v) {
     case V_OK:
-        snprintf(r, sizeof r, "{\"ciphertext\":\"%s\",\"iv\":\"%s\"}", ctb, ivb);
+        snprintf(r, sizeof r, "{\"rnd\":\"%s\"}", mk->rsp_b64);
         push(fake, 200, r);
         break;
     case V_MALFORMED:
-        snprintf(r, sizeof r, "{\"iv\":\"%s\",\"ciphertext\":", ivb);
+        snprintf(r, sizeof r, "{\"rnd\":\"%s\"", mk->rsp_b64);
         push(fake, 200, r);
         break;
     case V_REFUSED:
-        b64(mk->rsp, 15, iv15, sizeof iv15);   /* a 15-byte iv */
-        snprintf(r, sizeof r, "{\"ciphertext\":\"%s\",\"iv\":\"%s\"}", ctb,
-                 iv15);
+        b64(mk->rsp, 31, short_b64, sizeof short_b64);   /* 31 bytes */
+        snprintf(r, sizeof r, "{\"rnd\":\"%s\"}", short_b64);
         push(fake, 200, r);
         break;
     default:
@@ -834,12 +834,17 @@ static outcome run_random(ehem_transport *fake, ehem_ctx *ctx, variant v,
         push(fake, 409, r);
         break;
     }
+    memset(buf, 0xA5, sizeof buf);
     window_open();
-    rc = ehem_random(ctx, KID, buf, sizeof buf);
+    rc = ehem_random(ctx, buf, sizeof buf);
     window_close();
     o = finish(ctx, rc);
     if (rc == EHEM_OK) {
-        assert_memory_equal(buf, mk->rsp, 16);
+        assert_memory_equal(buf, mk->rsp, sizeof buf);
+    } else {
+        for (i = 0; i < sizeof buf; i++) {
+            assert_int_equal(buf[i], 0);
+        }
     }
     return o;
 }
