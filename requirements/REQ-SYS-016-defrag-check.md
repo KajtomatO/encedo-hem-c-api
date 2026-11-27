@@ -82,27 +82,72 @@ run (finding N8). Firmware facts: access `__defrag_access`
 the check (:3307-3335).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-250): the OAS example (OAS
+- [x] Unit (fake transport, STEP-M14-250): the OAS example (OAS
       3987-3998) parses into every member (`reserved` "idle"); the request
       is `GET /api/system/defrag/check` with scope `system:config`;
       `ehem_defrag_report_free(NULL)` is a no-op; ASan / LSan clean.
-- [ ] Unit: a report without `broken` / `broken_size` / `reserved`
+      — 2026-11-27 (STEP-M14-250): tests/unit/test_defrag.c (16/16)
+      `test_check_oas_example` (all eleven members of the OAS example,
+      one GET of the exact route, no body, an Authorization header, a
+      clean success state), the scope named in the 403 detail
+      ("declared scope 'system:config'", `test_check_statuses`),
+      `test_free_null_safe`; ASan / LSan clean (`./dev test asan`
+      42/42).
+- [x] Unit: a report without `broken` / `broken_size` / `reserved`
       parses with −1 / −1 / NULL; a report missing `keys`, `deleted`,
       `invalid` or `reclaimable` (or with `reclaimable` not a boolean) →
-      `EHEM_ERR_PROTOCOL` naming the member.
-- [ ] Unit: 409 → `EHEM_ERR_STATE`; 403 → `EHEM_ERR_SCOPE_DENIED`; 503 →
+      `EHEM_ERR_PROTOCOL` naming the member. — 2026-11-27:
+      `test_check_optional_members` (a 1.3.0-shaped report → `broken` /
+      `broken_size` −1, `reserved` NULL; a minimal report → every
+      optional number −1, an unknown `reserved` "future-state" passed
+      through, a non-number `broken` read as absent, unknown members
+      ignored), `test_check_required_members` (nine rows: each of the
+      four missing, `keys` / `deleted` / `invalid` of another JSON type,
+      `reclaimable` 1 and "true" → PROTOCOL / 200 naming the member,
+      `*out` NULL), `test_check_not_an_object` (an array, malformed
+      JSON, an empty 200 → PROTOCOL / 200 with the exact detail).
+- [x] Unit: 409 → `EHEM_ERR_STATE`; 403 → `EHEM_ERR_SCOPE_DENIED`; 503 →
       `EHEM_ERR_STATE` with the reclaim-RAM detail; 500 →
       `EHEM_ERR_DEVICE`; NULL `ctx` / `out` → `EHEM_ERR_ARG` with zero
-      transport calls.
-- [ ] include/ehem/system.h and docs/API-GUIDE.md document the struct,
+      transport calls. — 2026-11-27: `test_check_statuses` (403 / 409 /
+      503 / 500 with their `http_status`; the 503 message exactly
+      "/api/system/defrag/check: HTTP 503 (device has not enough free
+      RAM for the reclaim check now (retry later), or it is remotely
+      locked)"), `test_check_null_args` (NULL ctx / out → ARG with zero
+      requests; the NULL-out refusal replaces the previous call's 409);
+      the detail only for the route's own 503:
+      `test_auth_layer_failure_keeps_detail` (a 503 of the login
+      challenge — one request, the route never contacted — keeps the
+      shared soft-brick detail "/api/auth/token: HTTP 503 (device
+      remotely locked (soft brick); only check-in is served)").
+- [x] include/ehem/system.h and docs/API-GUIDE.md document the struct,
       the function, the free function and the report semantics
-      (docs_coverage gate).
-- [ ] Live on the virtual HEM (`integration` label — read-only;
+      (docs_coverage gate). — 2026-11-27: system.h "Key-storage
+      reclaim" section (`ehem_defrag_report` member by member —
+      `reclaimable`'s rule incl. the 8-KB gain and the broken-range
+      case, the dry run, the key-storage lock, ~144 KB heap, no FLS
+      check, plain HTTP, the statuses; `keystore` "broken" in
+      `ehem_status_info` points at `ehem_system_defrag_check()`); the
+      API-GUIDE `<ehem/system.h>` rows, the status-table detail note and
+      the "Migrating from 1.x" row; docs_coverage Passed on every leg.
+- [x] Live on the virtual HEM (`integration` label — read-only;
       tests/integration/test_defrag_live.c): `ehem_system_defrag_check` →
       `EHEM_OK`, `keys` ≥ 0, `invalid` 0, `reserved` one of the four
       literals; the report is printed and recorded in
       docs/FW-1.3.1-DIFFERENCES.md. If the virtual HEM does not route
       the endpoint (404), that difference is logged and this criterion
-      stays open until the physical validation.
+      stays open until the physical validation. — 2026-11-27
+      (STEP-M14-250, `v1.3.1-sim`, every run under the hem.lock): green
+      three times — alone at 12:56Z (`keys` 2, `deleted` 2141,
+      `deleted_size` 1158116, `invalid` 0, `reclaimable` true,
+      `reserved` `idle`, all eleven members present, a second call
+      unchanged), in `./dev test it --virtual` 13:16-13:25Z (after the
+      reclaim: `deleted` 1, `reclaimable` false) and alone after that
+      suite (`deleted` 127, `reclaimable` true again); after the review
+      fixes alone at 13:54Z (`deleted` 233, `reclaimable` true; `broken`
+      / `broken_size` asserted ≥ 0 for the reported 1.3.1 — on 1.3.0 the
+      test accepts −1) and after the second reclaim (`deleted` 1); a 404
+      would exit 77 (CTest "Skipped"), not pass; the route is served as
+      the OAS says — the rows in docs/FW-1.3.1-DIFFERENCES.md.
 - [ ] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade.

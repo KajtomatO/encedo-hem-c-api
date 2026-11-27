@@ -269,11 +269,18 @@ static ehem_rc do_send(ehem_ctx *ctx, const ehem_transport *t,
     return ehem_transport_send(t, &req, resp);
 }
 
-ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
-                               const char *path, const char *json_body,
-                               const char *scope,
-                               ehem_tls_req_override tls_override,
-                               char **body_out)
+/* The shared request path behind ehem_proto_request_raw (an empty 2xx body is
+ * EHEM_ERR_PROTOCOL) and ehem_proto_request_any_2xx (`empty_2xx_ok`: an empty
+ * 2xx body is success, *body_out NULL). `status_out`, when non-NULL, receives
+ * the status of `path`'s own final reply: the 2xx of a success, or the
+ * non-2xx status the device table mapped; it is left alone when the failure
+ * did not come from such a reply (precheck, auth layer, transport, recovery). */
+static ehem_rc request_core(ehem_ctx *ctx, ehem_http_method method,
+                            const char *path, const char *json_body,
+                            const char *scope,
+                            ehem_tls_req_override tls_override,
+                            bool empty_2xx_ok, char **body_out,
+                            long *status_out)
 {
     const ehem_transport *t = ehem_ctx_transport(ctx);
     ehem_response resp;
@@ -422,12 +429,22 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
     /* A device request maps through the 2.0 device table, a cloud leg
      * (absolute URL) through the generic 1.x table (REQ-API-013). */
     if (resp.status < 200 || resp.status >= 300) {
+        if (status_out != NULL) {
+            *status_out = resp.status;   /* this path's own refusal */
+        }
         rc = fail_http_status(ctx, path, scope, &resp);
         ehem_response_free(&resp);
         return rc;
     }
 
     if (resp.body == NULL || resp.body_len == 0) {
+        if (empty_2xx_ok) {
+            if (status_out != NULL) {
+                *status_out = resp.status;
+            }
+            ehem_response_free(&resp);
+            return EHEM_OK;          /* *body_out stays NULL */
+        }
         rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, resp.status, NULL,
                            "%s: empty response body", path);
         ehem_response_free(&resp);
@@ -435,11 +452,40 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
     }
 
     /* Hand the body to the caller; free the rest of the response. */
+    if (status_out != NULL) {
+        *status_out = resp.status;
+    }
     *body_out = (char *)resp.body;
     resp.body = NULL;
     resp.body_len = 0;
     ehem_response_free(&resp);
     return EHEM_OK;
+}
+
+ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
+                               const char *path, const char *json_body,
+                               const char *scope,
+                               ehem_tls_req_override tls_override,
+                               char **body_out)
+{
+    return request_core(ctx, method, path, json_body, scope, tls_override,
+                        false, body_out, NULL);
+}
+
+/* implements: REQ-SYS-017 (the internal empty-2xx variant: a 202 or 200 with
+ * an empty body is a success; the cross-cutting study's empty-2xx-helper),
+ * REQ-SYS-016 (the reply status that tells a defrag route's own 503 from an
+ * auth-layer one) */
+ehem_rc ehem_proto_request_any_2xx(ehem_ctx *ctx, ehem_http_method method,
+                                   const char *path, const char *json_body,
+                                   const char *scope,
+                                   ehem_tls_req_override tls_override,
+                                   char **body_out, long *status_out)
+{
+    *body_out = NULL;
+    *status_out = 0;
+    return request_core(ctx, method, path, json_body, scope, tls_override,
+                        true, body_out, status_out);
 }
 
 ehem_rc ehem_proto_request_json(ehem_ctx *ctx, ehem_http_method method,

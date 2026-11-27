@@ -626,7 +626,7 @@ static void test_http_context_tls_only_paths(void **state)
     /* … the login (GET + POST /api/auth/token) and the wipeout's POST. */
     push_login(fake, "wipe");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
-    assert_int_equal(ehem_system_wipeout(ctx), EHEM_OK);
+    assert_int_equal(ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC), EHEM_OK);
     assert_int_equal((int)fake_transport_request_count(fake), 4);
     assert_string_equal(fake_transport_request(fake, 1)->path, "/api/auth/token");
     assert_int_equal(fake_transport_request(fake, 1)->method, EHEM_HTTP_GET);

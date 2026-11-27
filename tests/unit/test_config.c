@@ -14,9 +14,17 @@
  *           STATE, shutdown 409 → STATE, each with the device status),
  *           REQ-SYS-005 (reboot: authenticated GET, accepts the empty 200 the
  *           device sends, drops the token cache on success),
- *           REQ-SYS-014 (wipeout: POST {"wipeout":true} to config, the
- *           empty 200 the device sends before it wipes drops the WHOLE
- *           session — token cache and credential; 406/403 keep it),
+ *           REQ-SYS-014 (wipeout, EHEM_WIPE_CLASSIC: POST exactly
+ *           {"wipeout":true} to config with scope system:config, the empty
+ *           200 the device sends before it wipes drops the WHOLE session —
+ *           token cache and credential; 400 → ARG, 403 → SCOPE_DENIED, 409 →
+ *           STATE and another 2xx → PROTOCOL keep it; 401 → one re-acquire +
+ *           resend, then AUTH_FAILED;
+ *           a mode other than the two → ARG with zero requests; sent on an
+ *           http:// context),
+ *           REQ-SYS-022 (EHEM_WIPE_FACTORY: exactly {"wipeout":"factory"},
+ *           the same scope, session drop and 400 / 403 / 409 mapping, sent
+ *           over http://),
  *           REQ-SYS-007 (selftest: full/minimal shapes, kat_busy/se_state/
  *           repo_stats defaults, missing fls_state → PROTOCOL),
  *           REQ-SYS-011 (attestation: crt vs csr+key shapes, missing genuine
@@ -737,15 +745,16 @@ static void test_reboot_403(void **state)
 }
 
 /* -------------------------------------------------------------------------- */
-/* wipeout (REQ-SYS-014)                                                      */
+/* wipeout (REQ-SYS-014 classic, REQ-SYS-022 factory)                         */
 /* -------------------------------------------------------------------------- */
 
-/* The device answers an empty 200 BEFORE it wipes → OK; the whole session is
+/* One wipe POST answered with an empty 200 → OK, the request is exactly
+ * `expect_body` POSTed to config with a bearer, and the whole session is
  * dropped: the next authenticated call fails AUTH_EXPIRED with zero network
  * traffic (REQ-AUTH-002 logout semantics — the stored user key is gone). */
-static void test_wipeout_200_drops_session(void **state)
+static void wipeout_200_drops_session(ehem_wipe_mode mode,
+                                      const char *expect_body)
 {
-    (void)state;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
@@ -754,15 +763,19 @@ static void test_wipeout_200_drops_session(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);  /* req 2 */
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    assert_int_equal(ehem_system_wipeout(ctx), EHEM_OK);
+    assert_int_equal(ehem_system_wipeout(ctx, mode), EHEM_OK);
     assert_int_equal((int)fake_transport_request_count(fake), 3);
+    /* A clean success state (the empty 200 is no PROTOCOL residue). */
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_string_equal(ehem_last_error(ctx)->message, "");
 
-    /* Exactly {"wipeout":true}, POSTed to config with a bearer. */
+    /* Exactly the mode's body, POSTed to config with a bearer. */
     const fake_captured_request *post = fake_transport_request(fake, 2);
     assert_int_equal(post->method, EHEM_HTTP_POST);
     assert_string_equal(post->path, "/api/system/config");
     assert_non_null(post->body);
-    assert_string_equal((const char *)post->body, "{\"wipeout\":true}");
+    assert_string_equal((const char *)post->body, expect_body);
+    assert_int_equal((int)post->body_len, (int)strlen(expect_body));
     assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
 
     /* Session gone: no cached token AND no credential to re-login with. */
@@ -775,22 +788,31 @@ static void test_wipeout_200_drops_session(void **state)
     fake_transport_free(fake);
 }
 
-/* 406 is the firmware's refusal (its `wipeout:false` sentinel code) → DEVICE
- * with the status recorded; the session stays usable (token reused). */
-static void test_wipeout_406_session_intact(void **state)
+/* verifies: REQ-SYS-014 — EHEM_WIPE_CLASSIC sends exactly {"wipeout":true}
+ * (the 1.x body); the empty 200 the device sends before it wipes drops the
+ * session. */
+static void test_wipeout_200_drops_session(void **state)
 {
     (void)state;
+    wipeout_200_drops_session(EHEM_WIPE_CLASSIC, "{\"wipeout\":true}");
+}
+
+/* One wipe POST of `mode` answered with `status` → `want`, http_status the
+ * status, and the session intact: the cached token is reused, no re-login. */
+static void wipeout_refused_session_intact(ehem_wipe_mode mode, long status,
+                                           ehem_rc want)
+{
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_login(fake, "wp406");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-        "{\"error\":\"not acceptable\"}"), 0);
+    push_login(fake, "wpref");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    assert_int_equal(ehem_system_wipeout(ctx), EHEM_ERR_DEVICE);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+    assert_int_equal(ehem_system_wipeout(ctx, mode), want);
+    assert_int_equal(ehem_last_error(ctx)->http_status, status);
+    assert_null(ehem_last_error(ctx)->device_payload);
 
     const char *tok = NULL;
     assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_OK);
@@ -800,8 +822,87 @@ static void test_wipeout_406_session_intact(void **state)
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-SYS-022 — EHEM_WIPE_FACTORY sends exactly
+ * {"wipeout":"factory"} to config with scope system:config and a bearer; the
+ * empty 200 drops the session; 400 / 403 / 409 → ARG / SCOPE_DENIED / STATE
+ * with the session intact; a 403 names the declared scope system:config. */
+static void test_wipeout_factory_body(void **state)
+{
+    (void)state;
+    wipeout_200_drops_session(EHEM_WIPE_FACTORY, "{\"wipeout\":\"factory\"}");
+    wipeout_refused_session_intact(EHEM_WIPE_FACTORY, 400, EHEM_ERR_ARG);
+    wipeout_refused_session_intact(EHEM_WIPE_FACTORY, 403, EHEM_ERR_SCOPE_DENIED);
+    wipeout_refused_session_intact(EHEM_WIPE_FACTORY, 409, EHEM_ERR_STATE);
+
+    /* The scope: a 403 names the declared system:config. */
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "wpf403");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_system_wipeout(ctx, EHEM_WIPE_FACTORY),
+                     EHEM_ERR_SCOPE_DENIED);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'system:config'"));
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        "{\"wipeout\":\"factory\"}");
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-014 — firmware 1.3.1 refuses `false` / another string
+ * with 400 (1.2.2: 406): an empty 400 → ARG with http_status 400, the
+ * session intact (the 1.x test_wipeout_406_session_intact). */
+static void test_wipeout_400_refused(void **state)
+{
+    (void)state;
+    wipeout_refused_session_intact(EHEM_WIPE_CLASSIC, 400, EHEM_ERR_ARG);
+}
+
+/* verifies: REQ-SYS-014, REQ-SYS-022 — a mode other than the two values →
+ * ARG with zero transport calls (no login either), http_status 0, the mode
+ * named; the context's previous error is not left behind. */
+static void test_wipeout_bad_mode(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+
+    /* Zero requests: no login, no POST. */
+    assert_int_equal(ehem_system_wipeout(ctx, (ehem_wipe_mode)2), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "unknown mode 2"));
+    assert_int_equal(ehem_system_wipeout(ctx, (ehem_wipe_mode)-1), EHEM_ERR_ARG);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "unknown mode -1"));
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+    assert_int_equal(ehem_system_wipeout(NULL, EHEM_WIPE_CLASSIC), EHEM_ERR_ARG);
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    /* A refused wipe leaves its 409 (and payload) on the context; the next
+     * bad-mode call replaces it with its own ARG, still with no request. */
+    push_login(fake, "wpbad");                                  /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409,
+        "{\"error\":\"busy\"}"), 0);                            /* req 2 */
+    assert_int_equal(ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(ehem_last_error(ctx)->device_payload);
+    assert_int_equal(ehem_system_wipeout(ctx, (ehem_wipe_mode)7), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_null(ehem_last_error(ctx)->device_payload);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "unknown mode 7"));
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 /* 403: scope/role refused (the firmware also rejects a mobile bearer here —
- * sub must be "U" or "M") → SCOPE_DENIED, session intact. */
+ * role U / M only) → SCOPE_DENIED naming the declared scope, session intact.
+ * verifies: REQ-SYS-014 */
 static void test_wipeout_403(void **state)
 {
     (void)state;
@@ -814,13 +915,140 @@ static void test_wipeout_403(void **state)
         "{\"error\":\"forbidden\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    assert_int_equal(ehem_system_wipeout(ctx), EHEM_ERR_SCOPE_DENIED);
+    assert_int_equal(ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC),
+                     EHEM_ERR_SCOPE_DENIED);
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'system:config'"));
 
     const char *tok = NULL;
     assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_OK);
     assert_int_equal((int)fake_transport_request_count(fake), 3);
 
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-014 — busy (software install / disk format): 409 →
+ * STATE with the session intact. */
+static void test_wipeout_409_state(void **state)
+{
+    (void)state;
+    wipeout_refused_session_intact(EHEM_WIPE_CLASSIC, 409, EHEM_ERR_STATE);
+}
+
+/* verifies: REQ-SYS-014 — a 401 follows the shared rule: the cache entry is
+ * dropped, one re-acquisition, one resend of the same body; a second 401 →
+ * AUTH_FAILED (the session is not wiped on a failure). */
+static void test_wipeout_401_reacquire(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "wp401a");                                 /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);  /* 2 */
+    push_login(fake, "wp401b");                                 /* req 3,4 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);  /* 5 */
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC),
+                     EHEM_ERR_AUTH_FAILED);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 401);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        "{\"wipeout\":true}");
+    assert_string_equal((const char *)fake_transport_request(fake, 5)->body,
+                        "{\"wipeout\":true}");
+    assert_int_equal(fake_transport_request(fake, 5)->fresh_connection, 1);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-014, REQ-SYS-022 — on an http:// context both wipes are
+ * sent (REQ-NET-007 refuses only /api/keymgmt/ and /api/crypto/ there): the
+ * login and the config POST go out, the empty 200 → OK. */
+static void test_wipeout_over_http(void **state)
+{
+    (void)state;
+    const ehem_wipe_mode modes[2] = { EHEM_WIPE_CLASSIC, EHEM_WIPE_FACTORY };
+    const char *bodies[2] = { "{\"wipeout\":true}", "{\"wipeout\":\"factory\"}" };
+    size_t i;
+
+    for (i = 0; i < 2; i++) {
+        ehem_options opts;
+        ehem_ctx *ctx = NULL;
+
+        set_now(EJWT_FX_NOW);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        ehem_options_init(&opts);
+        opts.transport = fake;
+        assert_int_equal(ehem_ctx_create("http://192.168.7.1", &opts, &ctx),
+                         EHEM_OK);
+        assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+        push_login(fake, "wphttp");
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+
+        assert_int_equal(ehem_system_wipeout(ctx, modes[i]), EHEM_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 3);
+        assert_string_equal(fake_transport_request(fake, 1)->path,
+                            "/api/auth/token");
+        assert_string_equal(fake_transport_request(fake, 2)->path,
+                            "/api/system/config");
+        assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                            bodies[i]);
+
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+}
+
+/* verifies: REQ-SYS-014, REQ-SYS-022 — only the firmware's 200 is an accepted
+ * wipe ("on a 200 reply"): an empty 204 for either mode, a 202 or 201 with a
+ * body → PROTOCOL "unexpected HTTP <n>" with that status (the body kept as
+ * the payload), the session — cached token and credential — intact. */
+static void test_wipeout_other_2xx(void **state)
+{
+    (void)state;
+    static const struct {
+        long        status;
+        const char *body;
+    } rows[] = {
+        { 202, "{\"wipeout\":true}" },
+        { 201, "{}" },
+    };
+    size_t i;
+
+    wipeout_refused_session_intact(EHEM_WIPE_CLASSIC, 204, EHEM_ERR_PROTOCOL);
+    wipeout_refused_session_intact(EHEM_WIPE_FACTORY, 204, EHEM_ERR_PROTOCOL);
+
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "wp2xx");                                  /* req 0,1 */
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+                                                      rows[i].status,
+                                                      rows[i].body), 0);
+    }
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        char want[64];
+        assert_int_equal(ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC),
+                         EHEM_ERR_PROTOCOL);
+        assert_int_equal(ehem_last_error(ctx)->http_status, rows[i].status);
+        snprintf(want, sizeof want, "unexpected HTTP %ld", rows[i].status);
+        assert_non_null(strstr(ehem_last_error(ctx)->message, want));
+        assert_non_null(ehem_last_error(ctx)->device_payload);
+        assert_string_equal(ehem_last_error(ctx)->device_payload, rows[i].body);
+    }
+    /* One login for both POSTs, and the session still serves a token. */
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -1171,9 +1399,16 @@ int main(void)
         cmocka_unit_test(test_install_cert_409_and_500),
         cmocka_unit_test(test_reboot_empty_200_drops_cache),
         cmocka_unit_test(test_reboot_403),
+        /* REQ-SYS-014 / REQ-SYS-022: the two wipe modes. */
         cmocka_unit_test(test_wipeout_200_drops_session),
-        cmocka_unit_test(test_wipeout_406_session_intact),
+        cmocka_unit_test(test_wipeout_factory_body),
+        cmocka_unit_test(test_wipeout_400_refused),
+        cmocka_unit_test(test_wipeout_bad_mode),
         cmocka_unit_test(test_wipeout_403),
+        cmocka_unit_test(test_wipeout_409_state),
+        cmocka_unit_test(test_wipeout_401_reacquire),
+        cmocka_unit_test(test_wipeout_over_http),
+        cmocka_unit_test(test_wipeout_other_2xx),
         /* REQ-SYS-007: selftest. */
         cmocka_unit_test(test_selftest_full_shape),
         cmocka_unit_test(test_selftest_minimal_and_missing),

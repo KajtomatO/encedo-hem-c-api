@@ -183,7 +183,9 @@ match with an empty 200, so a search 404 is a route mismatch and reads
 | the login challenge (`GET /api/auth/token`) | 409 → `EHEM_ERR_STATE` with the detail "device not initialised, or busy (software install / disk format after init)" | REQ-AUTH-003 |
 | `ehem_device_init` | each precondition status explained in the detail; the rc is the table's | REQ-AUTH-011 |
 | `ehem_ext_validate` | each status explained in the detail; the rc is the table's — 401 → `EHEM_ERR_AUTH_FAILED` "reply rejected" (its JWT, or its jti unknown / spent / older than 24 h) after the shared path's one re-login and resend, 409 → `EHEM_ERR_STATE` "authenticator key already paired, key storage full or not ready, or the device is busy / not initialised / in a self-test failure state", 406 → `EHEM_ERR_DEVICE` "storing the authenticator key failed", 400 → `EHEM_ERR_ARG` "reply rejected (pid, label, epk claim or authenticator key)" with the note that a bad `epk` claim is found after the key was stored, 500 → `EHEM_ERR_DEVICE` (the key may be stored) | REQ-AUTH-006 |
-| `ehem_key_delete`, `ehem_key_update`, `ehem_system_reboot` / `_shutdown` / `_wipeout`, the storage calls | an empty 200 → `EHEM_OK` (not a status remap — the shared path reads an empty 2xx body as `EHEM_ERR_PROTOCOL` / 200) | each binding's REQ |
+| `ehem_key_delete`, `ehem_key_update`, `ehem_system_reboot` / `_shutdown`, the storage calls | an empty 200 → `EHEM_OK` (not a status remap — the shared path reads an empty 2xx body as `EHEM_ERR_PROTOCOL` / 200) | each binding's REQ |
+| `ehem_system_wipeout` | a 200, with or without a body → `EHEM_OK` (the session dropped); another 2xx → `EHEM_ERR_PROTOCOL` "unexpected HTTP", the session kept — read through the SDK's internal empty-2xx request variant; the plain shared path still reads an empty 2xx as `EHEM_ERR_PROTOCOL` | REQ-SYS-014 |
+| `ehem_system_defrag_start` | 202 → `EHEM_OK`, `started` true, with or without a body (a report it cannot read is tolerated: `*out` NULL); 200 → `EHEM_OK`, `started` false, empty or — with `out` set — a readable report; a 200 whose report is unreadable (with `out` set) or another 2xx → `EHEM_ERR_PROTOCOL` (the same internal variant) | REQ-SYS-017 |
 
 The **verify calls** read the 200 body instead (REQ-OPS-003, REQ-OPS-005,
 REQ-OPS-008): `ehem_verify`, `ehem_hmac_verify` and `ehem_mldsa_verify`
@@ -195,8 +197,15 @@ exactly one JSON object (trailing data included) — fail closed. Their
 non-2xx statuses follow the table above without a remap.
 
 A binding may add detail text to a row (in 2.0 the raw-ECDH policy 403,
-the `auth/init` 409 cause, the `defrag/check` / `start` 503) without
-changing the row's `ehem_rc`.
+the `auth/init` 409 cause, the `defrag/check` / `start` 503 — "device has
+not enough free RAM for the reclaim check now (retry later), or it is
+remotely locked" — and the `defrag/start` 409 that carries the reclaim
+report — "reclaim refused: <n> records fail the record check", the report
+kept in `device_payload`) without changing the row's `ehem_rc`. The two
+reclaim details belong to the route's own reply: a 503 or 409 that already
+answers the bearer acquisition (the login challenge of a soft-bricked or
+busy device) keeps that request's detail — the soft-brick row of the table,
+the login challenge's 409 row.
 
 **Device request limits** (REQ-NET-007). Two device rules are deterministic,
 so the SDK checks them before it acquires a token or sends anything, and
@@ -524,6 +533,35 @@ field. Every `ehem_system_version()` reply carries the same parsed numbers
 live test suite's own firmware gate is stricter — 1.3.x only
 (tests/README.md).
 
+**Upgrading a device to firmware 1.3.1** (REQ-SYS-014). Firmware 1.3.1
+cannot read a key storage written by an earlier firmware — its own master
+key, a 32-bit type field and a CRC32 record check; there is no migration —
+so after the upgrade the stored keys, the TLS key and certificate included,
+are unreadable and the device serves no HTTPS. The configuration (the user
+key) still reads, so the way back is a wipe over plain HTTP and a new
+initialisation:
+
+1. create a context on the device's `http://` URL and `ehem_login()` with
+   the existing passphrase — the login and `POST /api/system/config` are
+   not TLS-only (REQ-NET-007 refuses only `/api/keymgmt/` and
+   `/api/crypto/` on an `http://` context);
+2. `ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC)` — 1.3.1 accepts it in a
+   failure (FLS) state too (not under a remote lock or soft brick: the
+   passphrase login, or every request, is refused there until the next
+   power-up); the device answers 200, wipes ~2 s later and restarts
+   uninitialised (`EHEM_WIPE_FACTORY` also formats a PPA's internal disk,
+   web UI included — only for a change of owner or a device in a bad
+   state);
+3. `ehem_system_checkin()` when the device clock is unset, then
+   `ehem_device_init()` with the new personalisation (a PPA formats its
+   disks afterwards and answers 409 until `ehem_system_status()` `format`
+   reads `done`);
+4. HTTPS: a PPA's classic wipe keeps the `/tmp` TLS files, which serve
+   HTTPS only while the device is uninitialised; after the init it loads
+   its TLS material from the key storage, which is empty — restore it with
+   `ehem_tls_recover()` over the `http://` URL and reboot
+   (`ehem_system_reboot()`).
+
 ## Migrating from 1.x
 
 2.0.0 is a major version: the HEM firmware 1.3.x API changes public
@@ -565,6 +603,9 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_system_config_install_cert()` input | `crt_b64` sent as given — firmware 1.3.x demands strict base64 for `crt`, so a line-wrapped chain (the check-in's `newcrt` may be one) would be its 400 | every CR, LF and space removed, then strict standard base64 required (padded, canonical) — otherwise `EHEM_ERR_ARG`, `http_status` 0, nothing sent | Pass the harvested `newcrt_chain` unchanged; other input must be padded standard base64 |
 | `ehem_system_config_install_cert()` refusals | a 400 carried the validator's payload in `device_payload`; 409 = an install in progress | a 400 arrives with an EMPTY body (`device_payload` NULL): not a certificate, issued for another host name, not matching the stored key, or no stored TLS key; 409 = busy (software install, PPA disk format) or a concurrent configuration save (`{"updated":false}`, the certificate stays imported) → `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE` | Report the cause from the call's documentation, not from the payload; repeat after a 409 |
 | `ehem_cert_inspect()` input | lenient base64 (unpadded or non-canonical accepted; a line break refused) | CR, LF and space removed, then strict base64 — the same reading as the install: an unpadded or non-canonical string is `EHEM_ERR_PROTOCOL` | Pass chains in the form the device accepts |
+| `ehem_system_wipeout()` signature | `ehem_system_wipeout(ctx)` — always `{"wipeout":true}` | `ehem_system_wipeout(ctx, ehem_wipe_mode mode)`: `EHEM_WIPE_CLASSIC` (0) sends the 1.x body `{"wipeout":true}`, the new `EHEM_WIPE_FACTORY` (1) sends `{"wipeout":"factory"}` (the classic wipe plus, on a PPA, a format of the internal disk — the web UI and the `/tmp` TLS files go); any other value → `EHEM_ERR_ARG`, `http_status` 0, nothing sent. The symbol name is unchanged — the name-only export gate cannot see this break; the SONAME bump does | Pass `EHEM_WIPE_CLASSIC` (a 1.x call does not compile against the 2.0 header). encedo-hem-tool's `wipe-device` changes the same way and can offer the factory wipe for a change of owner |
+| `ehem_system_wipeout()` refusal and effects | a refused value was firmware 1.2.2's 406 (the `wipeout:false` sentinel) → `EHEM_ERR_DEVICE`; the 1.2.2 wipe emptied a PPA's `/tmp`, so the device was HTTP-only right after it | a refused value (`false`, another string — the SDK sends neither) is 400 → `EHEM_ERR_ARG`, `http_status` 400, the session kept; 409 → `EHEM_ERR_STATE`; firmware 1.3.1 wipes in a failure (FLS) state (a remote lock refuses the passphrase login and a soft brick every request until power-up) and over `http://`; only its 200 is a success (another 2xx → `EHEM_ERR_PROTOCOL`, session kept); a PPA's classic wipe keeps `/tmp`: HTTPS answers until the re-initialisation, after which `ehem_tls_recover()` restores it | Read a wipe refusal from `EHEM_ERR_ARG` / `EHEM_ERR_STATE`; follow the [1.3.1 upgrade procedure](#firmware-compatibility) after a firmware upgrade |
+| Key-storage reclaim | not bound (firmware 1.2.2 had no reclaim) | new `ehem_system_defrag_check()` (the dry-run report `ehem_defrag_report`, free with `ehem_defrag_report_free()`) and `ehem_system_defrag_start()` (`started`: 202 → the reclaim is requested and the device reboots, the token cache dropped; 200 → nothing to reclaim; a 409 with the report → `EHEM_ERR_STATE`) | On long-lived devices whose deleted-record count grows, read the report and request the reclaim in a maintenance window — it reboots the device for every user |
 | Verify result: `ehem_verify`, `ehem_hmac_verify`, `ehem_mldsa_verify` | `EHEM_OK` for an empty 200 (firmware 1.2.2's "valid"); an invalid signature or MAC was the device's 406 → `EHEM_ERR_DEVICE` (ML-DSA: a raw crypto code in the status line → `EHEM_ERR_DEVICE`); against firmware 1.3.x the 1.x binding returns `EHEM_OK` for **every** 200, `{"verified": false}` included — it accepts forged signatures there | `EHEM_OK` only for `{"verified": true}`; `{"verified": false}` → `EHEM_ERR_VERIFY_FAILED`, `http_status` 200 ("signature not valid", "MAC does not match"; ML-DSA: "… or not the key's signature size, or the device could not run the check"); any other 200 → `EHEM_ERR_PROTOCOL`; a malformed request → `EHEM_ERR_ARG` (400). `ehem_verify`, `ehem_mldsa_verify`: a kid the device does not hold → `EHEM_ERR_NOT_FOUND` (404; was one 406 with "invalid"), a key (or, for `ehem_verify`, an `alg`) that does not fit → `EHEM_ERR_ARG` (400). `ehem_hmac_verify`, mode 0: a kid the device does not hold or an AES / `SHA1` key → `EHEM_ERR_NOT_FOUND` (404), an asymmetric key → `false` → `EHEM_ERR_VERIFY_FAILED`; modes 1 / 2: every key or ECDH failure, an unknown `kid` / `ext_kid` included → `false` → `EHEM_ERR_VERIFY_FAILED` | Treat `EHEM_ERR_VERIFY_FAILED` as "signature / MAC invalid" (PKCS#11 `CKR_SIGNATURE_INVALID`) and stop reading `EHEM_ERR_DEVICE` as "invalid"; keep accepting only `EHEM_OK`. A 1.x consumer that maps only `EHEM_OK` to "valid" stays fail closed, but reports a rejected signature as an error. For `ehem_hmac_verify` in the ECDH-derived modes (and for an asymmetric kid in mode 0) `EHEM_ERR_VERIFY_FAILED` also covers "no MAC could be computed" |
 | `ehem_encrypt()` / `ehem_decrypt()` signatures | the ECDH-derived inputs as five positional parameters after `aad`: `ext_kid, pubkey, pubkey_len, hkdf_ctx, hkdf_ctx_len` (decrypt: 17 parameters) | one `const ehem_derive_args *derive` in their place — NULL = the stored key (mode 0), non-NULL = `{ext_kid, pubkey, pubkey_len, hkdf_ctx, hkdf_ctx_len, hkdf_salt, hkdf_salt_len}`; `ehem_derive_args` has no `abi_size` (its layout is fixed for 2.x) | Replace `NULL, NULL, 0, NULL, 0` by `NULL`; for a derived key zero an `ehem_derive_args`, set exactly one peer and the HKDF inputs, pass its address. encedo-hem-tool and encedo-pkcs11 callers of the two functions change the same way |
 | ECDH-derived cipher key (modes 1 / 2) | HKDF-SHA256(Z, no salt, info `"encedo-aes"` ‖ ctx) on firmware 1.2.2, the context sent as `ctx` — which firmware 1.3.x ignores as an unknown field, so a 1.x binding against 1.3.x derives the key without the context and a decrypt with any context succeeds; context ≤ 64 B (`EHEM_CIPHER_HKDF_CTX_MAX`) | sent as `hkdf_ctx` (1..`EHEM_HKDF_CTX_MAX` = 128 B, the reserved prefix `encedo-` refused locally) plus the new `hkdf_salt` (1..`EHEM_HKDF_SALT_MAX` = 128 B); key = HKDF-SHA512(Z, `hkdf_salt` or none, `"encedo-encrypt:v1:<alg lowercase>:"` ‖ `hkdf_ctx`, 16 / 24 / 32 B, 32 for ChaCha20-Poly1305); `EHEM_CIPHER_HKDF_CTX_MAX` **removed** (`ehem_wrap()` / `ehem_unwrap()` take up to `EHEM_HKDF_CTX_MAX` too) | Ciphertexts made under a 1.2.2-derived key do not decrypt on 1.3.x (the 1.2.2 key storage is not readable by 1.3.x either, OAS 452-463): re-encrypt. A peer that computes the key itself switches to HKDF-SHA512 with the per-alg label and the same salt |
@@ -697,7 +738,9 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_system_config_install_cert`, `ehem_cert_install_info`, `ehem_cert_install_free` | install a TLS certificate (chain canonicalised — CR / LF / space removed, strict base64 else `EHEM_ERR_ARG` with no I/O; reboot required to load it) |
 | `ehem_tls_recover`, `EHEM_DEFAULT_REGISTER_URL` | full TLS restoration via the provisioning cloud (post-wipe) |
 | `ehem_system_reboot` | reboot (drops the token cache) |
-| `ehem_system_wipeout` | factory reset — IRREVERSIBLE: erases config, keys, logs and TLS material; drops the session (attended-only verification) |
+| `ehem_system_wipeout`, `ehem_wipe_mode` (`EHEM_WIPE_CLASSIC`, `EHEM_WIPE_FACTORY`) | device wipe — IRREVERSIBLE: `EHEM_WIPE_CLASSIC` (`{"wipeout":true}`) erases the configuration and the key storage — the device restarts uninitialised, a PPA keeps its `/tmp` TLS files and web UI (HTTPS until the re-initialisation, then `ehem_tls_recover`); `EHEM_WIPE_FACTORY` (`{"wipeout":"factory"}`) also formats a PPA's internal disk (web UI, `/tmp` TLS files, logs; EPA: as classic). Works in a failure (FLS) state — not under a remote lock or soft brick, which refuse the passphrase login or every request until power-up — and over `http://` (the [1.3.1 upgrade procedure](#firmware-compatibility)); 400 → `EHEM_ERR_ARG`; drops the session; attended-only verification |
+| `ehem_system_defrag_check`, `ehem_defrag_report`, `ehem_defrag_report_free` | the key-storage reclaim report (dry run: nothing written; holds the key-storage lock, ~144 KB of device heap): `keys`, `deleted`, `invalid`, `reclaimable` required, the other numbers -1 when absent (`broken` / `broken_size` since 1.3.1), `reserved` `idle` / `ours` / `erased` / `foreign`; `reclaimable` = no invalid records and duplicates or a feasible plan (at least 8 KB gain; any gain with broken ranges); `keystore` `"broken"` in `ehem_system_status` points here; 503 → `EHEM_ERR_STATE` "not enough free RAM … (retry later)" |
+| `ehem_system_defrag_start` | request the reclaim — DISRUPTIVE: 202 → `EHEM_OK`, `started` true, the device reboots and rewrites the key storage at boot (keys keep their KIDs, labels and material; keys in broken ranges are lost), the token cache dropped; 200 → `started` false (nothing to reclaim); a 409 with the report → `EHEM_ERR_STATE`, the report in `device_payload` ("reclaim refused: <n> records fail the record check"); an empty 409 (FLS state, busy, not initialised) → `EHEM_ERR_STATE` |
 | `ehem_system_selftest`, `ehem_selftest_info`, `ehem_selftest_free` | self-test battery + key-repo statistics |
 | `ehem_system_attestation`, `ehem_attestation_info`, `ehem_attestation_free` | ATECC attestation material (PPA builds) |
 | `ehem_system_shutdown` | stop network/USB — recovery is a PHYSICAL power-cycle |

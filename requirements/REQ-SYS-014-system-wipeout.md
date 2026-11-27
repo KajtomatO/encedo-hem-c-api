@@ -38,9 +38,16 @@ Device facts (fw 1.3.1, `api_system.c`; OAS 2155-2168, 2230-2241,
   once more (`:1619-1620`). A mobile- or authenticator-acquired bearer
   (`sub` = base64(kid), REQ-AUTH-007) is rejected with 403 →
   `EHEM_ERR_SCOPE_DENIED`; the binding needs a passphrase session.
-- **No FLS check** (1.3.1, DEV-519): the wipe works in any FLS state,
+- **No FLS check** (1.3.1, DEV-519): the handler wipes in any FLS state,
   remote lock included — the way out of a lasting FLS state (OAS
-  2163-2168). **Plain HTTP works:** `auth/token` and `POST
+  2163-2168). Through this SDK two FLS states stay out of reach (a
+  clarification found at STEP-M14-250, no meaning change): under a remote
+  lock (FLS 0x40, check-in action `L`) the device refuses the user
+  (passphrase) login with 401 until the next power-up — which also ends the
+  lock — and only a master login, which the SDK does not offer, gets a
+  token (OAS 710-711, 1918-1922; `api_auth.c:436`); under a remote soft
+  brick (0x80) the dispatcher answers every request but the check-in with
+  503 (OAS 2167-2168). **Plain HTTP works:** `auth/token` and `POST
   /api/system/config` are not TLS-only (OAS 289-296), and REQ-NET-007 does
   not refuse them — after the upgrade to 1.3.1, whose key storage format
   cannot read the old storage (TLS key included, so no HTTPS), this is the
@@ -86,24 +93,56 @@ storage, and is wiped over `http://` before it is initialised again (OAS
 wipe-over-plain-http item), and the attended run proves it.
 
 **Acceptance criteria:**
-- [ ] Rev 3 (unit, tests/unit/test_config.c): `EHEM_WIPE_CLASSIC` sends
+- [x] Rev 3 (unit, tests/unit/test_config.c): `EHEM_WIPE_CLASSIC` sends
       exactly `{"wipeout":true}` with scope `system:config` and a bearer;
       200 (empty body) → `EHEM_OK` and the token cache + retained
       credential are dropped (a following authenticated call needs
       `ehem_login` again); `mode` 2 and −1 → `EHEM_ERR_ARG` with zero
-      transport calls.
-- [ ] Rev 3 (unit): 400 → `EHEM_ERR_ARG` with the session intact (the 1.x
+      transport calls. — 2026-11-27 (STEP-M14-250): tests/unit/test_config.c
+      (37/37) `test_wipeout_200_drops_session` (one POST to
+      `/api/system/config`, body exactly `{"wipeout":true}` — length
+      asserted — with an Authorization header; a clean success state;
+      afterwards `ehem_auth_ensure_token` → AUTH_EXPIRED with no request),
+      the scope named in the 403 detail ("declared scope
+      'system:config'", `test_wipeout_403`), `test_wipeout_bad_mode`
+      (modes 2, −1 and 7 → ARG / `http_status` 0 naming the mode, zero
+      requests — no login either; a NULL ctx → ARG; a previous 409 and
+      its payload replaced); "on a 200 reply" held to the letter:
+      `test_wipeout_other_2xx` (an empty 204 for either mode, a 202 or
+      201 with a body → PROTOCOL "unexpected HTTP <n>" with that status
+      and the body as the payload, the session and credential kept).
+- [x] Rev 3 (unit): 400 → `EHEM_ERR_ARG` with the session intact (the 1.x
       `test_wipeout_406_session_intact` becomes a 400 case); 403 →
       `EHEM_ERR_SCOPE_DENIED`; 409 → `EHEM_ERR_STATE`; 401 follows the
       shared re-acquire + `EHEM_ERR_AUTH_FAILED` rule; on an `http://`
-      context the request is sent (no REQ-NET-007 refusal).
-- [ ] Rev 3: include/ehem/system.h documents the new signature, both
+      context the request is sent (no REQ-NET-007 refusal). — 2026-11-27:
+      `test_wipeout_400_refused` (ARG / 400, no payload, the cached token
+      reused afterwards), `test_wipeout_403`, `test_wipeout_409_state`
+      (STATE / 409, session intact), `test_wipeout_401_reacquire` (401 →
+      one re-acquisition and one resend of the same body on a fresh
+      connection → AUTH_FAILED / 401, 6 requests),
+      `test_wipeout_over_http` (an `http://` context: login + the config
+      POST sent for both modes, 200 → OK); test_status_map
+      `test_http_context_tls_only_paths` (the wipeout POST sent on an
+      `http://` context, 9/9).
+- [x] Rev 3: include/ehem/system.h documents the new signature, both
       modes, the 1.3.1 consequences (uninitialised; a PPA keeps HTTPS from
       `/tmp` until the re-initialisation, then `ehem_tls_recover`; works in
       FLS and over `http://`; `false` / other values 400) and points at
       `ehem_device_init` (REQ-AUTH-011) and `ehem_tls_recover`
       (REQ-SYS-013); docs/API-GUIDE.md describes the 1.3.1 upgrade
       procedure and lists the signature change in "Migrating from 1.x".
+      — 2026-11-27: system.h `ehem_wipe_mode` and the rewritten
+      `ehem_system_wipeout` comment (the two bodies, what each erases,
+      `/tmp` kept on a classic PPA wipe, HTTPS before / after the
+      re-initialisation, `ehem_tls_recover`, `ehem_device_init`,
+      `ehem_system_checkin`, FLS and `http://`, 400 / 403 / 409, the
+      session drop; `implements: REQ-SYS-014, REQ-SYS-022`); the
+      `ehem_tls_recover` comment corrected; API-GUIDE "Upgrading a
+      device to firmware 1.3.1" (wipe over `http://`, check-in, init,
+      `ehem_tls_recover`), the `ehem_system_wipeout` index row
+      rewritten, two "Migrating from 1.x" rows (the signature; 406 → 400
+      `EHEM_ERR_ARG` and the 1.3.1 effects).
 - [ ] Attended-only (REQ-TEST-007): no file under `tests/integration/` or
       `tests/disruptive/` calls `ehem_system_wipeout` (grep at the RC gate
       STEP-M14-300).
@@ -116,7 +155,14 @@ wipe-over-plain-http item), and the attended run proves it.
       /api/auth/init` returns a challenge; whether HTTPS answers before
       the re-initialisation; the clock state) — on the physical device
       after its 1.3.1 upgrade the wipe runs over `http://` against the
-      unreadable key storage.
+      unreadable key storage. *(2026-11-27, STEP-M14-250: open — attended
+      run by the lead (session grant) or STEP-M14-310. No agent run of
+      this step had the user's wipe grant (lead decision L14), so the
+      virtual HEM was not wiped; the ready-to-run attended sequence
+      (preflight → classic wipe → observe incl. the `auth/init` challenge
+      and HTTPS over https / http:// → check-in → re-init with the same
+      passphrase after STEP-M14-140 → verify) is the step's scratch
+      script attended_wipe.sh, handed to the lead.)*
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): the body is exactly `{"wipeout":true}`,

@@ -77,6 +77,9 @@ that acts on it.
 | 2026-11-27 | `POST /api/keymgmt/derive` — the KDF, the IKM forms, the stored key | 5142-5162, 11576-11636 | IKM = the full ECDH Z of `kid` and `ext_kid` / `pubkey`, or — neither field — the secret of an HMAC SHA2 parent; key = HKDF-SHA512(salt = `hkdf_salt` or none, IKM, info `encedo-derive:v1:<target lowercase>`); SECP* targets reduce L + 8 bytes to a scalar, every other target is the output as is; the KID follows the stored material | `v1.3.1-sim` (`test_derive_live`, the wolfSSL and the OpenSSL reference): **byte-exact for every class checked** — a SHA2-256 key from a CURVE25519 parent and a local X25519 public key, without and with a 16-byte salt (the device's HMAC equals the local HMAC-SHA256 keyed with the local HKDF output; KID = the first 16 bytes of SHA-1 of that output); a SHA2-256 child of an HMAC SHA2-256 parent (itself derived, so its secret is known locally) with no peer and a salt; an AES256 key by `ext_kid` (the local public key imported) — KID = SHA-1 of the output, and the same derive by `pubkey` then answers 409 (the same IKM); a CURVE25519 target whose public key equals X25519(output, 9) and whose KID is SHA-1 of it; a SHA1 target (20 B) whose KID is SHA-1 of the output; a salt changes the key. Derived types (get): `PKEY,ECDH,CURVE25519`, `SHA1` (no flag), `PKEY,ExDSA,SECP256R1` / `…SECP384R1` / `…SECP521R1` / `…SECP256K1` (mode `ExDSA`) — never `ATT`. A failure-injection copy (info `…:v2:`) failed all five byte-exact functions | pending | Matches the OAS; baseline root cause 9 closed — the 1.2.2 "not reproducible" finding no longer holds (REQ-KEY-009 rev 4). `ehem_key_derive` takes `ehem_key_derive_params` (at most one peer, `hkdf_salt` 1..128 B). |
 | 2026-11-27 | `POST /api/keymgmt/derive` — SECP* targets and deriving a key twice | 5158, 5170-5171, 5273-5277 | SECP*: L + 8 bytes reduced to a scalar in [1, n - 1] (FIPS 186-5 A.2.1); deriving the same key twice gives the same KID → 409 | `v1.3.1-sim`: SECP256R1 / SECP384R1 / SECP521R1 / SECP256K1 from an X25519 agreement (a 32-byte Z — SECP521R1 included, which firmware 1.2.2 refused with 406) with a salt and mode `ExDSA`: 33 / 49 / 67 / 33-byte points, KID = SHA-1 of the point; the second identical derive (another label) → 409; after a delete the same derive gives the same KID and point again (no dedup across a delete, as for import); an AES128 derive twice → 409. The SECP* scalar itself is not checked (the test shim has no scalar · G) | pending | Determinism only for SECP* targets (REQ-KEY-009); 409 → `EHEM_ERR_STATE` (decision D2). |
 | 2026-11-27 | `POST /api/keymgmt/derive` — refusals and the scope | 5147-5153, 5174-5183, 5240-5277 | an `HPKE`-only parent and a peerless parent that is not an HMAC SHA2 key → 406; an ML-KEM / ML-DSA / unknown target and `HPKE` with a non-HPKE target → 400 after the IKM; scope `keymgmt:derive` or `keymgmt:gen` | `v1.3.1-sim`: a CURVE25519 `HPKE` parent → 406; a SHA3-256 parent with no peer → 406; a CURVE25519 parent with no peer → 406; target `MLKEM768` → 400; mode `HPKE` with target `AES256` → 400; the exact scope `keymgmt:derive` (internal request path) → 200 | pending | Matches the OAS: 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE` through the table; the SDK keeps `keymgmt:gen` (shared with create). |
+| 2026-11-27 | `GET /api/system/defrag/check` (new in 1.3.0) — the reclaim report | 3946-4014, 11169-11216 | a dry run of the reclaim plan: nothing written, not audited; 200 with the `SystemOpsDefragReport`, all eleven members required (11172) — `used`, `keys`, `deleted`, `deleted_size`, `invalid`, `duplicates`, `reclaimable`, `reclaimable_size`, `broken`, `broken_size` (1.3.1, DEV-521), `reserved` `idle` / `ours` / `erased` / `foreign`; scope exactly `system:config` | `v1.3.1-sim` (`test_defrag_live` alone, 12:56Z, through the 2.0 SDK): served; 200 with all eleven members — `used` 1158480, `keys` 2 (the module's two system records), `deleted` 2141, `deleted_size` 1158116, `invalid` 0, `duplicates` 0, `reclaimable` true, `reclaimable_size` 1158116 (= `deleted_size`: every hole reclaimable), `broken` 0, `broken_size` 0, `reserved` `idle`; a second call at once returned the same counters (the dry run writes nothing) — as the OAS | pending | Matches the OAS. `ehem_system_defrag_check` returns the typed `ehem_defrag_report`; the SDK requires only `keys` / `deleted` / `invalid` / `reclaimable` (tolerant parse, REQ-SYS-016, STEP-M14-250). Its 409 / 503 / 403 / 500 are unit-proven only (not provokable on demand on a shared module). |
+| 2026-11-27 | `GET /api/system/defrag/start` (new in 1.3.0) — the reclaim request | 216-221, 300-309, 4016-4115 | 202 with the report and `Connection: close` when a reclaim is feasible, a restart about 2 s later and the reclaim at boot — every record keeps its KID, label and key material (broken ranges excepted); 200 with the report when nothing is reclaimable; 409 with the report when `invalid` > 0; every bearer dies with the reboot | `v1.3.1-sim` (`test_defrag_start_live`, label `disruptive`, run with `EHEM_ALLOW_DISRUPTIVE=1` at 12:56Z and once more at 13:54Z after the review fixes — the same outcome both times; the 12:56Z figures here): with `reclaimable` true (an `EHEMTEST` AES256 key created first: `keys` 3, `deleted` 2141) → 202 with the report (the check's counters) → `started` true; the first status probe (sent ≥ 1 s after the reply) already answered from a new instance — uptime 1, no unreachable gap seen: the sim restarts within about a second and boots at once; status afterwards `fls_state` 0, no `defrag`, no `keystore`; the report afterwards `used` 524, `keys` 3, `deleted` 0, `deleted_size` 0, `reclaimable` false, `reclaimable_size` 0, `reserved` `idle`; the `EHEMTEST` key listed with the same KID and label; the context re-logged-in transparently after the dropped token cache — as the OAS. Not provoked: the 200 (nothing to reclaim — the module had just been reclaimable), the 409 with a report (no CRC-failed record), a repeated 202 while pending | pending | Matches the OAS. `ehem_system_defrag_start(ctx, &started, &out)`: 202 → `EHEM_OK`, `started` true, the token cache dropped; 200 → `started` false; 409 with the report → `EHEM_ERR_STATE`, the report in `device_payload` (unit-proven); the live test waits for a NEW instance (a smaller uptime or a gap), never for a fixed delay (REQ-SYS-017, STEP-M14-250). |
+| 2026-11-27 | key-store churn after the reclaim (baseline N8) | 4069, 11198-11204 | a reclaim is feasible from a gain of 8 KB | `v1.3.1-sim`: the reclaim took `deleted` from 2141 to 0 (`used` 1158480 → 524 B); the next full integration run (13:16-13:25Z) found `deleted` 1 at its fourth binary, and a report right after it `deleted` 127, `deleted_size` 71272, `reclaimable` true again, `keys` 2 (no `EHEMTEST` residue) — one suite run leaves about 70 KB of holes, so the module is reclaimable after every run | pending | No SDK action. The reclaim is the maintenance path for a long-lived test module: `test_defrag_start_live` (label `disruptive`, run explicitly, D20) reclaims it; the integration tests never depend on the counters. |
 
 ## Baseline 2026-11-26
 
@@ -499,6 +502,49 @@ start commit wolfSSL 11:41-11:49Z (479 s), this step wolfSSL 11:49-11:58Z
   `EXTAID` record (`deleted` 1720, then 2102; N8). No disruptive binary
   ran; no wipe / init.
 
+## Run 2026-11-27 (STEP-M14-250, defrag check / start, wipe modes)
+
+The same module and harness, with `ehem_system_defrag_check` (the typed
+reclaim report), `ehem_system_defrag_start` (202 → started, the token
+cache dropped; 200 → not started; 409 with the report → STATE) on the
+internal empty-2xx request variant, and `ehem_system_wipeout(ctx, mode)`.
+
+- **Alone, under the lock, 12:56Z:** `test_defrag_live` (read-only, the
+  row above: 2141 deleted records, `reclaimable` true, a second call
+  unchanged), then the disruptive `test_defrag_start_live` ONCE with
+  `EHEM_ALLOW_DISRUPTIVE=1` — outcome **started**: 202, the module back
+  from a new instance at the first probe, the reclaim done at boot
+  (`deleted` 0), the `EHEMTEST` key with the same KID and label (the rows
+  above).
+- **`EHEM_TEST_REPEAT=1 ./dev test it --virtual`** (gcc, wolfSSL 5.6.6,
+  pace 150 ms, 13:16-13:25Z, 23 binaries — `test_defrag_live` added):
+  **19 pass, 4 fail** — `test_defrag_live` green (`deleted` 1,
+  `reclaimable` false at that point), and the four failing binaries fail
+  at exactly the lines of the STEP-M14-120 runs
+  (`test_update_import_live:165/178/207`, `test_wrap_live:129/153/246`,
+  `test_logger_live:52`, `test_ecdh_live:124/161/195`): the shared
+  request path's refactor (the empty-2xx variant) changed no outcome.
+- **Read-only, after the suite (13:25Z):** `test_defrag_live` green again
+  (`deleted` 127, the N8 row above); the attended script's two read-only
+  phases (status / version / config; status over the https URL and over
+  `http://`, where `https` reads true; `GET /api/auth/init` on the
+  initialised module → 409, as OAS 863-864 — firmware 1.2.2 answered 406).
+- **After the review fixes, alone, under the lock, 13:54Z** (the request
+  core reports the route's own refusal status; the check on the variant):
+  `test_defrag_live` green (`deleted` 233, `deleted_size` 136816,
+  `reclaimable` true; `broken` / `broken_size` 0 asserted for the 1.3.1
+  version the module reports), then `test_defrag_start_live` once more
+  with `EHEM_ALLOW_DISRUPTIVE=1` — outcome **started** again: 202 with the
+  report, the new instance at the first probe (~1 s, uptime 1), `deleted`
+  233 → 0 (`used` 137340 → 524 B), the `EHEMTEST` key kept; a read-only
+  check right after: `keys` 2, `deleted` 1, `reclaimable` false. The two
+  disruptive runs are the only ones of the step. The suite again
+  (`EHEM_TEST_REPEAT=1 ./dev test it --virtual`, 13:57-14:07Z): 19 pass,
+  4 fail at the same lines as above, `test_defrag_live` green.
+- **Wipes: not run** (attended-only, REQ-TEST-007; no user grant in this
+  run, lead decision L14). The classic and factory wipe on the module stay
+  open for an attended session or STEP-M14-310; no init.
+
 ## Open probes
 
 Behaviour the 1.3.1 contract states but no run has checked on the virtual
@@ -513,6 +559,9 @@ row above:
   (REQ-NET-002): STEP-M14-190. (First look, 2026-11-27: an `openssl
   s_client` offering `h2,http/1.1` got `http/1.1` back; the step records
   the probe through the SDK's own transport.)
-- **The defrag routes** — `GET /api/system/defrag/check` and `/start`
-  (OAS 3946-4060) on the module, with the deleted-record growth of N8:
-  STEP-M14-250.
+- ~~**The defrag routes** — `GET /api/system/defrag/check` and `/start`
+  (OAS 3946-4060) on the module, with the deleted-record growth of N8~~ —
+  probed 2026-11-27 (STEP-M14-250): both routes are served as the OAS
+  says, the 202 restarted the module and the reclaim ran at boot (the rows
+  above). Still open: the wipe modes on the module (attended-only,
+  REQ-TEST-007 — not run without the user's grant, lead decision L14).

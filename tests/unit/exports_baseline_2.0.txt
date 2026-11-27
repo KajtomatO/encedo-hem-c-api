@@ -10,6 +10,7 @@ ehem_ciphertext_free
 ehem_ctx_create
 ehem_ctx_destroy
 ehem_decrypt
+ehem_defrag_report_free
 ehem_device_init
 ehem_ecdh
 ehem_ecdh_secret_free
@@ -95,6 +96,8 @@ ehem_system_checkin
 ehem_system_config
 ehem_system_config_free
 ehem_system_config_install_cert
+ehem_system_defrag_check
+ehem_system_defrag_start
 ehem_system_reboot
 ehem_system_selftest
 ehem_system_shutdown

@@ -1,11 +1,13 @@
 /*
  * proto_system.c — bindings for the `system` API group: status, version, the
  * firmware check, the check-in handshake (+ cert harvest), device config,
- * cert install, reboot, and the factory-reset wipeout.
+ * cert install, reboot, the wipe (classic and factory) and the key-storage
+ * reclaim (defrag check / start).
  *
  * implements: REQ-SYS-001, REQ-SYS-002, REQ-SYS-003, REQ-SYS-004, REQ-SYS-005,
  *             REQ-SYS-007, REQ-SYS-008, REQ-SYS-011, REQ-SYS-013, REQ-SYS-014,
- *             REQ-SYS-006, REQ-SYS-015, REQ-API-005
+ *             REQ-SYS-006, REQ-SYS-015, REQ-SYS-016, REQ-SYS-017, REQ-SYS-022,
+ *             REQ-API-005
  *
  * The first real protocol bindings and the template the rest follow: build a
  * request → send through the shared request path (proto_common, which also
@@ -1063,12 +1065,26 @@ ehem_rc ehem_system_reboot(ehem_ctx *ctx)
 }
 
 /* -------------------------------------------------------------------------- */
-/* wipeout (REQ-SYS-014)                                                      */
+/* wipeout (REQ-SYS-014 classic, REQ-SYS-022 factory)                         */
 /* -------------------------------------------------------------------------- */
 
-ehem_rc ehem_system_wipeout(ehem_ctx *ctx)
+/*
+ * POST /api/system/config {"wipeout":true | "factory"} (OAS 1.3.1 2318-2329;
+ * firmware api_system.c:1612-1643 at tag 1.3.1). The firmware acts on the
+ * `wipeout` member alone once it is a boolean or a string — true / "factory"
+ * wipe, false / another string is its 400 — so the literal body is the whole
+ * request (`policy` would be a 400 before it, :1605-1610). Exact scope
+ * system:config and role U / M: a mobile or authenticator bearer gets 403.
+ * No FLS check on POST config (DEV-519, :1381-1382) and not TLS-only (OAS
+ * 289-296): REQ-NET-007's pre-check refuses only /api/keymgmt/ and
+ * /api/crypto/ on an http:// context, so this request is sent there.
+ * implements: REQ-SYS-014, REQ-SYS-022
+ */
+ehem_rc ehem_system_wipeout(ehem_ctx *ctx, ehem_wipe_mode mode)
 {
+    const char *request;
     char *body = NULL;
+    long status = 0;
     ehem_rc rc;
 
     if (ctx == NULL) {
@@ -1076,30 +1092,327 @@ ehem_rc ehem_system_wipeout(ehem_ctx *ctx)
     }
     ehem_ctx_clear_error(ctx);
 
-    /* The firmware acts on the boolean `wipeout` alone (api_system.c:1089) and
-     * ignores every other field once it is present, so the literal body is the
-     * whole request. The same handler demands scope system:config AND a
-     * passphrase session (token sub "U"/"M"): a mobile bearer gets 403. */
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST, "/api/system/config",
-                                "{\"wipeout\":true}", "system:config",
-                                EHEM_TLS_REQ_DEFAULT, &body);
-    /* The 200 arrives BEFORE the wipe: the firmware answers, waits ~2 s, erases
-     * its configuration and restarts. Like reboot, that 200 carries an empty
-     * body, which the shared path reports as EHEM_ERR_PROTOCOL / status 200. */
-    if (rc == EHEM_OK) {
-        free(body);                 /* tolerate a body, none is expected */
-    } else if (rc == EHEM_ERR_PROTOCOL && ehem_last_error(ctx)->http_status == 200) {
-        rc = EHEM_OK;
+    if (mode == EHEM_WIPE_CLASSIC) {
+        request = "{\"wipeout\":true}";
+    } else if (mode == EHEM_WIPE_FACTORY) {
+        request = "{\"wipeout\":\"factory\"}";
     } else {
-        return rc;                  /* 406 sentinel → DEVICE, 403 → SCOPE_DENIED, … */
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "wipeout: unknown mode %d (use EHEM_WIPE_CLASSIC "
+                             "or EHEM_WIPE_FACTORY)", (int)mode);
     }
+
+    /* The 200 arrives BEFORE the wipe, with an empty body and the connection
+     * closed: the firmware answers, waits ~2 s, wipes and restarts. The
+     * empty-2xx variant accepts it; a refusal (400 → ARG, 403 → SCOPE_DENIED,
+     * 409 → STATE, through the device table) returns with the session kept.
+     * The firmware's only success is 200 (api_system.c:1625): another 2xx is
+     * not read as an accepted wipe — PROTOCOL, the session kept. */
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_POST, "/api/system/config",
+                                    request, "system:config",
+                                    EHEM_TLS_REQ_DEFAULT, &body, &status);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    if (status != 200) {
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, status, body,
+                           "/api/system/config: unexpected HTTP %ld to the "
+                           "wipe (200 expected)", status);
+        free(body);
+        return rc;
+    }
+    free(body);                     /* tolerate a body, none is expected */
 
     /* Nothing this context holds is valid against a wiped device — the stored
      * user key is gone with the configuration. Drop the token cache AND the
-     * retained credential (REQ-AUTH-002 logout semantics): the next
-     * authenticated call fails AUTH_EXPIRED until ehem_login(). */
+     * retained credential (REQ-AUTH-002 logout semantics; it also clears the
+     * last error): the next authenticated call fails AUTH_EXPIRED until
+     * ehem_login(). */
     ehem_logout(ctx);
     return EHEM_OK;
+}
+
+/* -------------------------------------------------------------------------- */
+/* key-storage reclaim (REQ-SYS-016 check, REQ-SYS-017 start)                 */
+/* -------------------------------------------------------------------------- */
+
+#define DEFRAG_CHECK_PATH "/api/system/defrag/check"
+#define DEFRAG_START_PATH "/api/system/defrag/start"
+
+/* The 503 of both routes (REQ-SYS-016; OAS 1.3.1 357, 4013-4014, 4114-4115):
+ * the reclaim buffers (~144 KB of heap) cannot be allocated now, or the
+ * dispatcher's remote soft brick. The device table's rc (STATE) is kept. */
+#define DEFRAG_RAM_DETAIL "device has not enough free RAM for the reclaim " \
+                          "check now (retry later), or it is remotely locked"
+
+/* A required integer member of the report: missing → "missing", another JSON
+ * type → "not a number". NULL when it reads. */
+static const char *defrag_req_int(const ehem_json *root, const char *key,
+                                  int64_t *dst)
+{
+    if (ehem_json_get_int64(root, key, dst)) {
+        return NULL;
+    }
+    return ehem_json_has(root, key) ? "is not a number" : "is missing";
+}
+
+/* An optional integer member: -1 when absent or of another JSON type. */
+static int64_t defrag_opt_int(const ehem_json *root, const char *key)
+{
+    int64_t v;
+    return ehem_json_get_int64(root, key, &v) ? v : -1;
+}
+
+/*
+ * The SystemOpsDefragReport (OAS 1.3.1 11169-11216; firmware
+ * __defrag_report_json, api_system.c:3280-3304 at tag 1.3.1) → a new
+ * ehem_defrag_report. Tolerant (ARCHITECTURE §6): keys, deleted, invalid and
+ * reclaimable are required (missing or another JSON type → PROTOCOL naming
+ * the member, http_status = the reply's status); the other numbers -1 when
+ * absent, `reserved` NULL when absent and passed through when unknown;
+ * unknown members ignored. The OAS lists all eleven as required (11172) —
+ * the minimal set follows the system study's design question 2.
+ * implements: REQ-SYS-016
+ */
+static ehem_rc parse_defrag_report(ehem_ctx *ctx, const char *path,
+                                   long http_status, const ehem_json *root,
+                                   ehem_defrag_report **out)
+{
+    ehem_defrag_report *r = calloc(1, sizeof *r);
+    const char *member = NULL;
+    const char *problem = NULL;
+
+    if (r == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    if ((problem = defrag_req_int(root, "keys", &r->keys)) != NULL) {
+        member = "keys";
+    } else if ((problem = defrag_req_int(root, "deleted", &r->deleted)) != NULL) {
+        member = "deleted";
+    } else if ((problem = defrag_req_int(root, "invalid", &r->invalid)) != NULL) {
+        member = "invalid";
+    } else if (!ehem_json_get_bool(root, "reclaimable", &r->reclaimable)) {
+        member = "reclaimable";
+        problem = ehem_json_has(root, "reclaimable") ? "is not a boolean"
+                                                     : "is missing";
+    }
+    if (member != NULL) {
+        ehem_defrag_report_free(r);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, http_status, NULL,
+                             "%s: reclaim report: required field '%s' %s",
+                             path, member, problem);
+    }
+
+    r->used             = defrag_opt_int(root, "used");
+    r->deleted_size     = defrag_opt_int(root, "deleted_size");
+    r->duplicates       = defrag_opt_int(root, "duplicates");
+    r->reclaimable_size = defrag_opt_int(root, "reclaimable_size");
+    r->broken           = defrag_opt_int(root, "broken");        /* 1.3.1 */
+    r->broken_size      = defrag_opt_int(root, "broken_size");   /* 1.3.1 */
+    if (!opt_str(root, "reserved", &r->reserved)) {
+        ehem_defrag_report_free(r);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+
+    *out = r;
+    return EHEM_OK;
+}
+
+/*
+ * A raw report body → a parsed report: not JSON or not an object → PROTOCOL
+ * (http_status = the reply's status, the body kept as the payload, as the
+ * shared JSON path does), else parse_defrag_report.
+ */
+static ehem_rc parse_defrag_body(ehem_ctx *ctx, const char *path,
+                                 long http_status, const char *body,
+                                 ehem_defrag_report **out)
+{
+    ehem_json *root = ehem_json_parse(body, strlen(body));
+    ehem_rc rc;
+
+    if (root == NULL || !ehem_json_is_object(root)) {
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, http_status, body,
+                             "%s: %s", path,
+                             (root == NULL) ? "malformed JSON response"
+                                            : "response is not a JSON object");
+    }
+    rc = parse_defrag_report(ctx, path, http_status, root, out);
+    ehem_json_free(root);
+    return rc;
+}
+
+/*
+ * The binding-level detail of a failed reclaim request (REQ-API-013: the rc
+ * stays the table's): the route's own 503 names the reclaim buffers
+ * (REQ-SYS-016, REQ-SYS-017), and on defrag/start the route's own 409
+ * carrying the report is the refused reclaim (REQ-SYS-017: "reclaim refused:
+ * <invalid> records fail the record check", the report JSON kept as the
+ * payload). `reply_status` is ehem_proto_request_any_2xx's: the status of the
+ * route's own reply, 0 when the request was never answered — a 503 or 409 of
+ * the bearer acquisition (the login challenge of a soft-bricked or busy
+ * device), a failed certificate recovery and every other failure return as
+ * recorded.
+ */
+static ehem_rc defrag_failure(ehem_ctx *ctx, const char *path, ehem_rc rc,
+                              long reply_status)
+{
+    const ehem_error *e = ehem_last_error(ctx);
+    char *payload;
+
+    if (rc != EHEM_ERR_STATE || reply_status != e->http_status) {
+        return rc;
+    }
+    if (reply_status == 503) {
+        payload = (e->device_payload != NULL) ? dup_str(e->device_payload) : NULL;
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_STATE, 503, payload,
+                           "%s: HTTP 503 (%s)", path, DEFRAG_RAM_DETAIL);
+        free(payload);
+        return rc;
+    }
+    if (reply_status == 409 && e->device_payload != NULL &&
+        strcmp(path, DEFRAG_START_PATH) == 0) {
+        ehem_json *root;
+        int64_t invalid;
+
+        /* ehem_ctx_fail replaces the payload it is handed a copy of — copy it
+         * out of the context first (no aliasing). */
+        payload = dup_str(e->device_payload);
+        if (payload == NULL) {
+            return rc;              /* the table's STATE / 409 stands */
+        }
+        root = ehem_json_parse(payload, strlen(payload));
+        if (root != NULL && ehem_json_is_object(root) &&
+            ehem_json_get_int64(root, "invalid", &invalid) && invalid > 0) {
+            rc = ehem_ctx_fail(ctx, EHEM_ERR_STATE, 409, payload,
+                               "%s: HTTP 409 (reclaim refused: %ld records fail "
+                               "the record check)", path, (long)invalid);
+        }
+        ehem_json_free(root);
+        free(payload);
+    }
+    return rc;
+}
+
+/* GET /api/system/defrag/check (OAS 1.3.1 3946-4014; firmware
+ * api_get_system_defrag_check, api_system.c:3307-3336 at tag 1.3.1). Sent
+ * through the empty-2xx variant only for the reply status it reports (the
+ * route's own 503 vs an auth-layer one); an empty 2xx is still PROTOCOL here,
+ * as on the shared JSON path.
+ * implements: REQ-SYS-016 */
+ehem_rc ehem_system_defrag_check(ehem_ctx *ctx, ehem_defrag_report **out)
+{
+    char *body = NULL;
+    long status = 0;
+    ehem_rc rc;
+
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "defrag check: out is NULL");
+    }
+
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_GET, DEFRAG_CHECK_PATH, NULL,
+                                    "system:config", EHEM_TLS_REQ_DEFAULT,
+                                    &body, &status);
+    if (rc != EHEM_OK) {
+        return defrag_failure(ctx, DEFRAG_CHECK_PATH, rc, status);
+    }
+    if (body == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, status, NULL,
+                             "%s: empty response body", DEFRAG_CHECK_PATH);
+    }
+    rc = parse_defrag_body(ctx, DEFRAG_CHECK_PATH, status, body, out);
+    free(body);
+    return rc;
+}
+
+/* GET /api/system/defrag/start (OAS 1.3.1 4016-4116; firmware
+ * api_get_system_defrag_start, api_system.c:3341-3396 at tag 1.3.1): 202 →
+ * started + the token cache dropped (the device restarts, OAS 216-221; as
+ * ehem_system_reboot), 200 → not started, both with or without the report;
+ * failures through defrag_failure.
+ * implements: REQ-SYS-017 */
+ehem_rc ehem_system_defrag_start(ehem_ctx *ctx, bool *started,
+                                 ehem_defrag_report **out)
+{
+    ehem_defrag_report *report = NULL;
+    char *body = NULL;
+    long status = 0;
+    ehem_rc rc;
+
+    if (started != NULL) {
+        *started = false;
+    }
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (started == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "defrag start: started is NULL");
+    }
+
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_GET, DEFRAG_START_PATH, NULL,
+                                    "system:config", EHEM_TLS_REQ_DEFAULT,
+                                    &body, &status);
+    if (rc != EHEM_OK) {
+        return defrag_failure(ctx, DEFRAG_START_PATH, rc, status);
+    }
+
+    if (status == 202) {
+        /* The reclaim is requested and the device restarts ~2 s later — every
+         * bearer it issued dies with the reboot. The report is informational
+         * here: one the SDK cannot read does not undo the restart, so it only
+         * leaves *out NULL. */
+        if (body != NULL && out != NULL &&
+            parse_defrag_body(ctx, DEFRAG_START_PATH, status, body,
+                              &report) == EHEM_OK) {
+            *out = report;
+        }
+        free(body);
+        ehem_auth_invalidate(ctx, NULL);
+        ehem_ctx_clear_error(ctx);  /* a clean success state */
+        *started = true;
+        return EHEM_OK;
+    }
+    if (status != 200) {
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, status, body,
+                           "%s: unexpected HTTP %ld (200 or 202 expected)",
+                           DEFRAG_START_PATH, status);
+        free(body);
+        return rc;
+    }
+
+    /* 200: nothing to reclaim, nothing written; the token cache stays. */
+    if (body != NULL && out != NULL) {
+        rc = parse_defrag_body(ctx, DEFRAG_START_PATH, status, body, &report);
+        if (rc != EHEM_OK) {
+            free(body);
+            return rc;
+        }
+        *out = report;
+    }
+    free(body);
+    return EHEM_OK;
+}
+
+void ehem_defrag_report_free(ehem_defrag_report *report)
+{
+    if (report == NULL) {
+        return;
+    }
+    free(report->reserved);
+    free(report);
 }
 
 /* -------------------------------------------------------------------------- */

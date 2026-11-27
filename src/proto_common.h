@@ -7,7 +7,9 @@
  *             lives in the common send path so every binding — M1 system, M2+
  *             auth/keymgmt — inherits it), REQ-API-013 (the device status
  *             table beside the generic cloud table, shared by all bindings)
- *             and REQ-NET-007 (the device request limits).
+ *             and REQ-NET-007 (the device request limits); REQ-SYS-017 (the
+ *             internal empty-2xx variant ehem_proto_request_any_2xx) and
+ *             REQ-SYS-016 (its reply status on a failure).
  *
  * INTERNAL header. A binding calls ehem_proto_request_json() (or _raw for
  * verbatim-body flows like check-in) and gets back either a parsed JSON
@@ -110,6 +112,32 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
                                const char *scope,
                                ehem_tls_req_override tls_override,
                                char **body_out);
+
+/*
+ * The empty-2xx variant of ehem_proto_request_raw (REQ-SYS-017; the
+ * cross-cutting study's empty-2xx-helper item): the same request path, but
+ * ANY 2xx is a success — *body_out is the body (malloc'd, caller frees) or
+ * NULL when the reply had none, and *status_out the 2xx status (200, 202,
+ * ...). For a binding whose device answers several 2xx codes with or without
+ * a body (GET /api/system/defrag/start: 200 or 202, the report omitted when
+ * it could not be allocated). Every other outcome — a non-2xx status, a
+ * transport failure, a precheck refusal, an auth-layer failure — is
+ * ehem_proto_request_raw's, with *body_out NULL. On such a failure
+ * *status_out tells where it came from: the non-2xx status of `path`'s OWN
+ * final reply when the device answered the request with one (mapped through
+ * the device table into the returned rc), else 0 — the request was never
+ * answered: a precheck refusal, the bearer acquisition (its login challenge's
+ * 503 or 409 included), a transport failure, a failed certificate recovery.
+ * A binding that adds route-specific detail to a status (REQ-API-013) keys it
+ * on this value, not on ehem_last_error()->http_status, which an auth-layer
+ * failure sets too. ehem_proto_request_raw itself is unchanged: an empty 2xx
+ * body there is still EHEM_ERR_PROTOCOL.
+ */
+ehem_rc ehem_proto_request_any_2xx(ehem_ctx *ctx, ehem_http_method method,
+                                   const char *path, const char *json_body,
+                                   const char *scope,
+                                   ehem_tls_req_override tls_override,
+                                   char **body_out, long *status_out);
 
 /*
  * ehem_proto_request_raw + parse: hands back the response as a parsed JSON

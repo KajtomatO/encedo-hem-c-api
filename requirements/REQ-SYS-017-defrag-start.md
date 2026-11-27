@@ -83,29 +83,78 @@ attended-only) reflects that the operation keeps the device's identity
 and keys — it is the documented maintenance path, unlike a wipe.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-250): 202 with the OAS report
+- [x] Unit (fake transport, STEP-M14-250): 202 with the OAS report
       (OAS 4074-4091) → `EHEM_OK`, `started` true, the report parsed, and
       the token cache dropped (the next authenticated call re-acquires —
       request count asserted); 202 with an empty body → `EHEM_OK`,
       `started` true, `*out` NULL; the request is
       `GET /api/system/defrag/start` with scope `system:config`.
-- [ ] Unit: 200 with a report (`reclaimable` false) → `EHEM_OK`, `started`
+      — 2026-11-27 (STEP-M14-250): tests/unit/test_defrag.c (16/16)
+      `test_start_202_report_drops_cache` (every OAS member, one GET of
+      the exact route with a bearer and no body, a clean success state;
+      the next `ehem_auth_ensure_token("system:config")` runs a fresh
+      auth/token GET + POST: 3 → 5 requests),
+      `test_start_202_empty_and_out_null` (202 empty → started, `*out`
+      NULL; `out` NULL with a report; a 202 whose body is not a readable
+      report → still `EHEM_OK` / started / `*out` NULL; the cache dropped
+      each time); the scope named in the 403 detail
+      (`test_start_refusals`).
+- [x] Unit: 200 with a report (`reclaimable` false) → `EHEM_OK`, `started`
       false, the report parsed, the token cache kept (no re-acquire on the
       next call); 200 empty → `EHEM_OK`, `started` false, `*out` NULL.
-- [ ] Unit: 409 with a report (`invalid` 2) → `EHEM_ERR_STATE`,
+      — 2026-11-27: `test_start_200_not_started` (report parsed, no new
+      request on the next ensure-token; 200 empty → `*out` NULL; `out`
+      NULL accepted; one login for all three calls);
+      `test_start_unreadable_200_and_other_2xx` (a 200 whose report is
+      unreadable → PROTOCOL / 200; 201 / 204 → PROTOCOL "unexpected
+      HTTP"; the cache kept).
+- [x] Unit: 409 with a report (`invalid` 2) → `EHEM_ERR_STATE`,
       http_status 409, the report JSON in `device_payload`, the detail
       naming 2 records, `started` false, `*out` NULL; 409 empty →
       `EHEM_ERR_STATE`; 503 → `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE`;
       403 → `EHEM_ERR_SCOPE_DENIED`; NULL `ctx` / `started` →
       `EHEM_ERR_ARG` with zero transport calls; `out` NULL accepted.
-- [ ] Unit: the internal empty-2xx variant accepts 200 and 202 with an
+      — 2026-11-27: `test_start_409_report` (STATE / 409, the payload
+      byte-identical to the report, "reclaim refused: 2 records fail the
+      record check" with the route, the cache kept),
+      `test_start_refusals` (409 empty and 409 with a non-report body →
+      the table's STATE detail and payload; 503 → STATE with the
+      reclaim-RAM detail; 500 → DEVICE; 403 → SCOPE_DENIED naming
+      `system:config`; `started` false and `*out` NULL on every row),
+      `test_start_null_args` (NULL ctx / started → ARG, `*started` /
+      `*out` reset, zero requests); `out` NULL in
+      `test_start_200_not_started` and `test_start_202_empty_and_out_null`;
+      the details only for the route's own reply:
+      `test_auth_layer_failure_keeps_detail` (a 503 of the login
+      challenge keeps the shared soft-brick detail — this row fails when
+      the origin check is removed — and a challenge 409 carrying a report
+      with `invalid` 2 is not read as a refused reclaim, an outcome guard
+      only: the auth layer keeps no payload for it; one request each, the
+      route never contacted).
+- [x] Unit: the internal empty-2xx variant accepts 200 and 202 with an
       empty body (tests/unit/test_status_map.c or the binding's suite);
       the plain shared path still reports an empty 200 as
-      `EHEM_ERR_PROTOCOL` where no binding opts in.
-- [ ] include/ehem/system.h marks the call DISRUPTIVE and documents the
+      `EHEM_ERR_PROTOCOL` where no binding opts in. — 2026-11-27:
+      `test_any_2xx_variant` (`ehem_proto_request_raw`: empty 200 / 202 →
+      PROTOCOL "empty response body" with the status;
+      `ehem_proto_request_any_2xx`: empty 200 / 202 → OK, body NULL, the
+      status returned; a 202 body handed back with its status; the path's
+      own 409 → STATE, body NULL, status 409; a 503 of the login
+      challenge → STATE, status 0 — the request never answered).
+- [x] include/ehem/system.h marks the call DISRUPTIVE and documents the
       outcomes, the cache drop, the 409 report and the broken-range key
-      loss; docs/API-GUIDE.md lists it (docs_coverage gate).
-- [ ] Live (disruptive, on the virtual HEM —
+      loss; docs/API-GUIDE.md lists it (docs_coverage gate). —
+      2026-11-27: the `ehem_system_defrag_start` comment (DISRUPTIVE: the
+      reboot for every user, the rewrite at boot, keys in broken ranges
+      LOST, the `defrag` "service" lock; the 202 / 200 / 409-with-report
+      / 409 / 503 / 500 / 403 / 401 outcomes, the cache drop, `*started`
+      / `*out` on failure); the API-GUIDE `<ehem/system.h>` row, the
+      status table (the `ehem_system_defrag_start` row: 202 / 200 with
+      or without a body, another 2xx or an unreadable 200 report →
+      `EHEM_ERR_PROTOCOL`; the 503 / 409 details, the route's own reply
+      only) and the "Migrating from 1.x" row; docs_coverage Passed on
+      every leg.
+- [x] Live (disruptive, on the virtual HEM —
       tests/disruptive/test_defrag_start_live.c, run explicitly with
       `EHEM_ALLOW_DISRUPTIVE=1` as the gates run the disruptive label on
       the virtual HEM, decision D20; the run is reported):
@@ -118,5 +167,20 @@ and keys — it is the documented maintenance path, unlike a wipe.
       records; cleanup per REQ-TEST-003. The outcome is recorded here and
       in docs/FW-1.3.1-DIFFERENCES.md (a 404 = the virtual HEM does not
       route it, logged and left open for the physical validation).
+      — 2026-11-27 (STEP-M14-250; first run 12:56Z, `v1.3.1-sim`, under
+      the hem.lock): OUTCOME **started**. Check before `keys` 3 (the
+      `EHEMTEST` AES256 key + the two system records), `deleted` 2141,
+      `reclaimable` true → `ehem_system_defrag_start` `EHEM_OK`, `started`
+      true, the report returned (equal counters, `reclaimable` = `started`
+      asserted) → the module answered from a new instance at the first
+      probe (~1 s, uptime 1; no `defrag` / `keystore` in status) → check
+      after `used` 524, `keys` 3, `deleted` 0, `reclaimable` false → the
+      `EHEMTEST` key listed with the same KID and label; the teardown
+      deleted it (pass 1/1). Repeated once at 13:54Z after the review
+      fixes (the source it exercises had changed): OUTCOME **started**
+      again — `deleted` 233 → 0, `used` 137340 → 524, the new instance at
+      the first probe (~1 s), the key kept (pass 1/1); a 404 would now
+      exit 77 (CTest "Skipped"), not pass. The row in
+      docs/FW-1.3.1-DIFFERENCES.md.
 - [ ] Physical validation (STEP-M14-310): the disruptive defrag test on
       the physical device after its 1.3.1 upgrade.

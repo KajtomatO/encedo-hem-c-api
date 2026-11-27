@@ -106,7 +106,7 @@ typedef struct ehem_status_info {
                       * fail until Encedo recovers the device */
     char *keystore;  /* "broken" only: the boot found broken ranges in the key
                       * chain — the keys in them are lost, the others work;
-                      * GET /api/system/defrag/check has the details */
+                      * ehem_system_defrag_check() has the details */
 
     /* Optional number (Unix time — only while the RTC is set). */
     bool    has_time;
@@ -482,28 +482,200 @@ EHEM_API void ehem_cert_install_free(ehem_cert_install_info *info);
 EHEM_API ehem_rc ehem_system_reboot(ehem_ctx *ctx);
 
 /*
- * Factory-reset the device: authenticated POST /api/system/config with the
- * body {"wipeout":true} (scope "system:config"; the firmware additionally
- * demands a passphrase session — token sub "U" or "M" — so a mobile session
- * is refused with 403 → EHEM_ERR_SCOPE_DENIED). The device answers 200 BEFORE
- * acting, then erases its configuration ~2 s later and restarts through the
- * bootloader. Returns EHEM_OK once the device has accepted the wipe.
- *
- * IRREVERSIBLE and DISRUPTIVE. Afterwards the device is UNINITIALISED (the
- * stored user and master keys, the key repository — whose encryption key lived
- * in the erased configuration — and the audit logs are gone), its TLS key and
- * certificate are gone (HTTP only: use an http:// URL, then ehem_tls_recover()
- * once re-initialised), and its RTC is unset after the restart (run
- * ehem_system_checkin() first). Re-personalise with ehem_device_init()
- * (REQ-AUTH-011). On success this context's token cache AND retained
- * credential are dropped — nothing it held is valid any more — so later
- * authenticated calls fail EHEM_ERR_AUTH_EXPIRED until the next ehem_login().
- * The library adds no confirmation step: that is the caller's job (hem-tool
- * wipe-device asks for the device hostname). Verified attended-only
- * (ARCHITECTURE.md §9): no live test exists for this call.
- * implements: REQ-SYS-014
+ * The two wipe modes of ehem_system_wipeout() (firmware 1.3.x, DEV-438). Any
+ * other value is refused by the SDK (EHEM_ERR_ARG, nothing sent).
  */
-EHEM_API ehem_rc ehem_system_wipeout(ehem_ctx *ctx);
+typedef enum ehem_wipe_mode {
+    EHEM_WIPE_CLASSIC = 0,  /* {"wipeout":true} — configuration and keys; the
+                             * normal reset */
+    EHEM_WIPE_FACTORY = 1   /* {"wipeout":"factory"} — the classic wipe plus,
+                             * on a PPA, a format of the internal disk */
+} ehem_wipe_mode;
+
+/*
+ * Wipe the device: authenticated POST /api/system/config (scope
+ * "system:config") with the body {"wipeout":true} for EHEM_WIPE_CLASSIC or
+ * {"wipeout":"factory"} for EHEM_WIPE_FACTORY; any other `mode` value →
+ * EHEM_ERR_ARG with no network I/O. The firmware also demands a passphrase or
+ * master session (token sub "U" or "M"): a mobile or authenticator session is
+ * refused with 403 → EHEM_ERR_SCOPE_DENIED. The device answers 200 with an
+ * empty body and closes the connection BEFORE acting, waits ~2 s, wipes and
+ * restarts through the bootloader; no audit event is written. Returns EHEM_OK
+ * once the device has accepted the wipe — its 200, with or without a body;
+ * another 2xx status is not read as an accepted wipe: EHEM_ERR_PROTOCOL, the
+ * session kept.
+ *
+ * What the modes erase (firmware 1.3.1):
+ *   - EHEM_WIPE_CLASSIC: the configuration (with its copy in the RESERVED
+ *     flash sector) and the key flash — the stored user and master keys and
+ *     the key repository, whose encryption key lived in that configuration;
+ *     on a PPA /x509 and /app are emptied, while /tmp (the TLS key and
+ *     certificate files of the device's domain) and the web UI are KEPT —
+ *     firmware 1.2.2 emptied /tmp.
+ *   - EHEM_WIPE_FACTORY: the same, and on a PPA the whole internal disk is
+ *     formatted: the Encedo Manager web UI, the /tmp TLS files, uploads,
+ *     certificates and logs are gone, and the Manager UI must be uploaded
+ *     again. An EPA treats it as EHEM_WIPE_CLASSIC. For a change of owner
+ *     whose own domain must not inherit the previous TLS files, or for a
+ *     device in a bad state ("service wipe to the factory default").
+ *
+ * Afterwards the device is UNINITIALISED (GET /api/auth/init serves a
+ * challenge, the token endpoints refuse) and its key repository is gone.
+ * HTTPS: after a classic wipe a PPA serves HTTPS again from the kept /tmp
+ * files while it stays uninitialised; once initialised again it loads its
+ * HTTPS material only from the key storage, so it is HTTP-only (an http://
+ * URL) until ehem_tls_recover() (REQ-SYS-013) and a reboot. After a factory
+ * wipe a PPA has no TLS material at all — plain HTTP only until it is
+ * initialised and recovered the same way. Re-personalise with
+ * ehem_device_init() (REQ-AUTH-011); run ehem_system_checkin() first when
+ * the device clock is unset.
+ *
+ * FLS states: the firmware 1.3.1 handler has no FLS check, so this call
+ * wipes a device in a lasting failure state (e.g. a key storage that fails
+ * its check at every boot) — the way out of it. Two FLS states stay out of
+ * this SDK's reach: under a remote lock (FLS 0x40, check-in action L) the
+ * device refuses the passphrase (user) login with 401 until the next
+ * power-up — which also ends the lock — and only a master login, which this
+ * SDK does not offer, gets a token; under a remote soft brick (FLS 0x80)
+ * every request but the check-in is answered 503. Plain HTTP works: neither
+ * the login nor POST /api/system/config is TLS-only, so a context on the
+ * device's http:// URL can wipe it (the path after an upgrade to firmware
+ * 1.3.1, which cannot read the earlier key storage — TLS key included).
+ * Device refusals, each keeping the session: 400 (a value other than true /
+ * "factory"; the SDK never sends one) → EHEM_ERR_ARG; 403 →
+ * EHEM_ERR_SCOPE_DENIED; 409 (software install or disk format in progress) →
+ * EHEM_ERR_STATE.
+ *
+ * IRREVERSIBLE and DISRUPTIVE. On success this context's token cache AND
+ * retained credential are dropped — nothing it held is valid any more — so
+ * later authenticated calls fail EHEM_ERR_AUTH_EXPIRED until the next
+ * ehem_login(). The library adds no confirmation step: that is the caller's
+ * job (encedo-hem-tool's wipe-device asks for the device host name).
+ * Verified attended-only (REQ-TEST-007): no live test calls it.
+ * implements: REQ-SYS-014, REQ-SYS-022
+ */
+EHEM_API ehem_rc ehem_system_wipeout(ehem_ctx *ctx, ehem_wipe_mode mode);
+
+/* ==========================================================================
+ * Key-storage reclaim (authenticated; scope exactly "system:config").
+ * implements: REQ-SYS-016, REQ-SYS-017
+ * ========================================================================== */
+
+/*
+ * The key-storage reclaim report (firmware 1.3.x SystemOpsDefragReport; sizes
+ * in bytes) of ehem_system_defrag_check() and ehem_system_defrag_start(). The
+ * key storage is an append-only log: a deleted key leaves a hole until a
+ * reclaim slides the live records down over the holes. Required by the SDK:
+ * keys, deleted, invalid and reclaimable — the members a reclaim decision
+ * rests on; every other number is -1 when absent (broken / broken_size exist
+ * only since firmware 1.3.1) and `reserved` NULL when absent. Library-
+ * allocated (it may grow in a 2.x minor — never size it): free with
+ * ehem_defrag_report_free().
+ */
+typedef struct ehem_defrag_report {
+    int64_t used;             /* bytes of the key log in use (the end of the
+                               * last record; broken ranges included) */
+    int64_t keys;             /* live key records outside broken ranges */
+    int64_t deleted;          /* deleted records (holes) */
+    int64_t deleted_size;     /* bytes held by them — 8 KB or more does not
+                               * mean the storage is reclaimable */
+    int64_t invalid;          /* live records failing the record check (CRC):
+                               * any of them and the reclaim is refused */
+    int64_t duplicates;       /* KIDs stored more than once (a reclaim deletes
+                               * the older copy first) */
+    bool    reclaimable;      /* ehem_system_defrag_start() would request a
+                               * reclaim: no invalid records and either
+                               * duplicates or a feasible plan (the backup fits
+                               * the RESERVED sector, at least 8 KB shift at
+                               * every slot boundary crossed, a gain of at
+                               * least 8 KB; with broken ranges a start at or
+                               * before the first one and any gain) */
+    int64_t reclaimable_size; /* bytes the plan frees; 0 without a feasible
+                               * plan, or with duplicates / invalid records */
+    int64_t broken;           /* broken key-chain ranges (firmware 1.3.1): the
+                               * keys in them are lost, the others usable;
+                               * only a reclaim removes them; 0 = the chain
+                               * is whole */
+    int64_t broken_size;      /* bytes in the broken ranges (lost) */
+    char   *reserved;         /* the RESERVED flash sector: "idle" (no reclaim
+                               * running or requested), "ours" (the journal of
+                               * an interrupted reclaim, or a request still
+                               * pending), "erased" (all 0xFF) or "foreign"
+                               * (another image, e.g. a staged DIAG
+                               * bootloader); another string is passed
+                               * through; NULL when absent */
+} ehem_defrag_report;
+
+/*
+ * Read the key-storage reclaim report: GET /api/system/defrag/check (scope
+ * exactly "system:config", any role). A dry run of the reclaim plan — nothing
+ * is written, nothing is audit-logged — so it is safe on a shared module; but
+ * the device walks the whole key log while it holds the key-storage lock (key
+ * operations wait) and needs about 144 KB of free heap for it. No FLS check
+ * (it only reads); plain HTTP allowed. When ehem_system_status() reports
+ * keystore "broken", this report has the details (broken / broken_size).
+ *
+ * On success writes *out (caller frees with ehem_defrag_report_free) and
+ * returns EHEM_OK; otherwise returns an ehem_rc, leaves *out NULL and records
+ * detail on the context. Device statuses: 409 (software install or disk
+ * format in progress, device not initialised, key storage not ready) →
+ * EHEM_ERR_STATE; 503 → EHEM_ERR_STATE with the detail "device has not
+ * enough free RAM for the reclaim check now (retry later), or it is remotely
+ * locked" (only for the route's own 503: a 503 that already answers the
+ * bearer acquisition — the login challenge of a soft-bricked device — keeps
+ * the shared path's detail); 403 → EHEM_ERR_SCOPE_DENIED; 401 → the shared
+ * re-login rule; 500 → EHEM_ERR_DEVICE. A 2xx without a JSON object (an
+ * empty body included), or a report whose keys /
+ * deleted / invalid is missing or not a number or whose reclaimable is
+ * missing or not a boolean → EHEM_ERR_PROTOCOL naming the member. NULL ctx
+ * or out → EHEM_ERR_ARG with no network I/O.
+ */
+EHEM_API ehem_rc ehem_system_defrag_check(ehem_ctx *ctx,
+                                          ehem_defrag_report **out);
+
+/*
+ * Request the key-storage reclaim: GET /api/system/defrag/start (scope
+ * exactly "system:config"). DISRUPTIVE: when the device accepts, it REBOOTS
+ * ~2 s later — for every user — and rewrites the whole key storage at boot
+ * (it is away for some seconds). Every record keeps its KID, label and key
+ * material, except the keys inside broken key-chain ranges, which are LOST
+ * for good. A reclaim that cannot finish safely locks the key storage
+ * (ehem_system_status() defrag "service"; recovered only by Encedo). Run
+ * ehem_system_defrag_check() first.
+ *
+ * `started` is required; `out` may be NULL. Outcomes:
+ *   - 202, the reclaim is requested → EHEM_OK, *started true, *out the report
+ *     taken before the request (NULL when the device sent none — or a body
+ *     that is not a readable report: the device restarts either way). The
+ *     device closes the connection and restarts; every token it issued dies
+ *     with the reboot, so this context's token cache is dropped (a retained
+ *     passphrase re-logs-in on the next call, as after ehem_system_reboot()).
+ *     Wait until the device answers again (poll ehem_system_status()). A
+ *     repeated call while the request is pending answers 202 again;
+ *   - 200, nothing to reclaim (no duplicates and no feasible plan; nothing
+ *     written) → EHEM_OK, *started false, *out the report (NULL for an empty
+ *     body); the token cache is kept;
+ *   - 409 with the report — records fail the record check (invalid > 0), the
+ *     reclaim is refused → EHEM_ERR_STATE, http_status 409, the report JSON
+ *     in ehem_last_error()->device_payload, the detail "reclaim refused:
+ *     <invalid> records fail the record check";
+ *   - 409 without a body — any FLS state (checked first, before the token),
+ *     software install or disk format in progress, device not initialised,
+ *     key storage not ready → EHEM_ERR_STATE;
+ *   - 503 → EHEM_ERR_STATE with ehem_system_defrag_check()'s reclaim-RAM
+ *     detail (the route's own 503 only, as there); 403 →
+ *     EHEM_ERR_SCOPE_DENIED; 500 (the check failed, or the request entry
+ *     could not be written) → EHEM_ERR_DEVICE; 401 → the shared re-login
+ *     rule; a 200 whose body is not a readable report (with `out` set), or
+ *     another 2xx status → EHEM_ERR_PROTOCOL.
+ * On every return other than EHEM_OK, *started is false and *out NULL. NULL
+ * ctx or started → EHEM_ERR_ARG with no network I/O.
+ */
+EHEM_API ehem_rc ehem_system_defrag_start(ehem_ctx *ctx, bool *started,
+                                          ehem_defrag_report **out);
+
+/* Release a reclaim report. NULL is a no-op. */
+EHEM_API void ehem_defrag_report_free(ehem_defrag_report *report);
 
 /* ==========================================================================
  * Self-test (authenticated; the firmware checks no scope — the SDK requests
@@ -606,8 +778,10 @@ EHEM_API void ehem_attestation_free(ehem_attestation_info *info);
 
 /*
  * Restore the device's TLS material from the Encedo provisioning cloud:
- * a device wipe deletes the stored TLS key + certificate, after which the
- * device serves plain HTTP only (httpsd cannot start) and
+ * after a wipe and the re-initialisation the key storage holds no TLS key +
+ * certificate (firmware 1.3.1: a PPA's classic wipe keeps its /tmp TLS
+ * files, which serve HTTPS only until the device is initialised again), so
+ * the device serves plain HTTP only (httpsd cannot start) and
  * ehem_system_config_install_cert() cannot help — that path installs a
  * cert against an EXISTING key. This binding closes the gap:
  *

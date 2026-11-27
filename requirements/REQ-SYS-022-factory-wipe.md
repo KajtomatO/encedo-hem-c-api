@@ -57,17 +57,33 @@ string `"factory"` (any other string is 400, api_system.c:1642), so the
 body is fixed.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, tests/unit/test_config.c, STEP-M14-250):
+- [x] Unit (fake transport, tests/unit/test_config.c, STEP-M14-250):
       `ehem_system_wipeout(ctx, EHEM_WIPE_FACTORY)` sends exactly
       `{"wipeout":"factory"}` to `/api/system/config` with scope
       `system:config` and a bearer; 200 (empty body) → `EHEM_OK` with the
       token cache and retained credential dropped; 400 / 403 / 409 →
       `EHEM_ERR_ARG` / `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_STATE` with the
-      session intact.
-- [ ] include/ehem/system.h documents the factory mode — what it erases
+      session intact. — 2026-11-27 (STEP-M14-250): tests/unit/test_config.c
+      (37/37) `test_wipeout_factory_body` (one POST to the config route,
+      body exactly `{"wipeout":"factory"}` — length asserted — with an
+      Authorization header, 200 → OK and AUTH_EXPIRED with no request
+      afterwards; 400 / 403 / 409 → ARG / SCOPE_DENIED / STATE with the
+      status and the cached token reused; the 403 names "declared scope
+      'system:config'"), `test_wipeout_over_http` (sent on an `http://`
+      context), `test_wipeout_bad_mode` (no third value reaches the
+      wire), `test_wipeout_other_2xx` (an empty 204 to the factory wipe
+      → PROTOCOL / 204, the session intact: only the 200 drops it).
+- [x] include/ehem/system.h documents the factory mode — what it erases
       beyond the classic wipe (the PPA internal disk: web UI, `/tmp` TLS
       files, logs), that the Manager UI must be uploaded again, that EPA
       treats it as classic, and when to use it; docs/API-GUIDE.md lists it.
+      — 2026-11-27: `EHEM_WIPE_FACTORY` in `ehem_wipe_mode` and the
+      `ehem_system_wipeout` comment (the whole internal disk formatted:
+      Manager web UI, `/tmp` TLS files, uploads, certificates, logs; the
+      UI uploaded again; EPA as classic; a change of owner or a device in
+      a bad state; plain HTTP only until init + `ehem_tls_recover`); the
+      API-GUIDE index row (`ehem_system_wipeout`, `ehem_wipe_mode`) and
+      the "Migrating from 1.x" signature row.
 - [ ] Attended-only (REQ-TEST-007): no file under `tests/integration/` or
       `tests/disruptive/` passes `EHEM_WIPE_FACTORY` (grep at the RC gate
       STEP-M14-300).
@@ -79,4 +95,9 @@ body is fixed.
       /api/auth/init` returns a challenge; on a PPA no HTTPS until
       re-initialisation and `ehem_tls_recover`). If no attended factory
       wipe is run before the release gate, that is recorded here and the
-      criterion stays open.
+      criterion stays open. *(2026-11-27, STEP-M14-250: open — attended
+      run by the lead (session grant) or STEP-M14-310. No agent run of
+      this step had the user's wipe grant (lead decision L14); the step's
+      scratch script attended_wipe.sh runs the factory variant with
+      `--factory`, only when the user grants a factory wipe and
+      hem-playground supports the disk format.)*

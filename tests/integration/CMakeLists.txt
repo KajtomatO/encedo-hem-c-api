@@ -9,6 +9,11 @@ ehem_add_integration_test(test_checkin_live SOURCES test_checkin_live.c)
 # REQ-SYS-004: live authenticated config GET (public API only).
 ehem_add_integration_test(test_config_live SOURCES test_config_live.c)
 
+# REQ-SYS-016: live key-storage reclaim report (defrag/check — a dry run,
+# nothing written, not audited; public API only). The reclaim itself is the
+# disruptive test_defrag_start_live.
+ehem_add_integration_test(test_defrag_live SOURCES test_defrag_live.c)
+
 # REQ-KEY-001: live authenticated keymgmt list walk (public API only).
 ehem_add_integration_test(test_keymgmt_live SOURCES test_keymgmt_live.c)
 

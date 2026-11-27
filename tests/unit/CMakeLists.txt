@@ -59,8 +59,14 @@ ehem_add_unit_test(test_mobile SOURCES test_mobile.c)
 # The 18 hem-tool unit tests, the forced-mismatch CLI run and their helpers
 # moved to encedo-hem-tool (c/tests/unit) with the tool — M13, 2026-10-28.
 
-# REQ-SYS-004, REQ-SYS-005: config GET / cert install / reboot bindings.
+# REQ-SYS-004, REQ-SYS-005: config GET / cert install / reboot bindings;
+# REQ-SYS-014 / REQ-SYS-022: the classic and factory wipe.
 ehem_add_unit_test(test_config SOURCES test_config.c)
+
+# REQ-SYS-016, REQ-SYS-017: the key-storage reclaim — defrag/check report,
+# defrag/start outcomes (202 / 200 / 409 with the report), the internal
+# empty-2xx request variant.
+ehem_add_unit_test(test_defrag SOURCES test_defrag.c)
 
 # REQ-KEY-001: keymgmt list binding + full-repository walk (pagination).
 ehem_add_unit_test(test_keymgmt SOURCES test_keymgmt.c)
