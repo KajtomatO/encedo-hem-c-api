@@ -1,9 +1,9 @@
 ---
 id: REQ-OPS-011
 title: Binding for /api/crypto/kdf (HKDF / SP 800-108 from a stored HMAC key)
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-210 done): approved → implemented — 7 of 8 criteria ticked (da026d8: ehem_kdf HKDF and SP 800-108 byte-exact against local references on the virtual HEM, the buffer zeroized on failure, the secret path); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D25 — `ehem_kdf(ctx, kid, alg, salt, salt_len, info, info_len, okm, okm_len)` writes into a caller buffer; decision D8 — client-side pre-validation where the device rejects deterministically, incl. the reserved HKDF prefix `encedo-` of a decoded kdf `info`; decision D2 — device-request status mapping); ARCHITECTURE.md §11 M14 phase 4 (`crypto/kdf`); OAS 1.3.1 385-387 (reserved prefix `encedo-`), 394 (new route), 6739-6870 (`POST /api/crypto/kdf`: access, check order, field check order 6783-6784, statuses 6822-6850), 12364-12417 (`CryptoKdfRequest` / `CryptoKdfReply`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:3079-3281 (`api_post_crypto_kdf`; the `info` prefix check at :3211), Firmware/src/crypto.c:1667-1742 (`CRYPTO_KDF`: HMAC SHA2 key only, the PRF hash of the key type), Firmware/src/crypto.h:28-31 (`CRYPTO_KDF_HKDF`, `CRYPTO_KDF_SP800_108`, `CRYPTO_KDF_OUT_MIN` 16, `CRYPTO_KDF_OUT_MAX` 128) and Firmware/src/misc.c:2026-2041 (`hkdf_ctx_reserved`) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items crypto-kdf, hkdf-reserved-and-silent-ignores, crypto-ref-gains; design question 18)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-013", "REQ-API-014", "REQ-KEY-009", "REQ-OPS-006"]
 supersedes: null

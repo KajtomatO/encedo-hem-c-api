@@ -1,9 +1,9 @@
 ---
 id: REQ-OPS-012
 title: Binding for /api/crypto/hmac/otp (HOTP / TOTP)
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-210 done): approved → implemented — 8 of 9 criteria ticked (da026d8: ehem_otp_generate / ehem_otp_verify against RFC 4226 / 6238 references on the virtual HEM, match → OK, mismatch → EHEM_ERR_VERIFY_FAILED, the reply step checked against the request); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D24 — `ehem_otp_params` + `ehem_otp_generate` / `ehem_otp_verify`, the verify window explicit with 0 = the exact step, `digits` / `period` 0 = the device defaults, match → EHEM_OK, mismatch → EHEM_ERR_VERIFY_FAILED; decision D2 — EHEM_ERR_VERIFY_FAILED and the device-request status mapping; decision D8 — client-side pre-validation where the device rejects deterministically); ARCHITECTURE.md §11 M14 phase 4 (`hmac/otp`); OAS 1.3.1 394 (new route), 5572-5733 (`POST /api/crypto/hmac/otp`: RFC 4226 / RFC 6238 on a stored `SHA1` key, no replay state 5581-5583, field check order 5615-5617, statuses 5682-5713), 11808-11886 (`CryptoHmacOtpRequest` / `CryptoHmacOtpReply`), 5155-5160 (`keymgmt/derive` HKDF-SHA512 with info `encedo-derive:v1:<type>`, a `SHA1` seed of 20 B) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:3299-3580 (`api_post_crypto_hmac_otp`), Firmware/src/crypto.c:1747-1810 (`CRYPTO_OTP`: HMAC-SHA1 of the 8-byte big-endian counter, dynamic truncation, mod 10^digits) and Firmware/src/crypto.h:32 (`CRYPTO_OTP_WINDOW_MAX` 10) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items hmac-otp, crypto-ref-gains; design question 17; SDK src/json.h:93-104 — `ehem_json_add_int64`, exact below 2^53)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-003", "REQ-API-013", "REQ-API-014", "REQ-KEY-005", "REQ-KEY-009"]
 supersedes: null

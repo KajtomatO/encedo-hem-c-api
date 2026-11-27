@@ -8,18 +8,18 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-195 DONE — an inserted chore fixing a 1.x defect found in the STEP-M14-110 "
-    "review: ehem_key_delete, ehem_system_reboot, ehem_system_shutdown and the storage lock / unlock calls read "
-    "EHEM_ERR_PROTOCOL with http_status 200 as success, so a login whose token POST answered 200 without a token "
-    "returned EHEM_OK and the operation was never sent. All four now read the route's own reply status "
-    "(ehem_proto_request_any_2xx): a 2xx from the route, with or without a body, is success; reboot / shutdown "
-    "drop the token cache only then. Proof: ./dev ci gcc + clang 44/44 on both backends, ASan 44/44, the gates, "
-    "MinGW -fsyntax-only, nine mutants killed (the 1.x sources fail the new cases); the virtual HEM: "
-    "test_keymgmt_mutate_live 4/4 and test_hmac_live 5/5 (cleanup through the new delete path). No status change; "
-    "REQ-SYS-008 rev bump (its success bullet, record only) and REQ-SYS-005 criterion 1 ticked (a records gap "
-    "since M7; criteria 2 and 3 carried by STEP-M14-300). STEP-M14-210 is in doing (its own worktree). Same day, "
-    "earlier: STEP-M14-110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the "
-    "decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-210 DONE — crypto/kdf and hmac/otp. ehem_kdf(ctx, kid, alg, salt, info, okm, "
+    "okm_len) runs HKDF or SP 800-108 on a stored HMAC-SHA2 key into the caller's buffer (16..128 B; zeroized on "
+    "every failure; salt / info may overlap okm); ehem_otp_generate / ehem_otp_verify with ehem_otp_params (HOTP "
+    "/ TOTP, digits, period, explicit time or the device clock, an explicit verify window) — match → EHEM_OK, "
+    "mismatch → EHEM_ERR_VERIFY_FAILED, the reply step checked against the request; both on the secret request "
+    "path; the JSON layer writes 53-bit integers exactly (cJSON printed 2^53-1 as a 15-digit double). Proof: "
+    "./dev ci gcc + clang 47/47 on both backends, ASan 47/47, the gates, MinGW -fsyntax-only, 23 mutants killed, "
+    "RFC 4226 / 6238 / 2202 / 4231 vectors; the virtual HEM: test_kdf_live and test_otp_live byte-exact on both "
+    "backends. Status changes: REQ-OPS-011 and REQ-OPS-012 → implemented (physical criteria carried by "
+    "STEP-M14-310); REQ-API-014 stays approved until STEP-M14-200 and 230 are done. STEP-M14-200 is in doing (its "
+    "own worktree). Same day, earlier: STEP-M14-195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, "
+    "080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
