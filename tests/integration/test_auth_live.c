@@ -211,7 +211,7 @@ static void test_live_prefetch_set(void **state)
                      EHEM_OK);
     assert_string_equal(t, bearer);
 
-    rc = ehem_key_list(ctx, 0, 0, &page);
+    rc = ehem_key_list(ctx, 0, 0, 0, &page);
     if (rc != EHEM_OK) {
         fail_msg("ehem_key_list on the prefetched bearer failed: %s (%s)",
                  ehem_rc_str(rc), ehem_last_error(ctx)->message);
@@ -220,8 +220,14 @@ static void test_live_prefetch_set(void **state)
            (unsigned)page->listed);
     ehem_key_page_free(page);
     page = NULL;
-    rc = ehem_key_search(ctx, (const uint8_t *)"EHEMTEST", 8,
-                         EHEM_KEY_SEARCH_PREFIX, 0, 0, &page);
+    {
+        ehem_key_search_params sp;
+        memset(&sp, 0, sizeof sp);
+        sp.pattern     = (const uint8_t *)"EHEMTEST";
+        sp.pattern_len = 8;
+        sp.match       = EHEM_KEY_SEARCH_PREFIX;
+        rc = ehem_key_search(ctx, &sp, 0, 0, &page);
+    }
     if (rc != EHEM_OK) {
         fail_msg("ehem_key_search on the prefetched bearer failed: %s (%s)",
                  ehem_rc_str(rc), ehem_last_error(ctx)->message);
