@@ -2,7 +2,7 @@
 id: STEP-M14-310
 title: "Physical validation (attended) — the physical HEM upgraded to 1.3.1, wiped over http:// and initialised again, TLS re-provisioned, the full live and disruptive suites and the attended init / wipe runs on it, the cloud paths; fixes as STEP-M14-311, 312, … and further rcs as needed"
 milestone: M14
-implements: ["REQ-SYS-013", "REQ-NET-005", "REQ-TEST-008", "REQ-TEST-009"]
+implements: ["REQ-SYS-013", "REQ-NET-005", "REQ-TEST-008", "REQ-TEST-009", "REQ-API-013", "REQ-NET-007"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#9-testing-policy"]
 depends_on: ["STEP-M14-300"]
@@ -122,3 +122,4 @@ procedure (the user tags), and the affected suites re-run on the unit.
       and release ids recorded; TRACE regenerated.
 - [ ] REQ-AUTH-014 attended criterion: one `ehem_auth_prefetch` of a two-value set in mobile mode rings the phone once; record whether the app narrows the set (if the user runs the mobile flows with the phone app).
 - [ ] REQ-TEST-008 / REQ-TEST-009 (carried from STEP-M14-010): their physical-validation criteria — the gate passes on the upgraded unit and the live suite runs on it with no source edit (no identity pin) — ticked.
+- [ ] REQ-API-013 / REQ-NET-007 (carried from STEP-M14-030): their physical-validation criteria — the status table and the request pre-checks hold on the upgraded unit (a 418 over http:// refused locally, a 413-sized body refused locally, 404 / 409 / 400 as on the virtual HEM).

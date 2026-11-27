@@ -1,9 +1,9 @@
 ---
 id: REQ-API-013
 title: Device HTTP status mapping for firmware 1.3.x
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-030 done): approved → implemented — the device / cloud tables and the unit criteria (04a84be); the search-404 and duplicate-import legs are carried by STEP-M14-100, the ECDH 400 leg by STEP-M14-170, the header-notes sweep by STEP-M14-270, the physical criterion by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D2 — EHEM_ERR_STATE and EHEM_ERR_VERIFY_FAILED appended, the device-request table, the 403-on-/api/auth/* rule, the cloud legs keep the 1.x table, map_406_not_found and the search 404→empty remap removed); ARCHITECTURE.md §11 M14 phase 2 ("status mapping: not found 404, bad input 400, device state / busy 409, 406 = storage or operation failure"); OAS 1.3.1 334-358 (status table), 327 (error bodies empty), 157-166 and 507-511 (busy 409 on every /api/ endpoint but status / version), 289-296 (418), 434-435 (status clean-up), 643-645, 685-687, 716, 833-835, 863, 903-905, 934, 1029-1031, 1312, 1385-1387, 1417, 1509-1511 (403 = RTC not set on auth/token, auth/init, ext/request, ext/token), 1074, 1114-1116, 1148, 1211-1213, 1247, 1279-1281 (403 = scope / role on ext/init, ext/validate, ext/mac) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:209-235 (FLS / not initialised / busy → 409, then 401, then 418) and Firmware/src/api.c:1757-1760 (the soft-brick 503 for every path but check-in), Firmware/src/api_system.c:3319-3323, :3358-3362 (the defrag check / start 503) at tag 1.3.1; the M14 cross-cutting study 2026-11-26 (items status-map-device-2-0, status-map-cloud-split, keymgmt-406-not-found-removal, search-404-empty-page, auth-403-remaps-unchanged; SDK src/proto_common.c:39-51, :245-251, src/proto_keymgmt.c:365-381, :870, src/proto_notify.c:126-130); baseline run 2026-11-26 on the virtual HEM (404 for an unknown KID on get / delete / update, 409 for a duplicate import, 400 for an ECDH family mismatch)
 depends_on: ["REQ-API-003", "REQ-API-004"]
 supersedes: null

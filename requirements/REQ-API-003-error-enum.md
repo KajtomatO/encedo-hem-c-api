@@ -1,9 +1,9 @@
 ---
 id: REQ-API-003
 title: Single error enum distinguishing consumer-required conditions
-status: needs-reverify
+status: verified
 priority: must
-revision: 3   # 2026-11-26 (M14): EHEM_ERR_STATE and EHEM_ERR_VERIFY_FAILED appended after EHEM_ERR_BACKEND_MISMATCH (decision D2); the minimum list and the criteria name them, ehem_rc_str covers them; append-only carried into 2.x by REQ-API-012; needs-reverify until STEP-M14-030. Rev 2 = 2026-10-12 note (EHEM_ERR_BACKEND_MISMATCH appended in 1.2.0)
+revision: 4   # 2026-11-27 (STEP-M14-030 done): needs-reverify → verified — all seven criteria ticked (04a84be; test_context pins the 17 numeric values, ehem_rc_str covers EHEM_ERR_STATE / EHEM_ERR_VERIFY_FAILED). Rev 3: 2026-11-26 (M14): EHEM_ERR_STATE and EHEM_ERR_VERIFY_FAILED appended after EHEM_ERR_BACKEND_MISMATCH (decision D2); the minimum list and the criteria name them, ehem_rc_str covers them; append-only carried into 2.x by REQ-API-012; needs-reverify until STEP-M14-030. Rev 2 = 2026-10-12 note (EHEM_ERR_BACKEND_MISMATCH appended in 1.2.0)
 source: ARCHITECTURE.md §4; HEM-SDK-8 and HEM-ERR-1 (requirements/start_point/encedo-pkcs11/REQUIREMENTS-hem.md); rev 2 — note 2026-10-12 (M12 decomposition, §6.2 approved in chat; no status change): the list is a minimum and `ehem_rc` is append-only (REQ-API-008) — M12 appends `EHEM_ERR_BACKEND_MISMATCH` (REQ-API-010); rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D2 of the M14 decomposition — append `EHEM_ERR_STATE` (device state forbids the operation now: HTTP 409 and 503, OAS 1.3.1 349, 357) and then `EHEM_ERR_VERIFY_FAILED` (a verification ran and the result is "not valid": `verified:false`, OTP mismatch, logger proof mismatch; OAS 1.3.1 339), the enum stays append-only (REQ-API-012); ARCHITECTURE.md §11 M14 phase 2
 depends_on: []
 supersedes: null

@@ -3,7 +3,7 @@ id: REQ-AUTH-004
 title: Automatic check-in recovery on clock-drift login failure
 status: needs-reverify
 priority: must
-revision: 2   # 2026-11-26 (M14): criteria revision — a challenge `exp` below 1631050000 (the device clock is still the uptime) is no drift evidence, so a 401 there never costs a check-in; the live criterion is re-proven on firmware 1.3.1; verified → needs-reverify until STEP-M14-130 is done
+revision: 3   # 2026-11-27 (STEP-M14-030): record only — cross-reference to REQ-API-013's busy-409 exception for the drift / RTC recovery (status unchanged). Rev 2:2026-11-26 (M14): criteria revision — a challenge `exp` below 1631050000 (the device clock is still the uptime) is no drift evidence, so a 401 there never costs a check-in; the live criterion is re-proven on firmware 1.3.1; verified → needs-reverify until STEP-M14-130 is done
 source: user decision 2026-07-17 (M7 decomposition; raised from the M6-010 finding — device RTC runs ~8% fast, logins 401 once drift exceeds the requested TTL, `hem-tool checkin` resyncs the clock; KNOWN-ISSUES.md "Device clock runs ~8% fast"); encedo_firmware api_auth.c api_post_auth_token (fw v1.2.2 — rejects an eJWT whose `exp` is already past device time with 401); rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): the uptime-clock rule — ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 549-550, 723-732, 741-751, 9186-9187, 9389 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_auth.c:369-379 (exp checked against the device clock) and :478-487 (RTC set from `iat` above the epoch floor 1631050000) at tag 1.3.1; M14 study auth.json item auth-drift-evidence-uptime-clock (design question 12)
 depends_on: ["REQ-AUTH-001", "REQ-SYS-003", "REQ-NET-005"]
 supersedes: null
@@ -67,6 +67,8 @@ epoch value (`iat` > 1631050000, api_auth.c:480; OAS 741-746) is reused as
 the threshold. Each retry still fetches a fresh challenge, which 1.3.1's
 single-use `jti` requires (OAS 723-732). A 403 or 409 met during the
 recovery maps per REQ-AUTH-003.
+
+**Exception (REQ-API-013; 2026-11-27, STEP-M14-030):** when the recovery's own check-in meets a device 409 (busy: software install or disk format; self-test failure state), the call returns `EHEM_ERR_STATE` with the check-in's `http_status` 409 and the original cause first in the detail — the device state is the actionable fact; every other check-in failure keeps the original rc as stated above. Record only: the exception is REQ-API-013's approved "a 409 during a recovery surfaces as EHEM_ERR_STATE" rule.
 
 **Acceptance criteria:**
 - [x] Unit (fake transport, pinned clock): drifted challenge `exp` +

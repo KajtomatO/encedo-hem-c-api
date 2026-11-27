@@ -8,17 +8,20 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-020 DONE — the 2.0.0 version line. project(VERSION 2.0.0); "
-    "libencedo-hem.so.2.0.0 with SONAME libencedo-hem.so.2; ehem_version() \"2.0.0\"; the package version file "
-    "refuses 1.x requests; the MinGW cross build still names libencedo-hem.dll; the export gate runs on the "
-    "working tests/unit/exports_baseline_2.0.txt (110 names; the 1.0 baseline is gone — git keeps it) with the "
-    "REQ-API-012 message; package-lib.sh derives the SONAME from the project version; ehem.h and "
-    "docs/API-GUIDE.md state the 2.x promise and open 'Migrating from 1.x'. Proof: ./dev ci gcc + clang 39/39 on "
-    "both backends, ASan 39/39, the gates, MinGW -fsyntax-only, the local Release dry runs of both variants (the "
-    "-shared consumers load libencedo-hem.so.2 and libwolfssl.so.42 from the package). Status changes: "
-    "REQ-API-012 approved → implemented (rev 2 adds the array-element clarification), REQ-BUILD-010 "
-    "needs-reverify → implemented; their remaining criteria are carried by STEP-M14-270, 300 and 320. Same day, "
-    "earlier: STEP-M14-010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-030 DONE — the device status mapping of firmware 1.3.x. Device requests map "
+    "through one table (400 / 413 / 418 → EHEM_ERR_ARG, 401 → AUTH_FAILED after the single re-acquire, 403 → "
+    "SCOPE_DENIED except the RTC 403 of auth/token, auth/init, ext/request and ext/token → EHEM_ERR_DEVICE "
+    "\"device RTC not set\", 404 → NOT_FOUND, 409 / 503 → the new EHEM_ERR_STATE, 406 / 5xx → DEVICE); cloud legs "
+    "keep the 1.x table; EHEM_ERR_STATE (15) and EHEM_ERR_VERIFY_FAILED (16) appended; JSON bodies over 7300 B "
+    "and keymgmt / crypto over http:// refused before any token; map_406_not_found and the search 404 remap gone; "
+    "a busy 409 met by a recovery's own check-in surfaces as STATE (REQ-API-013; record-only cross-references in "
+    "REQ-AUTH-004 / REQ-NET-005). Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, the gates, "
+    "MinGW -fsyntax-only on 25 files, test_status_map; the virtual HEM: unknown-KID delete / get → 404 NOT_FOUND, "
+    "derive dedup 409 → STATE, the ML-DSA-87 2048-byte verify refused locally, plain-HTTP keymgmt / crypto 418 "
+    "and an 8000-byte body 413 confirmed by probes; the live suite 8 / 13 as in the record. Status changes: "
+    "REQ-API-003 and REQ-KEY-004 → verified; REQ-API-013 and REQ-NET-007 → implemented (remaining criteria "
+    "carried by STEP-M14-100, 170, 270, 310); REQ-AUTH-003 stays needs-reverify until STEP-M14-160. Same day, "
+    "earlier: STEP-M14-020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

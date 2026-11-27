@@ -1,9 +1,9 @@
 ---
 id: REQ-NET-007
 title: Device request limits checked before sending (7300 B body, TLS-only paths on http://)
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-030 done): approved → implemented — seven of eight criteria ticked (04a84be); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D8 — client-side pre-validation wherever the device rejects deterministically, among them a JSON body > 7300 B and /api/keymgmt/* or /api/crypto/* on an http:// context, REQ-NET-007; decision D2 — 413 / 418 → EHEM_ERR_ARG); ARCHITECTURE.md §11 M14 phase 3 (transport); OAS 1.3.1 104 (JSON body 7300 B → 413, connection closed), 352, 9112-9113 (413 sent before the body is read), 7732-7734 (an ML-DSA-87 verify fits only about 780 B of msg), 289-296, 354, 9115-9116 (418 on every /api/keymgmt/* and /api/crypto/* endpoint over plain HTTP; all other endpoints work over HTTP), 452-463 (after the upgrade the device is wiped over plain HTTP: auth/token and POST /api/system/config work there) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.h:78 (MAX_POST_JSON_BODY = ipconfigTCP_MSS × 5), Firmware/src/api.c:1963-1965 (content_len > MAX_POST_JSON_BODY → 413), Firmware/src/api_keymgmt.c:226-235 (the bearer is checked — 401 — before the TLS check — 418) at tag 1.3.1; the M14 cross-cutting study 2026-11-26 (items body-limit-precheck-413, tls-required-418, wipe-over-plain-http; SDK src/proto_common.c:123-153 — the token is acquired before the first send —, src/context.c:62-75 — http:// accepted)
 depends_on: ["REQ-NET-001", "REQ-API-004", "REQ-API-013", "REQ-AUTH-003"]
 supersedes: null
