@@ -2,7 +2,7 @@
 id: STEP-M14-300
 title: "RC gate — every suite green on the virtual HEM (local and CI), tests/unit/exports_baseline_2.0.txt frozen, the docs checklist, a local release dry run with the .so.2 assets, then the user's v2.0.0-rc1 and its release run"
 milestone: M14
-implements: ["REQ-API-012", "REQ-BUILD-010", "REQ-BUILD-004"]
+implements: ["REQ-API-012", "REQ-BUILD-010", "REQ-BUILD-004", "REQ-SYS-014", "REQ-SYS-022"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#4-public-api--conventions"]
 depends_on: ["STEP-M14-270", "STEP-M14-290"]
@@ -153,3 +153,4 @@ API-change list for them (it is the "Migrating from 1.x" section).
       ARCHITECTURE §11 M14 RC record written.
 - [ ] REQ-BUILD-004 (carried from STEP-M14-010): every `./dev` command run once from a fresh clone of the release candidate on the dev host (the original 2026-07-16 criterion; `install-dependencies` only up to its prompt), recorded in the criterion.
 - [ ] Windows link check (from STEP-M14-050): the wolfSSL crypto shim now calls `wc_ecc_rs_raw_to_sig`; the Windows CI legs (MSYS2 wolfSSL) and the release job's pinned wolfSSL 5.7.2 must link it — confirmed from the CI / release run logs of the candidate.
+- [ ] REQ-SYS-014 / REQ-SYS-022 (carried from STEP-M14-250): the RC-gate grep — no file under tests/integration or tests/disruptive calls ehem_system_wipeout or uses EHEM_WIPE_FACTORY (attended-only, REQ-TEST-007).

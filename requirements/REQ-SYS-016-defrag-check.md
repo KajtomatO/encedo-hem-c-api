@@ -1,9 +1,9 @@
 ---
 id: REQ-SYS-016
 title: Binding for /api/system/defrag/check
-status: approved
+status: implemented
 priority: should
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-250 done): approved → implemented — 5 of 6 criteria ticked (615189a: ehem_system_defrag_check with the typed report, live on the virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D17 — `ehem_system_defrag_check` returning a typed report; decision D2 — device status mapping, REQ-API-013); ARCHITECTURE.md §11 M14 phase 4 ("`defrag/check` / `start`"); OAS 1.3.1 340-341 and 357 (2xx task codes; 503 also for `defrag/check` / `start` when the reclaim buffers cannot be allocated), 397 (new route), 524-530 (DEV-521: broken key-chain ranges reported by `defrag/check`, removed only by `defrag/start`), 3946-4014 (`GET /api/system/defrag/check`: dry run, nothing written 3952-3955, broken ranges 3957-3966, builds / no FLS check 3968, check order 3970-3973, ~144 KB of heap and the key-storage lock 3975-3976, example 3987-3998, 409 4006-4007, 503 4013-4014), 11169-11216 (`SystemOpsDefragReport`: members and order, required list 11172) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:3254-3278 (`__defrag_access`: 409 busy → 409 not initialised → 401 → 403 exact `system:config`), :3280-3304 (`__defrag_report_json`: the eleven members), :3307-3335 (`api_get_system_defrag_check`: −101 → 503, −100 → 409, other errors → 500) at tag 1.3.1; the M14 system study 2026-11-26 (item defrag-check) and the cross-cutting study (item empty-2xx-helper); baseline run 2026-11-26 on the virtual HEM, finding N8 (the deleted-record counter is high and rising — 316 at the selftest, 368 by a later rerun, about 50 per suite run — with freeslots 510; repeated suite runs may eventually need a reclaim)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-005", "REQ-API-013"]
 supersedes: null

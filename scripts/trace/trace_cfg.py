@@ -8,16 +8,19 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-120 DONE — key derivation on firmware 1.3.1. ehem_key_derive takes `const "
-    "ehem_key_derive_params *` (kid, label, type, at most one peer — ext_kid or pubkey; none selects an HMAC-SHA2 "
-    "parent — mode, descr, hkdf_salt 1..128 B); the device's HKDF-SHA512 with info `encedo-derive:v1:<type>` is "
-    "reproduced byte for byte on the virtual HEM (an ECDH parent with and without a salt, an HMAC parent, "
-    "ext_kid, CURVE25519 and SHA1 targets; SECP* targets checked for determinism); a duplicate derive → 409 → "
-    "EHEM_ERR_STATE; crypto_ref gains SHA-1. Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, the "
-    "gates, MinGW -fsyntax-only, a mutation tree; test_derive_live 8/8 on both backends (15 byte-exact legs), the "
-    "live suite 17 pass / 4 fail on both backends. REQ-KEY-009 stays needs-reverify until STEP-M14-240 appends "
-    "record_out / return_pubkey. STEP-M14-190 is in doing (its own worktree). Same day, earlier: STEP-M14-220, "
-    "100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-250 DONE — key-storage reclaim and the wipe modes. ehem_system_defrag_check "
+    "returns the typed reclaim report (tolerant parse; a 503 from the route itself → EHEM_ERR_STATE with the "
+    "reclaim-buffer detail); ehem_system_defrag_start reports whether a reclaim was requested (202 → started, the "
+    "token cache dropped; 200 → nothing to reclaim; 409 with the report → STATE, the report kept in "
+    "device_payload); ehem_system_wipeout(ctx, mode) with EHEM_WIPE_CLASSIC (wipeout:true) and EHEM_WIPE_FACTORY "
+    "(wipeout:'factory'), 200-only success. Proof: ./dev ci gcc + clang 42/42 on both backends, ASan 42/42, the "
+    "gates, MinGW -fsyntax-only; the virtual HEM: test_defrag_live green, the disruptive test_defrag_start_live "
+    "green (the module reclaimed 2141 deleted records; a key created before kept its KID and label), the live "
+    "suite 19 pass / 4 fail. Wipes stay attended-only (REQ-TEST-007): none ran; a guarded attended script is "
+    "ready for the lead. Status changes: REQ-SYS-016, 017, 014 and 022 → implemented (the RC-gate grep carried by "
+    "STEP-M14-300, the physical / attended criteria by STEP-M14-310). The run was resumed once after a "
+    "usage-limit stop. STEP-M14-190 is in doing (its own worktree). Same day, earlier: STEP-M14-120, 220, 100, "
+    "160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

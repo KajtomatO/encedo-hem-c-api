@@ -1,9 +1,9 @@
 ---
 id: REQ-SYS-022
 title: Factory wipe mode
-status: approved
+status: implemented
 priority: should
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-250 done): approved → implemented — the unit criteria ticked (615189a: EHEM_WIPE_FACTORY sends wipeout:'factory'); the RC-gate grep is carried by STEP-M14-300, the attended factory wipe by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D3 — the factory wipe is in the 2.0.0 scope; decision D17 — `ehem_system_wipeout(ctx, ehem_wipe_mode {EHEM_WIPE_CLASSIC=0, EHEM_WIPE_FACTORY})`, attended-only; decision D28 — the virtual HEM may be wiped and re-initialised in the decomposition session only); ARCHITECTURE.md §11 M14 decomposition decisions ("2.0.0 also binds every 1.3.1 feature of the bound endpoints (… factory wipe …)"); OAS 1.3.1 2232-2236 (Mode 2 access; the disk format of `wipeout:"factory"` is PPA-only, ignored on EPA), 2318-2329 (`wipeout`: `"factory"` = the classic wipe plus, on PPA, a format of the internal disk — the web UI must be uploaded again; for a change of owner with an own domain; `/tmp` and `/webroot` go with it), 2455-2456 (400 for a string other than `"factory"`), 10547-10558 (`wipeout`: boolean or string) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:1612-1643 (DEV-438: `"factory"` — "service wipe to the factory default, the internal disk is formatted as well (UI, TLS files, uploads, certificates, logs) - for a device in a bad state"; `format_internal_disk()` under USB_MSC_AVAILABLE before `restart_bootloader`) at tag 1.3.1; the M14 system study 2026-11-26 (item config-wipeout; design question 5 — bind it, attended-only like the classic wipe); REQ-TEST-007 (attended-only class: no live CTest for the device wipe)
 depends_on: ["REQ-SYS-014", "REQ-TEST-007"]
 supersedes: null
