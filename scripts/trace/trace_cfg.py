@@ -8,17 +8,17 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-280 DONE — the hem-playground experiment (chore, no REQ): a temporary "
-    "virtual HEM can be created on the dev host — hem-playground f475f49 in Docker Compose, loopback only, cold "
-    "start ~9 s, warm ~1 s, 398 MB of images, unseeded, its clock from one check-in; init / wipe / re-init "
-    "automatable in 10-14 s with no human step; the live suite on a local module matches the hosted one at the "
-    "same commit and runs the policy-off branches the hosted module (policy 0x7) cannot; the lead's local replay "
-    "made a fresh module per run for policy 0x0 and 0x7 and ran the integration and disruptive labels on each. "
-    "The draft recommendation and the decisions for STEP-M14-290 (the CI usage — the user's, after the "
-    "experiment) are in ARCHITECTURE §11 M14 phase 6; the CI prototype the lead had prepared moved to "
-    "STEP-M14-290 as input, nothing pushed. No status change. STEP-M14-240 is in doing (its own worktree). Same "
-    "day, earlier: STEP-M14-070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, "
-    "130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-285 DONE — inserted chore, a test defect: test_ext_login_live's 'tampered "
+    "signature' leg swapped the LAST character of the authreply JWT, whose HS256 tag segment is 43 base64url "
+    "characters with 4 data and 2 padding bits in the last one — for an original A-D the decoded tag stayed the "
+    "same and the device rightly issued a token, a pass-through one run in 16 (seen in STEP-M14-180's hosted run "
+    "and the STEP-M14-280 local replay). The leg now swaps the second-to-last character (6 data bits; an "
+    "exhaustive check over the 64 characters: 0 / 64 unchanged, against 4 / 64 at the last). Proof: ./dev ci "
+    "green, MinGW -fsyntax-only clean, test_ext_login_live 3 / 3 on each backend on the hosted virtual HEM, the "
+    "tamper → 401 every time. The device ignoring non-zero base64url padding bits is a difference-log row (no SDK "
+    "change). No status change. STEP-M14-240 is in doing (its own worktree). Same day, earlier: STEP-M14-280, "
+    "070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, "
+    "020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
