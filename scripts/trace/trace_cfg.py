@@ -8,19 +8,21 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-250 DONE — key-storage reclaim and the wipe modes. ehem_system_defrag_check "
-    "returns the typed reclaim report (tolerant parse; a 503 from the route itself → EHEM_ERR_STATE with the "
-    "reclaim-buffer detail); ehem_system_defrag_start reports whether a reclaim was requested (202 → started, the "
-    "token cache dropped; 200 → nothing to reclaim; 409 with the report → STATE, the report kept in "
-    "device_payload); ehem_system_wipeout(ctx, mode) with EHEM_WIPE_CLASSIC (wipeout:true) and EHEM_WIPE_FACTORY "
-    "(wipeout:'factory'), 200-only success. Proof: ./dev ci gcc + clang 42/42 on both backends, ASan 42/42, the "
-    "gates, MinGW -fsyntax-only; the virtual HEM: test_defrag_live green, the disruptive test_defrag_start_live "
-    "green (the module reclaimed 2141 deleted records; a key created before kept its KID and label), the live "
-    "suite 19 pass / 4 fail. Wipes stay attended-only (REQ-TEST-007): none ran; a guarded attended script is "
-    "ready for the lead. Status changes: REQ-SYS-016, 017, 014 and 022 → implemented (the RC-gate grep carried by "
-    "STEP-M14-300, the physical / attended criteria by STEP-M14-310). The run was resumed once after a "
-    "usage-limit stop. STEP-M14-190 is in doing (its own worktree). Same day, earlier: STEP-M14-120, 220, 100, "
-    "160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-190 DONE — transport hygiene. The default transport pins HTTP/1.1 and keeps "
+    "one connection per request (FORBID_REUSE, no Connection header — REQ-NET-002); secret-bearing request "
+    "bodies, reply bodies, base64 buffers and parsed JSON trees are zeroized on every path (the EHEM_PROTO_SECRET "
+    "request flag, a wiping transport write callback, a pre-check before parsing secret replies, an escaped "
+    "\\u0000 refused, secret replies never in device_payload) for cipher, wrap, ecdh, hmac, ML-KEM, X-Wing, random "
+    "and the login / init / ext-token exchanges (REQ-API-014; the bindings of STEP-M14-200 / 210 / 230 use the "
+    "path directly); every argument refusal now replaces the previous call's detail (REQ-API-004, a sweep of "
+    "every module). Proof: ./dev ci gcc + clang 44/44 on both backends, ASan 44/44, the gates, MinGW "
+    "-fsyntax-only, test_secret_wire (free / realloc wrappers) and test_arg_refusal, 21 of 22 wipe mutants "
+    "killed; the virtual HEM: the wire log of test_system_live / test_keymgmt_live (HTTP/1.1, one connection "
+    "each), test_defrag_live and test_cipher_live after the merge with STEP-M14-250's request variant. Status "
+    "change: REQ-NET-002 → verified; REQ-API-014 stays approved until STEP-M14-200, 210 and 230 are done. The run "
+    "was resumed once after a usage-limit stop. STEP-M14-110 is in doing (its own worktree). Same day, earlier: "
+    "STEP-M14-250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition "
+    "(below).)"
 )
 
 TOTALS_NOTE = (

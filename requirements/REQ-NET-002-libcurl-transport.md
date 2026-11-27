@@ -1,9 +1,9 @@
 ---
 id: REQ-NET-002
 title: Default transport implemented with libcurl
-status: needs-reverify
+status: verified
 priority: must
-revision: 2   # 2026-11-26 (M14): meaning change — one connection per request (CURLOPT_FORBID_REUSE, no `Connection: keep-alive` sent; the SDK never reused connections since STEP-M3-020) and an HTTP/1.1 pin (CURLOPT_HTTP_VERSION = CURL_HTTP_VERSION_1_1) replace "connections are reused" (user decision D7); the never-true reuse criterion is withdrawn to History; needs-reverify until STEP-M14-190
+revision: 3   # 2026-11-27 (STEP-M14-190 done): needs-reverify → verified — every criterion ticked (2615fbb: CURLOPT_HTTP_VERSION 1.1, FORBID_REUSE kept, no Connection header; the wire log on the virtual HEM shows HTTP/1.1 and one connection per transfer). Rev 2: 2026-11-26 (M14): meaning change — one connection per request (CURLOPT_FORBID_REUSE, no `Connection: keep-alive` sent; the SDK never reused connections since STEP-M3-020) and an HTTP/1.1 pin (CURLOPT_HTTP_VERSION = CURL_HTTP_VERSION_1_1) replace "connections are reused" (user decision D7); the never-true reuse criterion is withdrawn to History; needs-reverify until STEP-M14-190
 source: ARCHITECTURE.md §1 (libcurl decision), §7; rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D7 of the M14 decomposition — one connection per request kept, HTTP/1.1 pinned, a keep-alive opt-in goes to BACKLOG; OAS 1.3.1 50 (the request line must end in HTTP/1.<digit>), 298-319 (the connection stays open only when the request sent `Connection: keep-alive`), 425 (keep-alive honoured since 1.3.x), 52 (2 s idle limit) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.c:1634-1646 (`Connection` parsed as a token list) and :345-356 (the keep decision) at tag 1.3.1; the M14 cross-cutting study 2026-11-26 (items keepalive-one-shot and http11-pin; SDK src/transport_curl.c:490-497; libcurl 8.10.1 sends no `Connection` header by default)
 depends_on: ["REQ-NET-001"]
 supersedes: null
