@@ -12,11 +12,17 @@
  *           is byte-equal to ehem_json_print; ehem_json_is_well_formed /
  *           ehem_json_parse_secret accept RFC 8259 JSON — which cJSON then
  *           parses — and refuse truncated, malformed and over-deep bodies
- *           before the parser allocates)
+ *           before the parser allocates),
+ *           REQ-OPS-012 (ehem_json_add_uint53 prints 0 .. 2^53 - 1 as exact
+ *           plain digits through both prints — where ehem_json_add_int64
+ *           would send 2^53 - 1 as 9.00719925474099e+15 — and the device's
+ *           reader gets the same value back; above 2^53 - 1 and NULL
+ *           arguments are refused)
  */
 #include <stdarg.h>
 #include <stddef.h>
 #include <setjmp.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -472,6 +478,66 @@ static void test_json_well_formed_check(void **state)
     assert_false(ehem_json_is_well_formed(longnum, 64));
 }
 
+/* ehem_json_add_uint53: every digit at any magnitude up to 2^53 - 1, through
+ * the plain and the secret print alike, read back exactly by a parser.
+ * verifies: REQ-OPS-012 (the OTP time / counter on the wire) */
+static void test_add_uint53_exact(void **state)
+{
+    static const struct {
+        uint64_t    v;
+        const char *text;
+    } CASES[] = {
+        { 0u, "0" },
+        { 42u, "42" },
+        { UINT64_C(2147483648), "2147483648" },
+        { UINT64_C(1000000000000000), "1000000000000000" },
+        { UINT64_C(4503599627370497), "4503599627370497" },
+        { UINT64_C(9007199254740990), "9007199254740990" },
+        { EHEM_JSON_UINT53_MAX, "9007199254740991" },
+    };
+    char want[64];
+    size_t i;
+
+    (void)state;
+    for (i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        ehem_json *obj = ehem_json_new_object();
+        ehem_json *back;
+        char *plain, *secret;
+        double d = 0;
+
+        assert_non_null(obj);
+        assert_true(ehem_json_add_string(obj, "mode", "HOTP"));
+        assert_true(ehem_json_add_uint53(obj, "counter", CASES[i].v));
+        plain = ehem_json_print(obj);
+        secret = ehem_json_print_secret(obj, NULL);
+        assert_non_null(plain);
+        assert_non_null(secret);
+        snprintf(want, sizeof want, "{\"mode\":\"HOTP\",\"counter\":%s}",
+                 CASES[i].text);
+        assert_string_equal(plain, want);
+        assert_string_equal(secret, want);
+        back = ehem_json_parse(plain, strlen(plain));
+        assert_non_null(back);
+        assert_true(ehem_json_get_double(back, "counter", &d));
+        assert_true(d == (double)CASES[i].v);
+        ehem_json_free(back);
+        ehem_json_string_free(plain);
+        ehem_json_string_free_secret(secret);
+        ehem_json_free_secret(obj);
+    }
+    {
+        ehem_json *obj = ehem_json_new_object();
+        assert_non_null(obj);
+        assert_false(ehem_json_add_uint53(obj, "x",
+                                          EHEM_JSON_UINT53_MAX + 1u));
+        assert_false(ehem_json_add_uint53(obj, "x", UINT64_MAX));
+        assert_false(ehem_json_add_uint53(NULL, "x", 1u));
+        assert_false(ehem_json_add_uint53(obj, NULL, 1u));
+        assert_int_equal((int)ehem_json_key_count(obj, "x"), 0);
+        ehem_json_free(obj);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -484,6 +550,7 @@ int main(void)
         cmocka_unit_test(test_json_wipe_nested),
         cmocka_unit_test(test_json_print_secret_matches),
         cmocka_unit_test(test_json_well_formed_check),
+        cmocka_unit_test(test_add_uint53_exact),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

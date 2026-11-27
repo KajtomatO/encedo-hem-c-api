@@ -18,7 +18,9 @@
  *           the tree — ehem_encrypt, ehem_decrypt, ehem_wrap, ehem_unwrap,
  *           ehem_ecdh, ehem_hmac, ehem_hmac_verify, ehem_mlkem_encaps,
  *           ehem_mlkem_decaps, ehem_xwing_encaps, ehem_xwing_decaps,
- *           ehem_random, the auth/token login (through
+ *           ehem_random, ehem_kdf (the derived okm), ehem_otp_generate (the
+ *           code, a digit-string marker), ehem_otp_verify (the code sent;
+ *           plain reply), the auth/token login (through
  *           ehem_auth_prefetch), ehem_device_init (auth/init) and
  *           ehem_ext_token (ext/token) — on success, on a malformed reply
  *           (PROTOCOL), on a well-formed reply the binding refuses
@@ -303,8 +305,20 @@ typedef struct marks {
     char    rsp_b64[48];
     char    req_hex[65];
     char    rsp_hex[65];
+    char    req_digits[9];    /* an 8-digit OTP code from the marker bytes */
+    char    rsp_digits[9];
     char    bearer_hex[65];   /* the prefetched bearer's signature segment */
 } marks;
+
+/* Eight decimal digits from the first bytes of `m`. */
+static void to_digits(const uint8_t *m, char out[9])
+{
+    size_t i;
+    for (i = 0; i < 8; i++) {
+        out[i] = (char)('0' + m[i] % 10);
+    }
+    out[8] = '\0';
+}
 
 static void new_marks(marks *mk)
 {
@@ -314,6 +328,8 @@ static void new_marks(marks *mk)
     b64(mk->rsp, sizeof mk->rsp, mk->rsp_b64, sizeof mk->rsp_b64);
     to_hex(mk->req, sizeof mk->req, mk->req_hex);
     to_hex(mk->rsp, sizeof mk->rsp, mk->rsp_hex);
+    to_digits(mk->req, mk->req_digits);
+    to_digits(mk->rsp, mk->rsp_digits);
     {
         uint8_t b[32];
         make_marker(b, sizeof b);
@@ -828,6 +844,127 @@ static outcome run_random(ehem_transport *fake, ehem_ctx *ctx, variant v,
     return o;
 }
 
+/* ehem_kdf: the derived okm (reply) is the secret — 32 bytes, decoded into
+ * the caller's buffer, which must be the marker on success and all zero on
+ * every failure. */
+static outcome run_kdf(ehem_transport *fake, ehem_ctx *ctx, variant v,
+                       const marks *mk)
+{
+    char r[512], bad[64];
+    uint8_t okm[32];
+    const uint8_t info[4] = { 1, 2, 3, 4 };
+    ehem_rc rc;
+    size_t i;
+
+    switch (v) {
+    case V_OK:
+        snprintf(r, sizeof r, "{\"okm\":\"%s\"}", mk->rsp_b64);
+        push(fake, 200, r);
+        break;
+    case V_MALFORMED:
+        snprintf(r, sizeof r, "{\"okm\":\"%s\"", mk->rsp_b64);
+        push(fake, 200, r);
+        break;
+    case V_REFUSED:
+        /* Decoded into okm up to the '!', then refused: wiped. */
+        refused_b64(mk, bad, sizeof bad);
+        snprintf(r, sizeof r, "{\"okm\":\"%s\"}", bad);
+        push(fake, 200, r);
+        break;
+    default:
+        device_body(mk, r, sizeof r);
+        push(fake, 409, r);
+        break;
+    }
+    memset(okm, 0xA5, sizeof okm);
+    window_open();
+    rc = ehem_kdf(ctx, KID, EHEM_KDF_ALG_HKDF, NULL, 0, info, sizeof info,
+                  okm, sizeof okm);
+    window_close();
+    if (rc == EHEM_OK) {
+        assert_memory_equal(okm, mk->rsp, sizeof okm);
+    } else {
+        for (i = 0; i < sizeof okm; i++) {
+            assert_int_equal(okm[i], 0);
+        }
+    }
+    return finish(ctx, rc);
+}
+
+/* ehem_otp_generate: the code (reply) is the secret — an 8-digit marker
+ * string; code[] holds it on success and is all zero on every failure. */
+static outcome run_otp_generate(ehem_transport *fake, ehem_ctx *ctx,
+                                variant v, const marks *mk)
+{
+    char r[512];
+    char code[EHEM_OTP_CODE_SIZE];
+    ehem_otp_params p;
+    ehem_rc rc;
+    size_t i;
+
+    switch (v) {
+    case V_OK:
+        snprintf(r, sizeof r, "{\"code\":\"%s\",\"step\":42}",
+                 mk->rsp_digits);
+        push(fake, 200, r);
+        break;
+    case V_MALFORMED:
+        snprintf(r, sizeof r, "{\"code\":\"%s\",\"step\":42",
+                 mk->rsp_digits);
+        push(fake, 200, r);
+        break;
+    case V_REFUSED:
+        snprintf(r, sizeof r, "{\"code\":\"%s\"}", mk->rsp_digits);   /* no step */
+        push(fake, 200, r);
+        break;
+    default:
+        snprintf(r, sizeof r, "{\"code\":\"%s\"}", mk->rsp_digits);
+        push(fake, 409, r);
+        break;
+    }
+    memset(&p, 0, sizeof p);
+    p.mode = EHEM_OTP_HOTP;
+    p.digits = 8;
+    p.counter = 42;
+    memset(code, 'X', sizeof code);
+    window_open();
+    rc = ehem_otp_generate(ctx, KID, &p, code, NULL);
+    window_close();
+    if (rc == EHEM_OK) {
+        assert_string_equal(code, mk->rsp_digits);
+    } else {
+        for (i = 0; i < sizeof code; i++) {
+            assert_int_equal(code[i], 0);
+        }
+    }
+    return finish(ctx, rc);
+}
+
+/* ehem_otp_verify: the code sent (request) — wiped from the body and its
+ * tree; the {verified, step} reply is not secret (plain path, payload
+ * kept). */
+static outcome run_otp_verify(ehem_transport *fake, ehem_ctx *ctx, variant v,
+                              const marks *mk)
+{
+    ehem_otp_params p;
+    ehem_rc rc;
+
+    switch (v) {
+    case V_OK:        push(fake, 200, "{\"verified\":true,\"step\":43}"); break;
+    case V_MALFORMED: push(fake, 200, "{\"verified\":tru"); break;
+    case V_REFUSED:   push(fake, 200, "{\"verified\":true}"); break;
+    default:          push(fake, 409, "{}"); break;
+    }
+    memset(&p, 0, sizeof p);
+    p.mode = EHEM_OTP_HOTP;
+    p.digits = 8;
+    p.counter = 42;
+    window_open();
+    rc = ehem_otp_verify(ctx, KID, &p, mk->req_digits, 1, NULL);
+    window_close();
+    return finish(ctx, rc);
+}
+
 /* The JWT a login / init POST carried: the value of `member` in captured
  * request `i`, its signature segment (after the last '.') copied out. */
 static void captured_jwt_sig(ehem_transport *fake, size_t i, const char *member,
@@ -958,7 +1095,8 @@ static outcome run_ext_token(ehem_transport *fake, ehem_ctx *ctx, variant v,
 /* -------------------------------------------------------------------------- */
 
 enum { SECRET_REQ = 1, SECRET_RSP = 2, SECRET_REQ_JWT = 4, SECRET_RSP_TOKEN = 8,
-       SECRET_REQ_STRING = 16, PLAIN_REPLY = 32 };
+       SECRET_REQ_STRING = 16, PLAIN_REPLY = 32, SECRET_REQ_DIGITS = 64,
+       SECRET_RSP_DIGITS = 128 };
 
 typedef struct wire_case {
     const char *name;
@@ -1007,6 +1145,12 @@ static void run_case(const wire_case *c)
         }
         if ((c->what & SECRET_RSP_TOKEN) != 0u) {
             assert_no_string(what, mk.rsp_hex);
+        }
+        if ((c->what & SECRET_REQ_DIGITS) != 0u) {
+            assert_no_string(what, mk.req_digits);
+        }
+        if ((c->what & SECRET_RSP_DIGITS) != 0u) {
+            assert_no_string(what, mk.rsp_digits);
         }
         if ((c->what & SECRET_REQ_JWT) != 0u) {
             assert_true(g_sig[0] != '\0');
@@ -1077,6 +1221,14 @@ static const wire_case CASES[] = {
       { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
     { "ehem_random", SCOPE_KID, NULL, SECRET_RSP, run_random,
       { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_kdf", SCOPE_KID, NULL, SECRET_RSP, run_kdf,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_otp_generate", SCOPE_KID, NULL, SECRET_RSP_DIGITS,
+      run_otp_generate,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_otp_verify", SCOPE_KID, NULL, SECRET_REQ_DIGITS | PLAIN_REPLY,
+      run_otp_verify,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
     { "auth/token login", NULL, "https://hem.local",
       SECRET_REQ_JWT | SECRET_RSP_TOKEN, run_login,
       { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
@@ -1104,9 +1256,12 @@ CASE_TEST(test_wire_mlkem_decaps, 8)
 CASE_TEST(test_wire_xwing_encaps, 9)
 CASE_TEST(test_wire_xwing_decaps, 10)
 CASE_TEST(test_wire_random, 11)
-CASE_TEST(test_wire_login, 12)
-CASE_TEST(test_wire_init, 13)
-CASE_TEST(test_wire_ext_token, 14)
+CASE_TEST(test_wire_kdf, 12)
+CASE_TEST(test_wire_otp_generate, 13)
+CASE_TEST(test_wire_otp_verify, 14)
+CASE_TEST(test_wire_login, 15)
+CASE_TEST(test_wire_init, 16)
+CASE_TEST(test_wire_ext_token, 17)
 
 /* -------------------------------------------------------------------------- */
 /* device_payload: a secret reply vs a normal one                             */
@@ -1324,6 +1479,9 @@ int main(void)
         cmocka_unit_test(test_wire_xwing_encaps),
         cmocka_unit_test(test_wire_xwing_decaps),
         cmocka_unit_test(test_wire_random),
+        cmocka_unit_test(test_wire_kdf),
+        cmocka_unit_test(test_wire_otp_generate),
+        cmocka_unit_test(test_wire_otp_verify),
         cmocka_unit_test(test_wire_login),
         cmocka_unit_test(test_wire_init),
         cmocka_unit_test(test_wire_ext_token),

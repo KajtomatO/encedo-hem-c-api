@@ -1,7 +1,7 @@
 /*
  * crypto_ref_wolfssl.c — crypto_ref.h on wolfCrypt (EHEM_CRYPTO_BACKEND=wolfssl).
  *
- * supports: REQ-BUILD-007
+ * supports: REQ-BUILD-007, REQ-OPS-011, REQ-OPS-012 (ref_hmac)
  */
 #include "crypto_ref.h"
 
@@ -45,36 +45,90 @@ int ref_sha1(const uint8_t *in, size_t len, uint8_t out[20])
 #endif
 }
 
-int ref_hkdf(ref_hash h, const uint8_t *ikm, size_t ikm_len,
-             const uint8_t *salt, size_t salt_len,
-             const uint8_t *info, size_t info_len,
-             uint8_t *out, size_t out_len)
+/* The wolfCrypt hash type of `h`: 0 and *type, CRYPTO_REF_UNSUPPORTED for a
+ * hash this build lacks, -1 for an unknown value. */
+static int wc_type_of(ref_hash h, int *type)
 {
-    int type;
-
     switch (h) {
+    case REF_SHA1:
+#ifndef NO_SHA
+        *type = WC_SHA;
+        return 0;
+#else
+        return CRYPTO_REF_UNSUPPORTED;
+#endif
     case REF_SHA256:
-        type = WC_SHA256;
-        break;
+        *type = WC_SHA256;
+        return 0;
     case REF_SHA384:
 #ifdef WOLFSSL_SHA384
-        type = WC_SHA384;
-        break;
+        *type = WC_SHA384;
+        return 0;
 #else
         return CRYPTO_REF_UNSUPPORTED;
 #endif
     case REF_SHA512:
 #ifdef WOLFSSL_SHA512
-        type = WC_SHA512;
-        break;
+        *type = WC_SHA512;
+        return 0;
 #else
         return CRYPTO_REF_UNSUPPORTED;
 #endif
     default:
         return -1;
     }
+}
+
+int ref_hkdf(ref_hash h, const uint8_t *ikm, size_t ikm_len,
+             const uint8_t *salt, size_t salt_len,
+             const uint8_t *info, size_t info_len,
+             uint8_t *out, size_t out_len)
+{
+    int type = 0;
+    int ret = wc_type_of(h, &type);
+
+    if (ret != 0) {
+        return ret;
+    }
     return wc_HKDF(type, ikm, (word32)ikm_len, salt, (word32)salt_len,
                    info, (word32)info_len, out, (word32)out_len) == 0 ? 0 : -1;
+}
+
+int ref_hmac(ref_hash h, const uint8_t *key, size_t key_len,
+             const uint8_t *msg, size_t msg_len, uint8_t *out)
+{
+    Hmac hmac;
+    int type = 0;
+    int ret = wc_type_of(h, &type);
+
+    if (ret != 0) {
+        return ret;
+    }
+    if (wc_HmacInit(&hmac, NULL, INVALID_DEVID) != 0) {
+        return -1;
+    }
+    ret = wc_HmacSetKey(&hmac, type, key, (word32)key_len);
+    if (ret == 0 && msg_len > 0) {
+        ret = wc_HmacUpdate(&hmac, msg, (word32)msg_len);
+    }
+    if (ret == 0) {
+        ret = wc_HmacFinal(&hmac, out);
+    }
+    wc_HmacFree(&hmac);
+    return ret == 0 ? 0 : -1;
+}
+
+/* wolfCrypt has no SP 800-108 KDF (the firmware builds its own on
+ * wc_Hmac*, crypto.c CRYPTO_KDF): kdf_ref.c's is checked against the RFC /
+ * stdlib vectors there, and against OpenSSL's KBKDF on an OpenSSL build. */
+int ref_kbkdf_counter_hmac(ref_hash h, const uint8_t *key, size_t key_len,
+                           const uint8_t *label, size_t label_len,
+                           const uint8_t *context, size_t context_len,
+                           uint8_t *out, size_t out_len)
+{
+    (void)h; (void)key; (void)key_len; (void)label; (void)label_len;
+    (void)context; (void)context_len; (void)out; (void)out_len;
+    return CRYPTO_REF_UNSUPPORTED;
 }
 
 int ref_hkdf_sha256(const uint8_t *ikm, size_t ikm_len,

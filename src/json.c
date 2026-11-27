@@ -624,6 +624,26 @@ bool ehem_json_add_int64(ehem_json *obj, const char *key, int64_t val)
     return cJSON_AddNumberToObject(obj, key, (double)val) != NULL;
 }
 
+/* The digits as a raw cJSON node: cJSON prints a number node with 15
+ * significant digits whenever they read back within its relative tolerance
+ * (print_number, compare_double), which from about 4.5e15 on drops the last
+ * digit — a raw node prints its text verbatim (and print_len sizes it). */
+bool ehem_json_add_uint53(ehem_json *obj, const char *key, uint64_t val)
+{
+    char buf[24];
+    char *p = buf + sizeof buf - 1;
+
+    if (obj == NULL || key == NULL || val > EHEM_JSON_UINT53_MAX) {
+        return false;
+    }
+    *p = '\0';
+    do {   /* by hand: no printf length modifier for uint64_t (MinGW) */
+        *--p = (char)('0' + (int)(val % 10u));
+        val /= 10u;
+    } while (val != 0);
+    return cJSON_AddRawToObject(obj, key, p) != NULL;
+}
+
 bool ehem_json_add_bool(ehem_json *obj, const char *key, bool val)
 {
     if (obj == NULL || key == NULL) {

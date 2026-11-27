@@ -110,40 +110,152 @@ locally, which `ehem_key_derive` from an ECDH with a local peer provides
 (seed = HKDF-SHA512(Z, salt, `encedo-derive:v1:sha1`, 20), OAS 5155-5160).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-210): a TOTP generate with all
+- [x] Unit (fake transport, STEP-M14-210): a TOTP generate with all
       defaults sends exactly `{kid, mode:"TOTP"}`; with `use_time`,
       `time`, `digits` 8 and `period` 60 those three fields appear; a HOTP
       generate sends `{kid, mode:"HOTP", counter}`; verify bodies add
       `code` and `window` (`window` 0 sent as 0) — body bytes asserted.
-- [ ] Unit: a reply `{code:"04193056", step:42}` yields code "04193056"
+      — 2026-11-27 (STEP-M14-210): tests/unit/test_otp.c 9/9 —
+      `test_otp_generate_bodies` (`{"kid":…,"mode":"TOTP"}`;
+      `{…,"mode":"TOTP","digits":8,"period":60,"time":1111111109}`; time 0
+      with use_time → `"time":0`; time 2^53 − 1 with period 300 / digits 6
+      → `"time":9007199254740991` — exact digits through the new
+      `ehem_json_add_uint53`, since cJSON prints the double of 2^53 − 1 as
+      `9.00719925474099e+15` (found by this test; `ehem_json_add_int64` is
+      exact only below about 4.5 × 10^15, json.h now says so);
+      `{…,"mode":"HOTP","counter":0}`; `{…,"mode":"HOTP","digits":8,
+      "counter":42}`; a `time` without `use_time` is not sent — a TOTP
+      stays exactly `{kid, mode:"TOTP"}` (the device clock), a HOTP
+      `{kid, mode:"HOTP", counter}`, neither refused; one acquisition for
+      eight calls),
+      `test_otp_verify_bodies_and_token_share` (`{…,"mode":"TOTP",
+      "digits":8,"time":59,"code":"94287082","window":0}`, `{…,"mode":
+      "HOTP","counter":5,"code":"123456","window":1}`, `{…,"period":15,
+      "code":"000000","window":10}`; generate + three verifies on one
+      token). tests/unit/test_json.c `test_add_uint53_exact` (0 … 2^53 − 1
+      exact through both prints, read back equal; 2^53, UINT64_MAX and
+      NULL refused).
+- [x] Unit: a reply `{code:"04193056", step:42}` yields code "04193056"
       (leading zero kept) and step 42; a code of the wrong length or with a
       non-digit, or a missing `step`, → `EHEM_ERR_PROTOCOL` with `code[]`
       all zero.
-- [ ] Unit: verify `{verified:true, step:N}` → `EHEM_OK` and `*step_out`
+      — 2026-11-27 (STEP-M14-210): test_otp `test_otp_generate_bodies`
+      (HOTP 8 digits → "04193056" / 42) and `test_otp_generate_bad_replies`
+      (codes "12345", "1234567", an 8-digit code for 6, a 6-digit code for
+      8, "12345a", " 23456", a number, none; steps none, −1, 1.5, "5",
+      null, 1e17; a step other than the one the request names — HOTP 5 →
+      4 / 6, counter 2^31 → 2147483647 / −2147483648 (the C-int print of
+      the 1.3.1 firmware source), TOTP time 59 → 0 / 2, with period 60 → 1
+      —; a malformed / non-object body → PROTOCOL — 200 with
+      "crypto/hmac/otp: response 'code' missing or not 6 decimal digits" /
+      "… has no integer 'step' >= 0" / "… response 'step' is not the step
+      the request names …", 0 naming the path — `code[]` all zero, `*step`
+      0, device_payload NULL). test_secret_wire `test_wire_otp_generate`
+      (REQ-API-014).
+- [x] Unit: verify `{verified:true, step:N}` → `EHEM_OK` and `*step_out`
       N; `{verified:false}` → `EHEM_ERR_VERIFY_FAILED`, http_status 200;
       `{}`, `{verified:"true"}`, `{verified:1}` and `{verified:true}`
       without `step` → `EHEM_ERR_PROTOCOL`.
-- [ ] Unit: `digits` 7, `period` 14 and 301, a period with HOTP,
+      — 2026-11-27 (STEP-M14-210): test_otp `test_otp_verify_results` —
+      true + step 8 → OK / 8 (trailing whitespace tolerated); false (with
+      or without a step) → VERIFY_FAILED / 200 "/api/crypto/hmac/otp: OTP
+      code does not match within the window"; `{}`, "true", 1, null and a
+      compute-shaped reply → PROTOCOL "… has no boolean 'verified'"; true
+      without a step, with −1, 8.5, "8", null or two steps → PROTOCOL "… a
+      match without exactly one integer 'step' >= 0"; a duplicated
+      `verified`, trailing data, a non-object and an empty 200 → PROTOCOL;
+      `*step_out` 0 on every failure; `test_otp_verify_step_window` — a
+      `true` whose step lies outside the requested window → PROTOCOL / 200
+      "… a match at a 'step' outside the requested window", the reply kept
+      as payload (HOTP 7 window 1: 6, 9; window 0: 8; counter 2^31 →
+      2147483647; TOTP 1111111109 window 1: 37037034, 37037038; period 60:
+      37037036; time 59 window 2: 4), inside it → OK with the step (7, 8,
+      2^53 − 1 at counter 2^53 − 1, T ± 1, 0 and 3 — the lower edge clamped
+      at 0), a device-clock TOTP unchecked (123 → OK). test_secret_wire
+      `test_wire_otp_verify` (the code sent is wiped).
+- [x] Unit: `digits` 7, `period` 14 and 301, a period with HOTP,
       `use_time` with HOTP, a counter with TOTP, `time` / `counter` of
       2^53, `window` 11, a 5-digit code, "12345a", a 6-digit code with
       `digits` 8, an invalid `mode` value and NULL arguments →
       `EHEM_ERR_ARG` with zero transport calls.
-- [ ] Unit: 409 on a device-clock TOTP → `EHEM_ERR_STATE` with the clock
+      — 2026-11-27 (STEP-M14-210): test_otp `test_otp_arg_guards` — each
+      of these on both generate and verify (`window` and the code shape:
+      verify only), also digits 1 / 9, counter UINT64_MAX and a `time` of
+      2^53 without `use_time` on both calls, window 1000, "", "-12345",
+      "1234567a" with digits 8, a malformed kid and an http:// context →
+      `EHEM_ERR_ARG`, http_status 0, zero requests, the details asserted;
+      generate's `code[]` zeroed (a NULL ctx included) and `*step` 0. A
+      `time` without `use_time` is not refused (the statement: not sent —
+      `test_otp_generate_bodies`). test_arg_refusal gains the otp cases.
+- [x] Unit: 409 on a device-clock TOTP → `EHEM_ERR_STATE` with the clock
       detail; 400 / 403 / 404 / 406 → `EHEM_ERR_ARG` /
       `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` / `EHEM_ERR_DEVICE`.
-- [ ] Live on the virtual HEM: an `EHEMTEST` `SHA1` key derived through
+      — 2026-11-27 (STEP-M14-210): test_otp `test_otp_device_clock_409`
+      (generate and verify → STATE / 409 "/api/crypto/hmac/otp: HTTP 409
+      (device state: self-test failure / not initialised / busy /
+      repository not ready, or the device clock is not set: run
+      ehem_system_checkin or pass a time)", the verify's body kept as its
+      payload; a 409 of the LOGIN challenge on the same TOTP → STATE
+      without the clock detail — keyed on the route's own reply status,
+      the new internal `ehem_proto_request_json_status` / the existing
+      `ehem_proto_request_any_2xx`), `test_otp_device_statuses` (400 / 403
+      / 404 / 406 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / DEVICE /
+      DEVICE on both calls, `*step` reset from 9 before each call; a 409 on
+      a HOTP and on a TOTP with `time` → STATE with the table's detail, no
+      clock); `test_json_status_route_status` (the internal request path
+      reports the route's own status — 200 for an empty and for a
+      malformed 2xx, 409, 200 — and 0 when the login challenge answered
+      409).
+- [x] Live on the virtual HEM: an `EHEMTEST` `SHA1` key derived through
       `ehem_key_derive` from an ECDH with a local X25519 peer: HOTP at
       counters 0, 1 and 2 and TOTP at a fixed `time` (6 and 8 digits,
       period 30 and 60) equal a local RFC 4226 / RFC 6238 computation over
       the locally derived seed (tests/support crypto_ref HMAC-SHA1).
-- [ ] Live (same key): verify of a generated code → `EHEM_OK` with the
+      — 2026-11-27 (STEP-M14-210), `v1.3.1-sim`, alone under the hem.lock on the gcc / wolfSSL 5.6.6 build (14:54-14:56Z) and the OpenSSL 3.0.13 build (15:25-15:27Z), and green in both full `EHEM_TEST_REPEAT=1 ./dev test it --virtual` legs (15:03-15:14Z, 15:14-15:24Z):
+      tests/integration/test_otp_live.c `test_otp_generate_byteexact` — the
+      seed = HKDF-SHA512(Z, a fresh random 16-byte salt,
+      "encedo-derive:v1:sha1", 20), KID = SHA-1 of it (asserted); HOTP at
+      counters 0..3 with 6 (default) and 8 digits and TOTP at times 59 and
+      1111111109 × 6 / 8 digits × period 30 (default) / 60: all 16 codes
+      and steps (0..3, 1, 0, 37037036, 18518518) equal kdf_ref.c
+      `ref_hotp` / `ref_totp` on crypto_ref HMAC-SHA1 (16 `==` lines, no
+      `!=`, on both reference backends); the helpers were proven first on
+      the RFC 4226 Appendix D and RFC 6238 Appendix B vectors
+      (tests/unit/test_otp_ref.c). Fixer re-runs after the reply-step
+      check (alone, under the lock, wolfSSL 16:03-16:04Z, OpenSSL
+      16:05-16:06Z): green with the new `test_otp_large_steps` — HOTP at
+      counters 2^31 − 1, 2^31, 2^32 + 5 and 2^53 − 1 and TOTP at T =
+      2^31 − 1 / 2^31: compute → OK with exactly the counter / T and the
+      local code, verify of the local code (window 0) → OK (22 `==`
+      lines, no `!=`, each backend); green again in a full wolfSSL leg
+      (16:07-16:18Z).
+- [x] Live (same key): verify of a generated code → `EHEM_OK` with the
       same step; a TOTP code one step off with `window` 0 →
       `EHEM_ERR_VERIFY_FAILED`, with `window` 1 → `EHEM_OK`; a HOTP code
       for counter + 1 with `window` 1 → `EHEM_OK` and step counter + 1; a
       wrong code → `EHEM_ERR_VERIFY_FAILED`.
-- [ ] Live: an `EHEMTEST` HMAC SHA2-256 key → `EHEM_ERR_ARG`, http_status
+      — 2026-11-27 (STEP-M14-210), the same runs: test_otp_live
+      `test_otp_verify_windows` — a generated HOTP code (counter 5) → OK /
+      5, and again OK / 5 (the device keeps no replay state — the host's
+      duty, documented in crypto.h); the generated code + 1 (window 0) →
+      VERIFY_FAILED / 200; TOTP at 1111111109: the generated code → OK /
+      37037036, the code of T + 1 → VERIFY_FAILED with window 0 and OK /
+      37037037 with window 1, the code of T − 1 with window 1 → OK /
+      37037035; HOTP from counter 10: the code of 11 with window 1 → OK /
+      11, the code of 12 with window 1 → VERIFY_FAILED; an 8-digit TOTP
+      code (period 60, time 59) → OK / 0.
+- [x] Live: an `EHEMTEST` HMAC SHA2-256 key → `EHEM_ERR_ARG`, http_status
       400; cleanup per REQ-TEST-003. TOTP on the device clock stays out of
       the virtual-HEM suite (its clock depends on a check-in).
+      — 2026-11-27 (STEP-M14-210), the same runs: test_otp_live
+      `test_otp_refusals` — generate and verify on an HMAC SHA2-256 key →
+      ARG / 400; on a just-deleted kid → NOT_FOUND / 404; keys
+      `EHEMTEST`-labelled, tracked and deleted in the teardown; no
+      `EHEMTEST` key left after the runs (read-only list, 15:27Z). The
+      suite pins every time and counter; one manual device-clock probe
+      outside it (a scratch program, 14:57Z): the clock is set on this
+      module — step = floor(local now / 30), verify on the clock OK
+      (docs/FW-1.3.1-DIFFERENCES.md).
 - [ ] Physical validation (STEP-M14-310): the HOTP / TOTP cross-checks
       repeat on the physical 1.3.1 device, and after `ehem_system_checkin`
       a device-clock TOTP generate returns a step within ±1 of

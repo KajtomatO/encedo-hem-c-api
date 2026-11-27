@@ -83,36 +83,108 @@ that (REQ-KEY-009: HKDF-SHA512 with info `encedo-derive:v1:<type>`, OAS
 5155-5160).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-210): an HKDF call with salt and info
+- [x] Unit (fake transport, STEP-M14-210): an HKDF call with salt and info
       sends exactly `{kid, alg:"HKDF", len, salt, info}`; an SP 800-108
       call without salt sends `{kid, alg:"SP800-108", len, info}`; omitted
       fields are absent (body bytes asserted); the decoded `okm` fills the
       caller's buffer.
-- [ ] Unit: `alg` "hkdf" / "SP800-56C" / "", `okm_len` 15 and 129,
+      — 2026-11-27 (STEP-M14-210): tests/unit/test_kdf.c 7/7 —
+      `test_kdf_hkdf_salt_info_body` (`{"kid":…,"alg":"HKDF","len":32,
+      "salt":"AQID","info":"CgsM"}` byte-exact on `/api/crypto/kdf`, the
+      32 decoded bytes in the 0xA5-prefilled buffer, an Authorization
+      header), `test_kdf_sp800_and_omitted_fields` (`{"kid":…,"alg":
+      "SP800-108","len":16,"info":"CgsM"}` — a non-NULL salt of length 0
+      is no member —; HKDF with neither → `{"kid":…,"alg":"HKDF",
+      "len":128}`; the 6-byte info `encedo` sent as `ZW5jZWRv` beside a
+      128-byte salt; one acquisition for the three),
+      `test_kdf_okm_shares_salt_info` (an `okm` buffer that holds the info
+      or the salt — derive in place — sends them intact, e.g. `"info":
+      "QUJDREVGR0hJSktMTU5PUA=="`, and receives the derived bytes; on a
+      device 409 the shared info was sent intact and the buffer is zero:
+      okm is written only after the request, wiped once on the way out of
+      every failure).
+- [x] Unit: `alg` "hkdf" / "SP800-56C" / "", `okm_len` 15 and 129,
       `salt_len` 129, `info_len` 129, a salt with `SP800-108`, an info
       "encedo-x" (while the 6-byte "encedo" passes), a NULL pointer with a
       nonzero length and a malformed `kid` → `EHEM_ERR_ARG` with zero
       transport calls.
-- [ ] Unit: an `okm` of `okm_len` − 1 or + 1 bytes, or a missing `okm` →
+      — 2026-11-27 (STEP-M14-210): test_kdf `test_kdf_arg_guards` — all of
+      these plus "HKDF " / "sp800-108", `okm_len` 0, NULL ctx / kid / alg /
+      okm, a 31- / 33-char kid, the info "encedo-" itself (both algs) and
+      an http:// context (REQ-NET-007) → `EHEM_ERR_ARG`, http_status 0,
+      zero requests, the details asserted ("crypto/kdf: alg must be
+      \"HKDF\" or \"SP800-108\"", "… okm_len must be 16..128 bytes",
+      "… SP800-108 takes no salt", "… must not start with the reserved
+      prefix \"encedo-\""); the 0xA5-filled buffer all zero after every
+      refusal — all okm_len bytes, the refused 15 / 129 included (the
+      header: `okm` must hold okm_len bytes whatever the length) —, a NULL
+      ctx included; "encedo" (6 B) reaches the device
+      (`test_kdf_sp800_and_omitted_fields`). tests/unit/test_arg_refusal.c
+      gains the kdf cases (a stale 500 replaced).
+- [x] Unit: an `okm` of `okm_len` − 1 or + 1 bytes, or a missing `okm` →
       `EHEM_ERR_PROTOCOL`; device 400 / 403 / 404 / 406 / 409 →
       `EHEM_ERR_ARG` / `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` /
       `EHEM_ERR_DEVICE` / `EHEM_ERR_STATE` with http_status; in every
       failure case the `okm` buffer is all zero.
-- [ ] Unit: after `ehem_key_get` on the same kid, `ehem_kdf` performs no
+      — 2026-11-27 (STEP-M14-210): test_kdf `test_kdf_okm_length_protocol`
+      (31 / 33 bytes for 32, 16 for 128, 33 for 16, a missing, empty,
+      non-base64 or numeric `okm` → PROTOCOL / 200 "crypto/kdf: response
+      'okm' is not base64 of exactly 32 bytes" / "… missing 'okm'"; a
+      malformed or non-object body → PROTOCOL / 0 naming the path only;
+      device_payload NULL, the buffer all zero, three requests each),
+      `test_kdf_device_statuses` (400 / 403 / 404 / 406 / 409 / 500 → ARG /
+      SCOPE_DENIED / NOT_FOUND / DEVICE / STATE / DEVICE with http_status,
+      an error body holding an okm not copied into device_payload, the
+      buffer all zero). tests/unit/test_secret_wire.c `test_wire_kdf`
+      (REQ-API-014).
+- [x] Unit: after `ehem_key_get` on the same kid, `ehem_kdf` performs no
       second token acquisition (request count asserted).
-- [ ] Live on the virtual HEM (device-internal cross-check, no key
+      — 2026-11-27 (STEP-M14-210): test_kdf
+      `test_kdf_after_get_no_second_token` (challenge + token + get + kdf =
+      4 requests, the same Authorization value on both).
+- [x] Live on the virtual HEM (device-internal cross-check, no key
       knowledge needed): on an `EHEMTEST` HMAC SHA2-256 key, `SP800-108`
       with `len` 32 equals `ehem_hmac` on the same key over
       [1]₃₂ ‖ info ‖ [256]₃₂.
-- [ ] Live: an `EHEMTEST` HMAC SHA2-256 key and one SHA2-512 key, each
+      — 2026-11-27 (STEP-M14-210), `v1.3.1-sim`, alone under the hem.lock on the gcc / wolfSSL 5.6.6 build (14:54-14:56Z) and the OpenSSL 3.0.13 build (15:25-15:27Z), and green in both full `EHEM_TEST_REPEAT=1 ./dev test it --virtual` legs (15:03-15:14Z, 15:14-15:24Z):
+      tests/integration/test_kdf_live.c `test_sp800_108_equals_device_hmac`
+      — a created SHA2-256 key, info Label ‖ 0x00 ‖ Context (12 B): len 32
+      EQUALS `ehem_hmac`([1]₃₂ ‖ info ‖ [256]₃₂); a len-64 output is
+      K(1) ‖ K(2), each equal to `ehem_hmac`([i]₃₂ ‖ info ‖ [512]₃₂), and
+      its first block differs from the len-32 output (L is in every
+      block).
+- [x] Live: an `EHEMTEST` HMAC SHA2-256 key and one SHA2-512 key, each
       derived through `ehem_key_derive` from an ECDH with a local X25519
       peer (REQ-KEY-009), give HKDF outputs (with and without salt) and
       SP 800-108 outputs (`len` 32 and the multi-block `len` 128) equal to
       local computations from the locally known key (tests/support
       crypto_ref HKDF and HMAC).
-- [ ] Live: an `EHEMTEST` SHA3-256 key → `EHEM_ERR_ARG`, http_status 400;
+      — 2026-11-27 (STEP-M14-210), the same runs: test_kdf_live
+      `test_derived_sha2_256_byteexact` / `_512_byteexact` — each key
+      derived with a fresh random 16-byte `hkdf_salt` from a fresh device
+      CURVE25519 key and a fresh local X25519 key (secret =
+      HKDF-SHA512(Z, salt, "encedo-derive:v1:sha2-256", 32) / "…:sha2-512",
+      64; KID = SHA-1 of it, asserted): HKDF with a 20-byte salt + info
+      (len 42), without a salt (len 128), with neither (len 32), SP800-108
+      at len 16, 32, 128 and without info (len 48) — every output EQUALS
+      the local `ref_hkdf` over the key's hash / kdf_ref.c
+      `ref_sp800_108_counter` on `ref_hmac` (15 EQUALS lines, no DIFFERS,
+      on both reference backends; again after the review fixes, alone,
+      wolfSSL 16:04-16:05Z and OpenSSL 16:06-16:07Z, and in a full wolfSSL
+      leg 16:07-16:18Z). The helpers were proven first:
+      tests/unit/test_otp_ref.c (fixed SP 800-108 vectors from Python's
+      hashlib / hmac; OpenSSL's own KBKDF equal at 16..128 B for
+      SHA-256 / 384 / 512).
+- [x] Live: an `EHEMTEST` SHA3-256 key → `EHEM_ERR_ARG`, http_status 400;
       an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404; cleanup per
       REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-210), the same runs: test_kdf_live
+      `test_kdf_refusals` — SHA3-256 → ARG / 400, a `SHA1` key → ARG / 400,
+      a just-deleted kid → NOT_FOUND / 404, device_payload NULL and the
+      okm all zero after each; every key `EHEMTEST`-labelled, tracked and
+      deleted in the teardown (setup sweeps); a read-only list after both
+      full legs (15:27Z) held the module's two system records, no
+      `EHEMTEST` key.
 - [ ] Physical validation (STEP-M14-310): the SP 800-108 / HMAC
       cross-check and one HKDF cross-check repeat on the physical 1.3.1
       device.

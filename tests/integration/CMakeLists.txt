@@ -178,6 +178,29 @@ target_compile_options(test_xwing_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_xwing_live COMMAND test_xwing_live)
 set_tests_properties(test_xwing_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
+# REQ-OPS-011: live crypto/kdf — the SP800-108 / ehem_hmac cross-check on a
+# created key, HKDF and SP800-108 byte-exact on SHA2-256 / SHA2-512 keys
+# derived from a local ECDH (their secrets known locally), the 400 / 404
+# refusals. Internal-linking (shim X25519, crypto_ref HKDF / HMAC / SHA-1,
+# kdf_ref.c), like test_derive_live.
+add_executable(test_kdf_live test_kdf_live.c)
+target_link_libraries(test_kdf_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_kdf_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_kdf_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_kdf_live COMMAND test_kdf_live)
+set_tests_properties(test_kdf_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+
+# REQ-OPS-012: live hmac/otp — HOTP / TOTP generate byte-exact on a SHA1 key
+# derived from a local ECDH (the seed known locally), verify matches and the
+# window edges, the 400 / 404 refusals. Internal-linking (shim X25519,
+# crypto_ref HKDF-SHA512 / HMAC-SHA1, kdf_ref.c), like test_derive_live.
+add_executable(test_otp_live test_otp_live.c)
+target_link_libraries(test_otp_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_otp_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_otp_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_otp_live COMMAND test_otp_live)
+set_tests_properties(test_otp_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+
 # REQ-AUTH-001/002/003: live authenticated token acquisition. Exception to the
 # public-API-only rule for integration tests — no public authenticated binding
 # exists until M2-050, so this drives the INTERNAL ehem_auth_ensure_token and

@@ -4,7 +4,8 @@
  * implements: REQ-BUILD-003 (single place all JSON parsing/serialization goes
  *             through; cJSON stays contained to the JSON codec component —
  *             ARCHITECTURE.md §3, §6 "tolerant parsing"), REQ-API-014 (the
- *             secret-bearing JSON helpers)
+ *             secret-bearing JSON helpers), REQ-OPS-012 (the exact integer
+ *             builder ehem_json_add_uint53 for the OTP time / counter)
  *
  * INTERNAL header — not shipped in include/ehem/, never part of the public ABI.
  * The `ehem_json` node is an opaque handle: callers (protocol bindings) include
@@ -172,13 +173,34 @@ bool ehem_json_get_bool  (const ehem_json *obj, const char *key, bool *out);
  * (e.g. the eJWT payload) rely on. The add_* helpers return false on a NULL
  * argument or allocation failure. Free the object with ehem_json_free().
  *
- * add_int64 stores the value as a double (cJSON's number representation); it is
- * exact for |val| < 2^53, which covers the unix timestamps it is used for.
+ * add_int64 stores the value as a double (cJSON's number representation) and
+ * prints it exactly, as plain digits, for |val| < 10^15 — which covers the
+ * unix timestamps, sizes and counts it is used for. From 10^15 on cJSON may
+ * print an exponent form ("1e+15"), and from about 4.5 × 10^15 it drops the
+ * last digit (2^53 - 1 prints as 9.00719925474099e+15 — cJSON keeps 15
+ * significant digits when they read back within its relative tolerance):
+ * a value the device must read exactly up to 2^53 - 1 goes out through
+ * add_uint53.
  */
 ehem_json *ehem_json_new_object(void);
 bool ehem_json_add_string(ehem_json *obj, const char *key, const char *val);
 bool ehem_json_add_int64 (ehem_json *obj, const char *key, int64_t val);
 bool ehem_json_add_bool  (ehem_json *obj, const char *key, bool val);
+
+/* The largest integer every JSON number reader (an IEEE double) holds
+ * exactly: 2^53 - 1. */
+#define EHEM_JSON_UINT53_MAX UINT64_C(9007199254740991)
+
+/*
+ * Add the integer `val` (0..EHEM_JSON_UINT53_MAX) under `key`, printed
+ * EXACTLY as its decimal digits — a JSON integer in plain form at any
+ * magnitude (the OTP `time` / `counter`, OAS 1.3.1 11841-11858; REQ-OPS-012).
+ * The member is a raw node: the getters do not read it back from a built
+ * tree, and the secret print and wipe handle it. A value above
+ * EHEM_JSON_UINT53_MAX returns false (no double holds it exactly), as do a
+ * NULL argument and an allocation failure.
+ */
+bool ehem_json_add_uint53(ehem_json *obj, const char *key, uint64_t val);
 
 /*
  * Add a new empty child object under `key` and return it, for building nested

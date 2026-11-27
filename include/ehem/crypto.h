@@ -3,7 +3,7 @@
  *
  * implements: REQ-OPS-001, REQ-OPS-002, REQ-OPS-003, REQ-OPS-004,
  *             REQ-OPS-005, REQ-OPS-006, REQ-OPS-007, REQ-OPS-008,
- *             REQ-OPS-014
+ *             REQ-OPS-011, REQ-OPS-012, REQ-OPS-014
  *
  * The `crypto` API group (ARCHITECTURE.md §6, §11 M4/M6): single-shot
  * operations against keys that never leave the device — the SDK sends the
@@ -643,6 +643,235 @@ EHEM_API ehem_rc ehem_unwrap(ehem_ctx *ctx, const char *kid, const char *alg,
 
 /* Release (and zeroize) an unwrapped secret. NULL is a no-op. */
 EHEM_API void ehem_unwrapped_free(ehem_unwrapped *u);
+
+/* ==========================================================================
+ * Keying material from a stored HMAC key (POST /api/crypto/kdf) and HOTP /
+ * TOTP one-time passwords on a stored SHA1 key (POST /api/crypto/hmac/otp) —
+ * firmware 1.3.1; per-key scope "keymgmt:use:<kid>".
+ * implements: REQ-OPS-011, REQ-OPS-012
+ * ========================================================================== */
+
+/*
+ * ehem_kdf() `alg` selectors — the device's two literals, case-sensitive;
+ * any other string ("hkdf", "SP800-56C", "") is EHEM_ERR_ARG with no network
+ * I/O:
+ *   EHEM_KDF_ALG_HKDF      — HKDF (RFC 5869): IKM = the stored key, with the
+ *                            optional salt and info;
+ *   EHEM_KDF_ALG_SP800_108 — the NIST SP 800-108r1 KDF in counter mode with
+ *                            an HMAC PRF (PKCS#11 CKM_SP800_108_COUNTER_KDF):
+ *                            K(i) = HMAC(key, [i]32 ‖ info ‖ [L]32) for
+ *                            i = 1, 2, …, L = okm_len × 8, both 32-bit
+ *                            big-endian; the output is K(1) ‖ K(2) ‖ … cut to
+ *                            okm_len bytes. No salt.
+ * The HKDF hash and the PRF hash are the stored key's: SHA-256 / SHA-384 /
+ * SHA-512 for an HMAC SHA2-256 / SHA2-384 / SHA2-512 key.
+ */
+#define EHEM_KDF_ALG_HKDF      "HKDF"
+#define EHEM_KDF_ALG_SP800_108 "SP800-108"
+
+/* The ehem_kdf() output length the device takes: 16..128 bytes (firmware
+ * CRYPTO_KDF_OUT_MIN / _MAX). The salt and info caps are the shared
+ * EHEM_HKDF_SALT_MAX / EHEM_HKDF_CTX_MAX (128 bytes each). */
+#define EHEM_KDF_LEN_MIN 16
+#define EHEM_KDF_LEN_MAX 128
+
+/*
+ * Derive `okm_len` bytes from the stored HMAC key `kid` and return them:
+ * POST /api/crypto/kdf (REQ-OPS-011). The bytes leave the device — to keep
+ * derived material inside it as a new stored key, use ehem_key_derive().
+ *
+ * `kid` names an HMAC SHA2-256 / SHA2-384 / SHA2-512 key (created, imported
+ * or derived); the key type's hash is the HKDF / PRF hash. A SHA3-*, SHA1
+ * (the OTP seed), AES or asymmetric key is the device's 400 after its key
+ * lookup → EHEM_ERR_ARG with http_status 400 (the SDK does not know the
+ * key's type and leaves this check to the device).
+ *
+ * `alg` is EHEM_KDF_ALG_HKDF or EHEM_KDF_ALG_SP800_108.
+ *   - `salt` / `salt_len`: the HKDF salt, 1..EHEM_HKDF_SALT_MAX bytes, or
+ *     NULL / 0 for none (RFC 5869: HashLen zero bytes). SP800-108 takes no
+ *     salt (the device answers 400; the SDK refuses it first).
+ *   - `info` / `info_len`: 1..EHEM_HKDF_CTX_MAX bytes, or NULL / 0 for an
+ *     empty one — HKDF's info, or SP 800-108's fixed input data between the
+ *     counter and L, normally Label ‖ 0x00 ‖ Context, built by the caller.
+ *     Its first 7 bytes must not be "encedo-" (the prefix of the device's
+ *     own HKDF labels — "encedo-derive:v1:", "encedo-encrypt:v1:", …; the
+ *     device answers 400, the SDK refuses it first — "encedo" alone is fine).
+ *
+ * `okm` must point to `okm_len` writable bytes — whatever okm_len is, a
+ * refused one included: on EVERY failure (argument errors, an okm_len
+ * outside EHEM_KDF_LEN_MIN..EHEM_KDF_LEN_MAX and a NULL ctx included) all
+ * okm_len bytes of `okm` are overwritten with zeros (when okm is non-NULL),
+ * so never pass a length larger than the buffer. On success it holds the
+ * derived bytes. The reply must decode to EXACTLY okm_len bytes, else
+ * EHEM_ERR_PROTOCOL (http_status 200). `okm` is written only after the
+ * request went out, so it may share memory with `salt` or `info` (derive
+ * in place, feed the last output back as the next info). The derived bytes
+ * are secret: the SDK wipes its wire copies (REQ-API-014; the reply never
+ * lands in ehem_last_error()->device_payload); wipe `okm` yourself when
+ * done.
+ *
+ * Scope: exact "keymgmt:use:<kid>" (the per-KID cached token shared with
+ * ehem_key_get, ehem_hmac and the key's other uses; role M refused). Device
+ * statuses (REQ-API-013): 400 (a field error; a key that is not an HMAC SHA2
+ * key) → EHEM_ERR_ARG, http_status 400; 403 → EHEM_ERR_SCOPE_DENIED; 404
+ * (kid not found) → EHEM_ERR_NOT_FOUND; 406 (the KDF failed — the device
+ * zeroes its output — or the key material could not be loaded) →
+ * EHEM_ERR_DEVICE; 409 (self-test failure, not initialised, busy,
+ * repository not ready, record CRC failure) → EHEM_ERR_STATE; 500 →
+ * EHEM_ERR_DEVICE.
+ *
+ * EHEM_ERR_ARG with no network I/O on: NULL ctx / kid / alg / okm; a kid
+ * that is not exactly 32 hex chars; an alg other than the two literals;
+ * okm_len outside EHEM_KDF_LEN_MIN..EHEM_KDF_LEN_MAX; salt_len above
+ * EHEM_HKDF_SALT_MAX or info_len above EHEM_HKDF_CTX_MAX; a NULL salt or
+ * info with a nonzero length; a salt (salt_len > 0) with
+ * EHEM_KDF_ALG_SP800_108; an info starting "encedo-"; an http:// context
+ * (REQ-NET-007).
+ */
+EHEM_API ehem_rc ehem_kdf(ehem_ctx *ctx, const char *kid, const char *alg,
+                          const uint8_t *salt, size_t salt_len,
+                          const uint8_t *info, size_t info_len,
+                          uint8_t *okm, size_t okm_len);
+
+/* ehem_otp_params.mode: TOTP (RFC 6238, the step T = floor(time / period))
+ * or HOTP (RFC 4226, the moving factor `counter`). */
+typedef enum ehem_otp_mode {
+    EHEM_OTP_TOTP = 0,
+    EHEM_OTP_HOTP = 1
+} ehem_otp_mode;
+
+/*
+ * The inputs of one HOTP / TOTP computation — ehem_otp_generate() and
+ * ehem_otp_verify():
+ *   mode     — EHEM_OTP_TOTP or EHEM_OTP_HOTP;
+ *   digits   — 0 = the device default (6), else 6 or 8;
+ *   period   — TOTP: 0 = the device default (30 s), else 15..300 s.
+ *              HOTP: 0;
+ *   use_time — TOTP: nonzero = send `time`; 0 = the DEVICE CLOCK, which
+ *              must be set (ehem_system_checkin sets it) — an unset clock is
+ *              the device's 409. HOTP: 0;
+ *   time     — TOTP with use_time: unix seconds, 0..2^53 - 1. Without
+ *              use_time it is not sent and not used (the device clock
+ *              counts), only range-checked;
+ *   counter  — HOTP: the moving factor, 0..2^53 - 1 (always sent). TOTP: 0.
+ * Caller-allocated and read only during the call. It has no `abi_size`
+ * member: its layout is fixed for the whole 2.x line (REQ-API-012) —
+ * initialise every member (e.g. `ehem_otp_params p = {0};`, then set the
+ * ones you need).
+ */
+typedef struct ehem_otp_params {
+    ehem_otp_mode mode;
+    unsigned      digits;
+    unsigned      period;
+    int           use_time;
+    uint64_t      time;
+    uint64_t      counter;
+} ehem_otp_params;
+
+/* Size of the ehem_otp_generate() code buffer: up to 8 digits + the NUL. */
+#define EHEM_OTP_CODE_SIZE  9
+
+/* Largest ehem_otp_verify() window (firmware CRYPTO_OTP_WINDOW_MAX). */
+#define EHEM_OTP_WINDOW_MAX 10
+
+/*
+ * Compute a HOTP / TOTP code with the stored SHA1 key `kid`: POST
+ * /api/crypto/hmac/otp without `code` (REQ-OPS-012). The 20-byte seed never
+ * leaves the device: HMAC-SHA1 over the 8-byte big-endian counter (HOTP)
+ * or step T (TOTP), RFC 4226 dynamic truncation, mod 10^digits.
+ *
+ * `kid` names a stored SHA1 key — ehem_key_create() with type "SHA1", or
+ * ehem_key_derive() with target "SHA1". Any other key is the device's 400
+ * after its key lookup → EHEM_ERR_ARG with http_status 400.
+ *
+ * Body {kid, mode[, digits][, period][, time][, counter]}: `digits` and
+ * `period` only when nonzero, `time` only with use_time, `counter` always
+ * for HOTP (JSON integers, exact below 2^53). On success `code` holds the
+ * code — exactly the effective number of digits (6, or 8 with digits 8),
+ * leading zeros kept, NUL-terminated — and *step (may be NULL) the step it
+ * belongs to: the HOTP counter, or the TOTP step T (from `time`, or the
+ * device clock's). A reply whose `code` is not exactly that many decimal
+ * digits, without an integer `step` ≥ 0, or with a step other than the one
+ * the request names (HOTP: `counter`; TOTP with use_time: time / period,
+ * period 0 = 30), is EHEM_ERR_PROTOCOL (http_status 200) — the firmware
+ * source of 1.3.1 prints the step as a 32-bit int, so a step above
+ * 2^31 - 1 may come back wrong; that reply is refused, never returned. The
+ * code is secret: on EVERY failure code[] is all zeros (when non-NULL) and
+ * *step 0, and the SDK wipes its wire copies (REQ-API-014; the reply never
+ * lands in ehem_last_error()->device_payload).
+ *
+ * Scope: exact "keymgmt:use:<kid>" (the per-KID cached token shared with
+ * the key's other uses; role M refused). Device statuses (REQ-API-013):
+ * 400 (a field error; a key that is not SHA1) → EHEM_ERR_ARG, http_status
+ * 400; 403 → EHEM_ERR_SCOPE_DENIED; 404 (kid not found) →
+ * EHEM_ERR_NOT_FOUND; 406 (the HMAC failed, the key material could not be
+ * loaded) → EHEM_ERR_DEVICE; 409 (self-test failure, not initialised, busy,
+ * repository not ready, record CRC failure, and — TOTP on the device clock
+ * — the clock not set) → EHEM_ERR_STATE, http_status 409; for a TOTP on
+ * the device clock the detail says "… or the device clock is not set: run
+ * ehem_system_checkin or pass a time"; 500 → EHEM_ERR_DEVICE.
+ *
+ * EHEM_ERR_ARG with no network I/O on: NULL ctx / kid / p / code; a kid that
+ * is not exactly 32 hex chars; p->mode not an ehem_otp_mode value; digits
+ * other than 0, 6 or 8; TOTP with a period other than 0 or 15..300 or with
+ * a nonzero counter; HOTP with a nonzero period or with use_time; time or
+ * counter above 2^53 - 1; an http:// context (REQ-NET-007).
+ */
+EHEM_API ehem_rc ehem_otp_generate(ehem_ctx *ctx, const char *kid,
+                                   const ehem_otp_params *p,
+                                   char code[EHEM_OTP_CODE_SIZE],
+                                   uint64_t *step /* may be NULL */);
+
+/*
+ * Verify a HOTP / TOTP code with the stored SHA1 key `kid`: POST
+ * /api/crypto/hmac/otp with `code` and `window` (REQ-OPS-012). `p` is
+ * ehem_otp_generate()'s; `code` is exactly the effective number of decimal
+ * digits (6, or 8 with digits 8). `window` (0..EHEM_OTP_WINDOW_MAX) is
+ * ALWAYS sent — 0 checks the exact step only (the device's own default of
+ * 1 is never relied on):
+ *   TOTP — the steps T - window .. T + window (never below 0), T from
+ *          `time` or the device clock;
+ *   HOTP — the counters counter .. counter + window (look-ahead).
+ * The device compares the code against every step in the window in
+ * constant time; the first match counts.
+ *
+ * The result (the SDK reads the reply and fails closed):
+ *   - EHEM_OK — {"verified": true, "step": n}: the code matches; *step_out
+ *     (may be NULL) is the matching step n. The only reply that yields
+ *     EHEM_OK;
+ *   - EHEM_ERR_VERIFY_FAILED — {"verified": false}: no step in the window
+ *     matches; http_status 200, detail "OTP code does not match within the
+ *     window";
+ *   - EHEM_ERR_PROTOCOL — the 200 reply carries no JSON boolean `verified`
+ *     (missing, null, "true", 1) or has it more than once, a `true` without
+ *     an integer `step` ≥ 0 (or with it more than once), a `true` whose step
+ *     lies outside the window above (HOTP, or TOTP with use_time — the
+ *     device clock's T is unknown to the SDK), or is empty or not exactly
+ *     one JSON object (trailing data after it included).
+ * *step_out is 0 unless the call returns EHEM_OK. On the 1.3.1 firmware
+ * source the step is printed as a 32-bit int (see ehem_otp_generate): keep
+ * counter + window below 2^31 there, as a misprinted step that still falls
+ * inside the window cannot be told apart.
+ *
+ * REPLAY PROTECTION IS THE HOST'S: the device keeps no replay state — a
+ * code verifies again for as long as its step stays inside the window
+ * (OAS 1.3.1 5578-5583). Store the step of the last accepted code per seed
+ * and refuse a match whose *step_out is not larger than it; for HOTP,
+ * resynchronise the stored counter from *step_out (the next code is
+ * *step_out + 1).
+ *
+ * Scope and device statuses as ehem_otp_generate() (the clock detail for a
+ * device-clock TOTP included). The code sent is wiped from the SDK's wire
+ * copies too. EHEM_ERR_ARG with no network I/O on ehem_otp_generate()'s
+ * list (a NULL code instead of the buffer) plus: window above
+ * EHEM_OTP_WINDOW_MAX; a code that is not exactly the effective number of
+ * decimal digits (6 when digits is 0) — a 5-digit code, "12345a", a 6-digit
+ * code with digits 8.
+ */
+EHEM_API ehem_rc ehem_otp_verify(ehem_ctx *ctx, const char *kid,
+                                 const ehem_otp_params *p,
+                                 const char *code, unsigned window,
+                                 uint64_t *step_out /* may be NULL */);
 
 /* ==========================================================================
  * Post-quantum and hybrid KEMs and signatures (per-key scope

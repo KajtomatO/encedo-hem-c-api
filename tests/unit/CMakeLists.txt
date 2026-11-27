@@ -101,6 +101,19 @@ ehem_add_unit_test(test_pqc SOURCES test_pqc.c)
 # acquisition, the 401 set re-acquisition), guards, replies, statuses.
 ehem_add_unit_test(test_xwing SOURCES test_xwing.c)
 
+# REQ-OPS-011: crypto/kdf — bodies, guards with zero I/O, the exact okm
+# length, the status table, the zeroed caller buffer, the shared token.
+ehem_add_unit_test(test_kdf SOURCES test_kdf.c)
+
+# REQ-OPS-012: hmac/otp generate / verify — bodies, guards with zero I/O, the
+# reply checks, verified true / false / malformed, the clock 409 detail.
+ehem_add_unit_test(test_otp SOURCES test_otp.c)
+
+# The KDF / OTP live tests' reference helpers (crypto_ref ref_hmac, kdf_ref
+# SP 800-108 / HOTP / TOTP) against RFC 2202 / 4231 / 4226 / 6238 and fixed
+# SP 800-108 vectors — a supports-tagged self-check (REQ-OPS-011 / 012).
+ehem_add_unit_test(test_otp_ref SOURCES test_otp_ref.c)
+
 # REQ-API-014: no block released during a secret-bearing call holds the
 # secret — every binding on the list, success / malformed / refused / device
 # error. Linux only: its own binary, linked with GNU ld's --wrap around free

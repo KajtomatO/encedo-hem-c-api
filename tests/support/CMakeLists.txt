@@ -25,9 +25,11 @@ option(EHEM_TEST_SUPPORT_CRYPTO_REF
 add_library(ehem_test_support STATIC fake_transport.c ext_sim.c)
 add_library(ehem::test-support ALIAS ehem_test_support)
 if(EHEM_TEST_SUPPORT_CRYPTO_REF)
-  # xwing_ref.c: the X-Wing KEM on the crypto_ref primitives (backend-free).
+  # xwing_ref.c: the X-Wing KEM on the crypto_ref primitives (backend-free);
+  # kdf_ref.c: SP 800-108 and HOTP / TOTP on ref_hmac (backend-free), and
+  # ref_hash_len.
   target_sources(ehem_test_support PRIVATE crypto_ref_${EHEM_CRYPTO_BACKEND}.c
-                                           xwing_ref.c)
+                                           xwing_ref.c kdf_ref.c)
 endif()
 # EHEM_STATIC_TARGET: the static variant, or the private archive when the
 # variant is off — either way the hidden seams are reachable.

@@ -36,6 +36,7 @@ ehem_hmac
 ehem_hmac_verify
 ehem_init_info_free
 ehem_init_params_init
+ehem_kdf
 ehem_key_create
 ehem_key_delete
 ehem_key_derive
@@ -82,6 +83,8 @@ ehem_notify_register_init
 ehem_notify_session
 ehem_notify_string_free
 ehem_options_init
+ehem_otp_generate
+ehem_otp_verify
 ehem_plaintext_free
 ehem_random
 ehem_rc_str

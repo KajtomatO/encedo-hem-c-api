@@ -177,6 +177,25 @@ ehem_rc ehem_proto_request_json_flags(ehem_ctx *ctx, ehem_http_method method,
                                       unsigned flags, ehem_json **root_out);
 
 /*
+ * ehem_proto_request_json_flags that also reports where the outcome came
+ * from, as ehem_proto_request_any_2xx does: *status_out is the status of
+ * `path`'s OWN final reply — its 2xx (also when the body is empty or then
+ * fails to parse: EHEM_ERR_PROTOCOL), or the non-2xx status the device table
+ * mapped into the returned
+ * rc — and 0 when the request was never answered by such a reply (a
+ * precheck refusal, the bearer acquisition — its login challenge's 409
+ * included —, a transport failure, a failed certificate recovery). A
+ * binding that adds route-specific detail to a status (REQ-API-013: the
+ * TOTP device clock behind an OTP 409, REQ-OPS-012) keys it on this value.
+ */
+ehem_rc ehem_proto_request_json_status(ehem_ctx *ctx, ehem_http_method method,
+                                       const char *path, const char *json_body,
+                                       const char *scope,
+                                       ehem_tls_req_override tls_override,
+                                       unsigned flags, ehem_json **root_out,
+                                       long *status_out);
+
+/*
  * The three-leg check-in flow (REQ-SYS-003), shared by the public
  * ehem_system_checkin() and the automatic recovery hook. Implemented in
  * proto_system.c (it is a `system` group endpoint). `relax_device_tls`

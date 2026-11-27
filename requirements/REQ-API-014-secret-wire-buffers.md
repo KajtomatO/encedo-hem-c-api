@@ -107,6 +107,19 @@ costs no diagnostics.
       use the path from their first commit): `ehem_ecdh_hkdf`
       (STEP-M14-170), `ehem_hpke_seal` / `_open`, `ehem_kdf`,
       `ehem_otp_generate`, the native random endpoint.
+      — 2026-11-27 (STEP-M14-210), on this path from their first commit:
+      `ehem_kdf` — public body {kid, alg, len, salt, info} /
+      `EHEM_PROTO_SECRET` (the derived okm, decoded straight into the
+      caller's buffer, wiped on every failure), tree freed secret;
+      `ehem_otp_generate` — public body (printed and freed through the
+      secret helpers, one `otp_body` for both calls) / `EHEM_PROTO_SECRET`
+      through the new status-reporting variant
+      `ehem_proto_request_json_status` (the code), tree freed secret,
+      `code[]` zeroed on every failure; `ehem_otp_verify` — the body with
+      the code sent (`otp_body`: `ehem_json_print_secret`,
+      `ehem_json_free_secret`, `ehem_json_string_free_secret`) / plain
+      `{verified, step}` reply through `ehem_proto_request_any_2xx`
+      (payload kept, as `ehem_hmac_verify`).
 - [x] Unit (Linux, a dedicated test binary with a link-time wrapper around
       `free` and `realloc`, fake transport): for one request of each listed
       binding — success, a malformed reply (PROTOCOL) and a device error —
@@ -141,6 +154,20 @@ costs no diagnostics.
       killed; the survivor is `decode_reply_exact`'s stack buffer, which
       no heap wrapper can see (kept as defence in depth). Green under
       `./dev test asan` (gcc) as well.
+      — 2026-11-27 (STEP-M14-210): test_secret_wire 21/21 — new
+      `test_wire_kdf` (the okm marker as reply; success, malformed,
+      refused base64, device 409 with the secret in the body; the caller's
+      buffer the marker on success and all zero otherwise),
+      `test_wire_otp_generate` (an 8-digit code marker built from the
+      reply bytes, `SECRET_RSP_DIGITS`; `code[]` all zero on failure),
+      `test_wire_otp_verify` (the code sent as the request marker,
+      `SECRET_REQ_DIGITS`, plain reply with the payload kept): no released
+      block holds the marker, nor the bearer's signature segment. Mutation
+      check (scratchpad step-m14-210/mut/mutation.log, mutation2.log):
+      the kdf reply without `EHEM_PROTO_SECRET`, its tree, the generate
+      tree and the OTP body tree freed without the wipe, generate's reply
+      without the flag — each killed by test_secret_wire (and test_kdf /
+      test_otp where they see it). Green under `./dev test asan` too.
 - [x] Unit: a secret-bearing request that fails with a malformed body
       leaves `ehem_last_error()->device_payload` NULL; a non-secret request
       keeps today's payload copy. — 2026-11-27 (STEP-M14-190):

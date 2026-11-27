@@ -2,16 +2,17 @@
  * proto_crypto.c — bindings for the `crypto` API group: exdsa signing (M4),
  * exdsa verification, ECDH, HMAC, the AES / ChaCha20-Poly1305 cipher (M6;
  * firmware 1.3.1 form M14), ML-KEM, X-Wing and ML-DSA (M6; 1.3.1 form and
- * X-Wing M14).
+ * X-Wing M14), the KDF and HOTP / TOTP (M14).
  *
  * implements: REQ-OPS-001, REQ-OPS-003, REQ-OPS-004, REQ-OPS-005, REQ-OPS-009,
- *             REQ-OPS-006, REQ-OPS-007, REQ-OPS-008, REQ-OPS-014,
+ *             REQ-OPS-006, REQ-OPS-007, REQ-OPS-008, REQ-OPS-011,
+ *             REQ-OPS-012, REQ-OPS-014,
  *             REQ-API-014 (the secret-bearing bindings below: ecdh, hmac,
  *             encrypt / decrypt, wrap / unwrap, ML-KEM and X-Wing encaps /
- *             decaps, random — their request bodies built, printed and
- *             released through the secret JSON helpers and / or their
- *             replies requested with EHEM_PROTO_SECRET and freed with
- *             ehem_json_free_secret)
+ *             decaps, random, kdf, otp generate / verify — their request
+ *             bodies built, printed and released through the secret JSON
+ *             helpers and / or their replies requested with
+ *             EHEM_PROTO_SECRET and freed with ehem_json_free_secret)
  *
  * Follows the proto_keymgmt.c template: pre-validate → build the JSON body →
  * send through the shared request path (proto_common — per-KID bearer,
@@ -2457,6 +2458,578 @@ ehem_rc ehem_random(ehem_ctx *ctx, const char *kid, uint8_t *buf, size_t len)
          * wiped by ehem_encrypt's secret path. */
         ehem_zeroize(ct->iv, sizeof ct->iv);
         ehem_ciphertext_free(ct);
+    }
+    return EHEM_OK;
+}
+
+/* -------------------------------------------------------------------------- */
+/* crypto/kdf (REQ-OPS-011) and hmac/otp (REQ-OPS-012) — firmware 1.3.1       */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * implements: REQ-OPS-011 — crypto/kdf: the pre-validation of D8 (the two alg
+ * literals, okm_len 16..128, salt / info 1..128 B with no NULL behind a
+ * length, no salt with SP800-108, the reserved info prefix "encedo-"), the
+ * body {kid, alg, len[, salt][, info]}, the reply `okm` decoded straight into
+ * the caller's buffer and accepted only at exactly okm_len bytes; okm is all
+ * zero on every failure (D25). The reply is secret (REQ-API-014).
+ *
+ * kdf_run does the work and never clears okm itself; ehem_kdf wipes it on
+ * every failure, once, on the way out. So okm is first written after salt and
+ * info went into the request body — a buffer shared with either (derive in
+ * place, the last output fed back as the next info) is read before it is
+ * overwritten.
+ */
+static ehem_rc kdf_run(ehem_ctx *ctx, const char *kid, const char *alg,
+                       const uint8_t *salt, size_t salt_len,
+                       const uint8_t *info, size_t info_len,
+                       uint8_t *okm, size_t okm_len)
+{
+    static const char what[] = "crypto/kdf";
+    char scope[64];
+    char *body;
+    ehem_json *body_obj;
+    ehem_json *root = NULL;
+    const char *okm_b64;
+    size_t n;
+    int sp800;
+    ehem_rc rc;
+
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (kid == NULL || alg == NULL || okm == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, alg and okm are required", what);
+    }
+    if (!ehem_proto_is_kid_hex(kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid must be exactly 32 hex chars", what);
+    }
+    /* Exact literals: the salt rule depends on the alg (OAS 12378-12398). */
+    if (strcmp(alg, EHEM_KDF_ALG_HKDF) == 0) {
+        sp800 = 0;
+    } else if (strcmp(alg, EHEM_KDF_ALG_SP800_108) == 0) {
+        sp800 = 1;
+    } else {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: alg must be \"%s\" or \"%s\"", what,
+                             EHEM_KDF_ALG_HKDF, EHEM_KDF_ALG_SP800_108);
+    }
+    if (okm_len < EHEM_KDF_LEN_MIN || okm_len > EHEM_KDF_LEN_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: okm_len must be %d..%d bytes", what,
+                             EHEM_KDF_LEN_MIN, EHEM_KDF_LEN_MAX);
+    }
+    if ((salt == NULL && salt_len != 0) || salt_len > EHEM_HKDF_SALT_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: salt must be 1..%d bytes (NULL / 0 omits "
+                             "it)", what, EHEM_HKDF_SALT_MAX);
+    }
+    if (sp800 && salt_len != 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: %s takes no salt", what,
+                             EHEM_KDF_ALG_SP800_108);
+    }
+    if ((info == NULL && info_len != 0) || info_len > EHEM_HKDF_CTX_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: info must be 1..%d bytes (NULL / 0 omits "
+                             "it)", what, EHEM_HKDF_CTX_MAX);
+    }
+    /* The device's reserved HKDF prefix (OAS 385-387, 12399-12407). */
+    if (info_len >= HKDF_RESERVED_PREFIX_LEN &&
+        memcmp(info, HKDF_RESERVED_PREFIX, HKDF_RESERVED_PREFIX_LEN) == 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: info must not start with the reserved "
+                             "prefix \"encedo-\"", what);
+    }
+
+    /* Body {kid, alg, len[, salt][, info]} — a zero length omits the
+     * member (OAS 12364-12407). */
+    body_obj = ehem_json_new_object();
+    if (body_obj == NULL ||
+        !ehem_json_add_string(body_obj, "kid", kid) ||
+        !ehem_json_add_string(body_obj, "alg", alg) ||
+        !ehem_json_add_int64(body_obj, "len", (int64_t)okm_len) ||
+        !add_b64_field(body_obj, "salt", salt, salt_len) ||
+        !add_b64_field(body_obj, "info", info, info_len)) {
+        ehem_json_free(body_obj);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    body = ehem_json_print(body_obj);
+    ehem_json_free(body_obj);
+    if (body == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+
+    snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
+
+    /* The reply is the derived secret (REQ-API-014); the body is public. */
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, "/api/crypto/kdf",
+                                       body, scope, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &root);
+    ehem_json_string_free(body);
+    if (rc != EHEM_OK) {
+        return rc;   /* the device table; no device_payload (secret reply) */
+    }
+
+    if (!ehem_json_get_string(root, "okm", &okm_b64)) {
+        ehem_json_free_secret(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response missing 'okm'", what);
+    }
+    /* Straight into the caller's buffer, capped at okm_len: a longer value
+     * fails the decode ((size_t)-1), a shorter one decodes short — both are
+     * no answer, and whatever was written is wiped (by ehem_kdf). */
+    n = ehem_b64_std_decode(okm_b64, strlen(okm_b64), okm, okm_len);
+    ehem_json_free_secret(root);
+    if (n != okm_len) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response 'okm' is not base64 of exactly %u "
+                             "bytes", what, (unsigned)okm_len);
+    }
+    return EHEM_OK;
+}
+
+ehem_rc ehem_kdf(ehem_ctx *ctx, const char *kid, const char *alg,
+                 const uint8_t *salt, size_t salt_len,
+                 const uint8_t *info, size_t info_len,
+                 uint8_t *okm, size_t okm_len)
+{
+    ehem_rc rc = kdf_run(ctx, kid, alg, salt, salt_len, info, info_len, okm,
+                         okm_len);
+    /* Every failure — an argument error and a NULL ctx too — leaves all
+     * okm_len bytes zero (REQ-OPS-011): nothing of a partial decode and no
+     * stale caller data survive. */
+    if (rc != EHEM_OK && okm != NULL && okm_len > 0) {
+        ehem_zeroize(okm, okm_len);
+    }
+    return rc;
+}
+
+/* The largest `time` / `counter` the device takes, and the exact range of a
+ * JSON number: 2^53 - 1 (OAS 11841-11858; firmware api_crypto.c:3434, 3446). */
+#define OTP_INT_MAX EHEM_JSON_UINT53_MAX
+
+/* The TOTP period range (OAS 11834-11840; firmware api_crypto.c:3422). */
+#define OTP_PERIOD_MIN 15u
+#define OTP_PERIOD_MAX 300u
+
+/* The effective digit count: 0 is the device default 6. */
+static unsigned otp_digits(const ehem_otp_params *p)
+{
+    return (p->digits == 0) ? 6u : p->digits;
+}
+
+/* True iff `s` is exactly `digits` decimal digits. */
+static bool otp_code_ok(const char *s, unsigned digits)
+{
+    unsigned i;
+    for (i = 0; i < digits; i++) {
+        if (s[i] < '0' || s[i] > '9') {
+            return false;   /* a non-digit, or the NUL of a short code */
+        }
+    }
+    return s[digits] == '\0';
+}
+
+/*
+ * The shared pre-validation of generate and verify (D8: the device's
+ * deterministic 400s, OAS 5615-5617, 11808-11866). Fails the context with
+ * EHEM_ERR_ARG or returns EHEM_OK.
+ */
+static ehem_rc otp_check(ehem_ctx *ctx, const char *what, const char *kid,
+                         const ehem_otp_params *p)
+{
+    if (!ehem_proto_is_kid_hex(kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid must be exactly 32 hex chars", what);
+    }
+    if (p->mode != EHEM_OTP_TOTP && p->mode != EHEM_OTP_HOTP) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: mode must be EHEM_OTP_TOTP or "
+                             "EHEM_OTP_HOTP", what);
+    }
+    if (p->digits != 0 && p->digits != 6 && p->digits != 8) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: digits must be 0 (the device default 6), "
+                             "6 or 8", what);
+    }
+    if (p->mode == EHEM_OTP_TOTP) {
+        if (p->period != 0 &&
+            (p->period < OTP_PERIOD_MIN || p->period > OTP_PERIOD_MAX)) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "%s: period must be 0 (the device default "
+                                 "30) or %u..%u seconds", what,
+                                 OTP_PERIOD_MIN, OTP_PERIOD_MAX);
+        }
+        if (p->counter != 0) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "%s: a TOTP takes no counter", what);
+        }
+    } else {
+        if (p->period != 0) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "%s: a HOTP takes no period", what);
+        }
+        if (p->use_time) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "%s: a HOTP takes no time (use_time)", what);
+        }
+    }
+    /* `time` goes out only with use_time (TOTP); without it the member is
+     * not read and the device clock counts (REQ-OPS-012). The range rule
+     * holds for both members in either mode. */
+    if (p->time > OTP_INT_MAX || p->counter > OTP_INT_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: time and counter must be at most "
+                             "2^53 - 1", what);
+    }
+    return EHEM_OK;
+}
+
+/*
+ * Body {kid, mode[, digits][, period][, time][, counter]} — plus
+ * {code, window} when `code` is non-NULL (verify) — in the device's field
+ * check order (OAS 5615-5617). Numbers are JSON integers: `time` and
+ * `counter` (up to 2^53 - 1) through ehem_json_add_uint53, which prints every
+ * digit — ehem_json_add_int64 would send 2^53 - 1 as 9.00719925474099e+15 —,
+ * the small ones through ehem_json_add_int64. Built, printed and released
+ * through the secret
+ * helpers: the verify body carries the code (REQ-API-014). On failure the
+ * context error is recorded and NULL is returned.
+ */
+static char *otp_body(ehem_ctx *ctx, const char *kid, const ehem_otp_params *p,
+                      const char *code, unsigned window)
+{
+    ehem_json *body_obj = ehem_json_new_object();
+    char *body;
+    bool ok;
+
+    ok = body_obj != NULL &&
+         ehem_json_add_string(body_obj, "kid", kid) &&
+         ehem_json_add_string(body_obj, "mode",
+                              (p->mode == EHEM_OTP_TOTP) ? "TOTP" : "HOTP") &&
+         (p->digits == 0 ||
+          ehem_json_add_int64(body_obj, "digits", (int64_t)p->digits)) &&
+         (p->period == 0 ||
+          ehem_json_add_int64(body_obj, "period", (int64_t)p->period)) &&
+         (!p->use_time ||
+          ehem_json_add_uint53(body_obj, "time", p->time)) &&
+         (p->mode != EHEM_OTP_HOTP ||
+          ehem_json_add_uint53(body_obj, "counter", p->counter)) &&
+         (code == NULL ||
+          (ehem_json_add_string(body_obj, "code", code) &&
+           ehem_json_add_int64(body_obj, "window", (int64_t)window)));
+    if (!ok) {
+        ehem_json_free_secret(body_obj);
+        ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+        return NULL;
+    }
+    body = ehem_json_print_secret(body_obj, NULL);
+    ehem_json_free_secret(body_obj);
+    if (body == NULL) {
+        ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    return body;
+}
+
+/* The reply's `step`: a JSON number that is an integer in 0..2^53 - 1. */
+static bool otp_get_step(const ehem_json *root, uint64_t *out)
+{
+    double d;
+
+    if (!ehem_json_get_double(root, "step", &d) || !(d >= 0.0) ||
+        d > (double)OTP_INT_MAX) {
+        return false;   /* missing, not a number, negative / NaN, too big */
+    }
+    if ((double)(uint64_t)d != d) {
+        return false;   /* a fraction */
+    }
+    *out = (uint64_t)d;
+    return true;
+}
+
+/*
+ * The steps the request itself names, for checking the reply's `step`
+ * (fail closed: a step the device should not have answered is no answer):
+ * HOTP counter .. counter + window; TOTP with `time` T - window (not below
+ * 0) .. T + window, T = time / period (0 = 30) as the device computes it
+ * (OAS 11841-11866). Generate passes window 0 — the one step. A TOTP on the
+ * device clock names no step: false, nothing to check. The firmware source
+ * at tag 1.3.1 prints `step` through a cJSON built with
+ * PRINT_ONLY_INTEGERS_NO_FLOAT_OR_DOUBLE, i.e. as a C int — a step above
+ * 2^31 - 1 comes back wrong there (docs/FW-1.3.1-DIFFERENCES.md); this check
+ * turns such a reply into EHEM_ERR_PROTOCOL instead of a wrong step.
+ */
+static bool otp_step_range(const ehem_otp_params *p, unsigned window,
+                           uint64_t *lo, uint64_t *hi)
+{
+    uint64_t t;
+
+    if (p->mode == EHEM_OTP_HOTP) {
+        t = p->counter;
+        *lo = t;
+    } else if (p->use_time) {
+        t = p->time / ((p->period == 0) ? 30u : p->period);
+        *lo = (t > window) ? t - window : 0u;
+    } else {
+        return false;
+    }
+    *hi = t + window;   /* at most 2^53 - 1 + 10: no wrap */
+    return true;
+}
+
+/*
+ * A 409 of the route's OWN reply to a TOTP on the device clock: one of its
+ * causes is the unset clock (checked after the field validation, OAS
+ * 5701-5709), which the caller can fix — say so (REQ-OPS-012). Keyed on the
+ * route's status, so a 409 of the login challenge keeps its own detail.
+ * Every other outcome passes through unchanged. The device payload, if the
+ * failure recorded one, is kept.
+ */
+static ehem_rc otp_state_detail(ehem_ctx *ctx, ehem_rc rc, long status,
+                                const ehem_otp_params *p)
+{
+    const char *prev;
+    char *payload = NULL;
+
+    if (rc != EHEM_ERR_STATE || status != 409 || p->mode != EHEM_OTP_TOTP ||
+        p->use_time) {
+        return rc;
+    }
+    /* ehem_ctx_fail frees the old payload before it copies the new one. */
+    prev = ehem_last_error(ctx)->device_payload;
+    if (prev != NULL) {
+        size_t n = strlen(prev);
+        payload = malloc(n + 1);
+        if (payload != NULL) {
+            memcpy(payload, prev, n + 1);
+        }
+    }
+    rc = ehem_ctx_fail(ctx, EHEM_ERR_STATE, 409, payload,
+                       "/api/crypto/hmac/otp: HTTP 409 (device state: "
+                       "self-test failure / not initialised / busy / "
+                       "repository not ready, or the device clock is not "
+                       "set: run ehem_system_checkin or pass a time)");
+    free(payload);
+    return rc;
+}
+
+/*
+ * implements: REQ-OPS-012 — hmac/otp compute: the pre-validation, the body
+ * {kid, mode[, digits][, period][, time][, counter]}, the reply {code, step}
+ * with `code` exactly the effective digit count and an integer `step` ≥ 0
+ * that is the step the request names (the HOTP counter, the TOTP T of
+ * `time`), else EHEM_ERR_PROTOCOL; code[] all zero on every failure (D24).
+ * The reply is secret (REQ-API-014).
+ */
+ehem_rc ehem_otp_generate(ehem_ctx *ctx, const char *kid,
+                          const ehem_otp_params *p,
+                          char code[EHEM_OTP_CODE_SIZE], uint64_t *step)
+{
+    static const char what[] = "crypto/hmac/otp";
+    char scope[64];
+    char *body;
+    ehem_json *root = NULL;
+    const char *reply_code;
+    uint64_t reply_step = 0, lo = 0, hi = 0;
+    unsigned digits;
+    long status = 0;
+    ehem_rc rc;
+
+    if (code != NULL) {
+        ehem_zeroize(code, EHEM_OTP_CODE_SIZE);   /* zero on every failure */
+    }
+    if (step != NULL) {
+        *step = 0;
+    }
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (kid == NULL || p == NULL || code == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, params and code are required", what);
+    }
+    rc = otp_check(ctx, what, kid, p);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    digits = otp_digits(p);
+
+    body = otp_body(ctx, kid, p, NULL, 0);
+    if (body == NULL) {
+        return EHEM_ERR_NOMEM;
+    }
+
+    snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
+
+    /* The reply is the one-time password (REQ-API-014). */
+    rc = ehem_proto_request_json_status(ctx, EHEM_HTTP_POST,
+                                        "/api/crypto/hmac/otp", body, scope,
+                                        EHEM_TLS_REQ_DEFAULT,
+                                        EHEM_PROTO_SECRET, &root, &status);
+    ehem_json_string_free_secret(body);
+    if (rc != EHEM_OK) {
+        return otp_state_detail(ctx, rc, status, p);
+    }
+
+    if (!ehem_json_get_string(root, "code", &reply_code) ||
+        !otp_code_ok(reply_code, digits)) {
+        ehem_json_free_secret(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response 'code' missing or not %u decimal "
+                             "digits", what, digits);
+    }
+    if (!otp_get_step(root, &reply_step)) {
+        ehem_json_free_secret(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response has no integer 'step' >= 0", what);
+    }
+    if (otp_step_range(p, 0u, &lo, &hi) && reply_step != lo) {
+        ehem_json_free_secret(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response 'step' is not the step the request "
+                             "names (the HOTP counter / the TOTP T of 'time')",
+                             what);
+    }
+    memcpy(code, reply_code, (size_t)digits + 1);   /* digits + the NUL */
+    ehem_json_free_secret(root);
+    if (step != NULL) {
+        *step = reply_step;
+    }
+    return EHEM_OK;
+}
+
+/*
+ * implements: REQ-OPS-012 — hmac/otp verify: the code checked locally
+ * (exactly the effective digit count), `window` always sent; the result read
+ * like the verify endpoints (one JSON object, one boolean `verified`):
+ * true → EHEM_OK with the required `step` (inside the requested window when
+ * the request names the step), false → EHEM_ERR_VERIFY_FAILED
+ * (http_status 200), anything else → EHEM_ERR_PROTOCOL (fail closed). The
+ * reply is not secret (plain path, payload kept); the body with the code is
+ * built and released through the secret helpers.
+ */
+ehem_rc ehem_otp_verify(ehem_ctx *ctx, const char *kid,
+                        const ehem_otp_params *p,
+                        const char *code, unsigned window,
+                        uint64_t *step_out)
+{
+    static const char what[] = "crypto/hmac/otp";
+    static const char path[] = "/api/crypto/hmac/otp";
+    char scope[64];
+    char *body;
+    char *resp = NULL;
+    ehem_json *root;
+    bool verified = false;
+    uint64_t reply_step = 0, lo = 0, hi = 0;
+    unsigned digits;
+    long status = 0;
+    ehem_rc rc;
+
+    if (step_out != NULL) {
+        *step_out = 0;
+    }
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (kid == NULL || p == NULL || code == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, params and code are required", what);
+    }
+    rc = otp_check(ctx, what, kid, p);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    if (window > EHEM_OTP_WINDOW_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: window must be 0..%d", what,
+                             EHEM_OTP_WINDOW_MAX);
+    }
+    digits = otp_digits(p);
+    if (!otp_code_ok(code, digits)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: code must be exactly %u decimal digits",
+                             what, digits);
+    }
+
+    body = otp_body(ctx, kid, p, code, window);
+    if (body == NULL) {
+        return EHEM_ERR_NOMEM;
+    }
+
+    snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
+
+    /* The variant that reports the route's own status (for the clock
+     * detail); an empty 2xx comes back as success with no body. */
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_POST, path, body, scope,
+                                    EHEM_TLS_REQ_DEFAULT, &resp, &status);
+    ehem_json_string_free_secret(body);
+    if (rc != EHEM_OK) {
+        return otp_state_detail(ctx, rc, status, p);
+    }
+    if (resp == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, status, NULL,
+                             "%s: empty response body", path);
+    }
+
+    /* Exactly one JSON object, as verify_result reads the other verifies. */
+    root = ehem_json_parse_strict(resp, strlen(resp));
+    if (root == NULL || !ehem_json_is_object(root)) {
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, resp, "%s: %s", path,
+                           (root == NULL) ? "malformed JSON response"
+                                          : "response is not a JSON object");
+        ehem_json_free(root);   /* NULL-safe */
+        free(resp);
+        return rc;
+    }
+    if (ehem_json_key_count(root, "verified") > 1) {
+        ehem_json_free(root);
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, resp,
+                           "%s: response has more than one 'verified'", path);
+        free(resp);
+        return rc;
+    }
+    if (!ehem_json_get_bool(root, "verified", &verified)) {
+        ehem_json_free(root);
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, resp,
+                           "%s: response has no boolean 'verified'", path);
+        free(resp);
+        return rc;
+    }
+    if (verified &&
+        (ehem_json_key_count(root, "step") != 1 ||
+         !otp_get_step(root, &reply_step))) {
+        ehem_json_free(root);
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, resp,
+                           "%s: a match without exactly one integer 'step' "
+                           ">= 0", path);
+        free(resp);
+        return rc;
+    }
+    if (verified && otp_step_range(p, window, &lo, &hi) &&
+        (reply_step < lo || reply_step > hi)) {
+        ehem_json_free(root);
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, resp,
+                           "%s: a match at a 'step' outside the requested "
+                           "window", path);
+        free(resp);
+        return rc;
+    }
+    ehem_json_free(root);
+    free(resp);
+
+    if (!verified) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_VERIFY_FAILED, 200, NULL,
+                             "%s: OTP code does not match within the window",
+                             path);
+    }
+    if (step_out != NULL) {
+        *step_out = reply_step;
     }
     return EHEM_OK;
 }

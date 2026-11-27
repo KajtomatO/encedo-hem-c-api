@@ -130,10 +130,14 @@ static void test_crypto_refusals(void **state)
     ehem_mlkem_secret *ms = NULL;
     ehem_mldsa_signature *ds = NULL;
     uint8_t buf[8];
+    uint8_t okm[32];
+    char code[EHEM_OTP_CODE_SIZE];
+    ehem_otp_params op;
 
     (void)state;
     assert_non_null(fake);
     ctx = ctx_with(fake);
+    memset(&op, 0, sizeof op);   /* TOTP, defaults */
 
     REFUSED(ehem_sign(ctx, NULL, "Ed25519", b, sizeof b, NULL, 0, 0, &sig),
             "crypto/sign");
@@ -168,6 +172,14 @@ static void test_crypto_refusals(void **state)
             "crypto/mldsa/verify");
     REFUSED(ehem_random(ctx, NULL, buf, sizeof buf), "crypto/random");
     REFUSED(ehem_random(ctx, KID, NULL, sizeof buf), "crypto/random");
+    REFUSED(ehem_kdf(ctx, NULL, EHEM_KDF_ALG_HKDF, NULL, 0, NULL, 0, okm,
+                     sizeof okm), "crypto/kdf");
+    REFUSED(ehem_kdf(ctx, KID, "hkdf", NULL, 0, NULL, 0, okm, sizeof okm),
+            "crypto/kdf");
+    REFUSED(ehem_otp_generate(ctx, KID, NULL, code, NULL), "crypto/hmac/otp");
+    REFUSED(ehem_otp_verify(ctx, KID, &op, NULL, 0, NULL), "crypto/hmac/otp");
+    REFUSED(ehem_otp_verify(ctx, KID, &op, "123456", EHEM_OTP_WINDOW_MAX + 1,
+                            NULL), "crypto/hmac/otp");
 
     assert_null(sig);
     assert_null(es);

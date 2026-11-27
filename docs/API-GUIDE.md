@@ -193,24 +193,27 @@ match with an empty 200, so a search 404 is a route mismatch and reads
 | `ehem_system_defrag_start` | 202 → `EHEM_OK`, `started` true, with or without a body (a report it cannot read is tolerated: `*out` NULL); 200 → `EHEM_OK`, `started` false, empty or — with `out` set — a readable report; a 200 whose report is unreadable (with `out` set) or another 2xx → `EHEM_ERR_PROTOCOL` (the same internal variant) | REQ-SYS-017 |
 
 The **verify calls** read the 200 body instead (REQ-OPS-003, REQ-OPS-005,
-REQ-OPS-008): `ehem_verify`, `ehem_hmac_verify` and `ehem_mldsa_verify`
-return `EHEM_OK` only for `{"verified": true}`,
-`EHEM_ERR_VERIFY_FAILED` (`http_status` 200) for `{"verified": false}`
-and `EHEM_ERR_PROTOCOL` for any other 200 — a missing, `null`,
-non-boolean or repeated `verified`, an empty body, or a body that is not
-exactly one JSON object (trailing data included) — fail closed. Their
-non-2xx statuses follow the table above without a remap.
+REQ-OPS-008, REQ-OPS-012): `ehem_verify`, `ehem_hmac_verify`,
+`ehem_mldsa_verify` and `ehem_otp_verify` return `EHEM_OK` only for
+`{"verified": true}` (`ehem_otp_verify`: with exactly one integer `step`,
+the matching step), `EHEM_ERR_VERIFY_FAILED` (`http_status` 200) for
+`{"verified": false}` and `EHEM_ERR_PROTOCOL` for any other 200 — a
+missing, `null`, non-boolean or repeated `verified`, an empty body, or a
+body that is not exactly one JSON object (trailing data included) — fail
+closed. Their non-2xx statuses follow the table above without a remap.
 
 A binding may add detail text to a row (in 2.0 the raw-ECDH policy 403,
 the `auth/init` 409 cause, the `defrag/check` / `start` 503 — "device has
 not enough free RAM for the reclaim check now (retry later), or it is
-remotely locked" — and the `defrag/start` 409 that carries the reclaim
+remotely locked" —, the `defrag/start` 409 that carries the reclaim
 report — "reclaim refused: <n> records fail the record check", the report
-kept in `device_payload`) without changing the row's `ehem_rc`. The two
-reclaim details belong to the route's own reply: a 503 or 409 that already
-answers the bearer acquisition (the login challenge of a soft-bricked or
-busy device) keeps that request's detail — the soft-brick row of the table,
-the login challenge's 409 row.
+kept in `device_payload` — and the 409 of `ehem_otp_generate` /
+`ehem_otp_verify` on a TOTP without `time` — "… or the device clock is not
+set: run ehem_system_checkin or pass a time") without changing the row's
+`ehem_rc`. The reclaim and clock details belong to the route's own reply:
+a 503 or 409 that already answers the bearer acquisition (the login
+challenge of a soft-bricked or busy device) keeps that request's detail —
+the soft-brick row of the table, the login challenge's 409 row.
 
 **Device request limits** (REQ-NET-007). Two device rules are deterministic,
 so the SDK checks them before it acquires a token or sends anything, and
@@ -269,8 +272,11 @@ string in it, and the decode scratch buffers. The replies covered are those
 carrying a shared secret (`ehem_ecdh()`, `ehem_mlkem_encaps()` /
 `_decaps()`, `ehem_xwing_encaps()` / `_decaps()`), a plaintext or key
 material (`ehem_decrypt()`, `ehem_unwrap()`), a MAC (`ehem_hmac()`),
-random bytes (`ehem_random()`, and the IV of `ehem_encrypt()`) and bearer
-tokens (the login, `ehem_device_init()`, `ehem_ext_token()`); the
+derived keying material (`ehem_kdf()`), a one-time password
+(`ehem_otp_generate()`; the code `ehem_otp_verify()` sends is wiped from
+its request body too), random bytes (`ehem_random()`, and the IV of
+`ehem_encrypt()`) and bearer tokens (the login, `ehem_device_init()`,
+`ehem_ext_token()`); the
 `Authorization` header copies of a bearer are wiped as well. A failure of
 one of these requests never copies the reply into
 `ehem_last_error()->device_payload` (it reads NULL — 1.3.x error bodies
@@ -752,6 +758,8 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_derive_args`, `EHEM_HKDF_CTX_MAX`, `EHEM_HKDF_SALT_MAX` | the ECDH-derived key inputs of the cipher calls (exactly one peer — `ext_kid` or `pubkey` — plus the optional `hkdf_ctx` and `hkdf_salt`, 1..128 B each; an `hkdf_ctx` starting with the reserved `encedo-` is refused locally). Caller-allocated, no `abi_size`: its layout is fixed for 2.x; zero it and set the members you need. The shared limits serve the 2.0 wrap, ECDH HKDF and KDF bindings too |
 | `ehem_wrap`, `ehem_wrapped`, `ehem_wrapped_free` | AES key wrap (RFC 3394/5649 style) |
 | `ehem_unwrap`, `ehem_unwrapped`, `ehem_unwrapped_free` | AES key unwrap (output zeroized on free) |
+| `ehem_kdf`, `EHEM_KDF_ALG_HKDF`, `EHEM_KDF_ALG_SP800_108`, `EHEM_KDF_LEN_MIN`, `EHEM_KDF_LEN_MAX` | keying material from a stored HMAC SHA2-256 / 384 / 512 key, returned to the host (to keep it on the device use `ehem_key_derive`): `"HKDF"` (RFC 5869, IKM = the key, optional salt 1..`EHEM_HKDF_SALT_MAX` B and info) or `"SP800-108"` (NIST SP 800-108r1 counter mode, HMAC PRF: K(i) = HMAC(key, [i]32 ‖ info ‖ [L]32), L = `okm_len` × 8, no salt; PKCS#11 `CKM_SP800_108_COUNTER_KDF`), the hash the key type's; `okm_len` 16..128 B written into YOUR buffer (`okm`) — on every failure, argument errors included (a refused `okm_len` too), all `okm_len` bytes are zeroed, so never pass a length larger than the buffer; `okm` is written only after the request went out, so it may share memory with salt or info; info 1..`EHEM_HKDF_CTX_MAX` B, not starting with the reserved `encedo-`; any other alg string, a salt with SP800-108 and the length rules → `EHEM_ERR_ARG` before any I/O; a reply that is not exactly `okm_len` bytes → `EHEM_ERR_PROTOCOL`; 400 (also a SHA3 / SHA1 / non-HMAC key) → ARG, 404 → NOT_FOUND, 406 → DEVICE, 409 → STATE |
+| `ehem_otp_generate`, `ehem_otp_verify`, `ehem_otp_params`, `ehem_otp_mode` (`EHEM_OTP_TOTP` / `EHEM_OTP_HOTP`), `EHEM_OTP_CODE_SIZE`, `EHEM_OTP_WINDOW_MAX` | HOTP (RFC 4226) / TOTP (RFC 6238) on a stored `SHA1` key (the 20-byte seed, created or derived — it never leaves the device). `ehem_otp_params` (no `abi_size`, fixed for 2.x — zero it): `mode`, `digits` (0 = 6, or 8), `period` (TOTP; 0 = 30, or 15..300), `use_time` + `time` (TOTP; `use_time` 0 = the device clock — `time` is then not sent —, which needs a check-in, else 409 → `EHEM_ERR_STATE` with "… or the device clock is not set: run ehem_system_checkin or pass a time"), `counter` (HOTP); time / counter ≤ 2^53 - 1, sent as exact JSON integers. Generate fills a `char[EHEM_OTP_CODE_SIZE]` with exactly 6 / 8 digits (leading zeros kept; all zero on every failure) and the step (the HOTP counter or the TOTP step T); a reply step other than the one the request names (the counter, or time / period) is `EHEM_ERR_PROTOCOL` — the 1.3.1 firmware source prints the step as a 32-bit int, so keep HOTP counters below 2^31 there. Verify always sends `window` (0..`EHEM_OTP_WINDOW_MAX`; 0 = the exact step — TOTP T ± window, HOTP counter .. counter + window): `EHEM_OK` + the matching step, `EHEM_ERR_VERIFY_FAILED` (200) for no match, `EHEM_ERR_PROTOCOL` for anything else (a match outside the requested window included). **Replay protection is yours**: the device keeps no replay state — store the last accepted step per seed, refuse a step that is not larger, resynchronise a HOTP counter from the returned step. 400 (also a non-`SHA1` key) → ARG, 404 → NOT_FOUND, 406 → DEVICE, 409 → STATE |
 | `ehem_mlkem_encaps`, `ehem_mlkem_encaps_result`, `ehem_mlkem_encaps_result_free` | ML-KEM encapsulate to any ML-KEM key with a public part — a key pair, an imported public key (800 / 1184 / 1568 B: someone else's key) or an `HPKE`-mode key; `ss` (32 B, zeroized on free), `ct` (768 / 1088 / 1568 B), `alg` (`"MLKEM768"` …, reliable on 1.3.x). The result type is shared with `ehem_xwing_encaps` (`alg` `"X-Wing"`). 400 (not an ML-KEM key with a public part) → ARG, 404 → NOT_FOUND, 406 (the KEM call failed) → DEVICE, 409 → STATE |
 | `ehem_mlkem_decaps`, `ehem_mlkem_secret`, `ehem_mlkem_secret_free` | ML-KEM decapsulate with an ATTESTED private key without the `HPKE` flag (an imported public key or an `HPKE`-mode key → 400 → ARG); `ct_len` must be 768, 1088 or 1568 — any other length is refused locally (`EHEM_ERR_ARG`, `http_status` 0), another set's size is the device's 400. **Implicit rejection:** a right-sized wrong `ct` gives `EHEM_OK` with an unrelated `ss` — authenticate what you derive. The secret type is shared with `ehem_xwing_decaps` |
 | `ehem_xwing_encaps`, `ehem_xwing_decaps` | X-Wing hybrid KEM (ML-KEM-768 + X25519, draft-connolly-cfrg-xwing-kem) on a PAIR of device keys: `kid` an `MLKEM768` key, `ext_kid` a `CURVE25519` key with the `ECDH` flag (encaps also takes imported public keys and an `HPKE`-mode `kid`; decaps needs both private keys, no `HPKE` flag). One bearer for the scope set `keymgmt:use:<kid> keymgmt:use:<ext_kid>` — one login (one push in mobile mode) for the pair, and that entry serves single-key calls on either key; `ehem_auth_prefetch` can seed it. Results in the ML-KEM types (`alg` `"X-Wing"`, `ss` 32 B, encaps `ct` exactly `EHEM_XWING_CT_LEN`); implicit rejection on `ct_M`, a low-order `ct_X` is the device's 406 → DEVICE. `kid` equal to `ext_kid` (ignoring case), malformed KIDs and a decaps `ct_len` other than 1120 → `EHEM_ERR_ARG` before any I/O |

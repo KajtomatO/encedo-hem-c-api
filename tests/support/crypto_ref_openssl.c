@@ -1,7 +1,8 @@
 /*
  * crypto_ref_openssl.c — crypto_ref.h on OpenSSL 3 (EHEM_CRYPTO_BACKEND=openssl).
  *
- * supports: REQ-BUILD-007
+ * supports: REQ-BUILD-007, REQ-OPS-011, REQ-OPS-012 (ref_hmac, the KBKDF
+ *           cross-check)
  */
 #include "crypto_ref.h"
 
@@ -41,23 +42,32 @@ int ref_sha1(const uint8_t *in, size_t len, uint8_t out[20])
                ? 0 : -1;
 }
 
+/* The OpenSSL digest name of `h`, or NULL for an unknown value. */
+static const char *digest_of(ref_hash h)
+{
+    switch (h) {
+    case REF_SHA1:   return "SHA1";
+    case REF_SHA256: return "SHA256";
+    case REF_SHA384: return "SHA384";
+    case REF_SHA512: return "SHA512";
+    default:         return NULL;
+    }
+}
+
 int ref_hkdf(ref_hash h, const uint8_t *ikm, size_t ikm_len,
              const uint8_t *salt, size_t salt_len,
              const uint8_t *info, size_t info_len,
              uint8_t *out, size_t out_len)
 {
-    const char *digest;
+    const char *digest = digest_of(h);
     EVP_KDF *kdf;
     EVP_KDF_CTX *ctx;
     OSSL_PARAM params[5];
     size_t n = 0;
     int ret = -1;
 
-    switch (h) {
-    case REF_SHA256: digest = "SHA256"; break;
-    case REF_SHA384: digest = "SHA384"; break;
-    case REF_SHA512: digest = "SHA512"; break;
-    default:         return -1;
+    if (digest == NULL) {
+        return -1;
     }
     kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
     ctx = (kdf != NULL) ? EVP_KDF_CTX_new(kdf) : NULL;
@@ -90,6 +100,82 @@ int ref_hkdf_sha256(const uint8_t *ikm, size_t ikm_len,
 {
     return ref_hkdf(REF_SHA256, ikm, ikm_len, salt, salt_len, info, info_len,
                     out, out_len);
+}
+
+int ref_hmac(ref_hash h, const uint8_t *key, size_t key_len,
+             const uint8_t *msg, size_t msg_len, uint8_t *out)
+{
+    const char *digest = digest_of(h);
+    size_t want = ref_hash_len(h);
+    EVP_MAC *mac;
+    EVP_MAC_CTX *ctx;
+    OSSL_PARAM params[2];
+    size_t outl = 0;
+    int ret = -1;
+
+    if (digest == NULL || want == 0) {
+        return -1;
+    }
+    mac = EVP_MAC_fetch(NULL, "HMAC", NULL);
+    ctx = (mac != NULL) ? EVP_MAC_CTX_new(mac) : NULL;
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+                                                 (char *)digest, 0);
+    params[1] = OSSL_PARAM_construct_end();
+    if (ctx != NULL && EVP_MAC_init(ctx, key, key_len, params) == 1 &&
+        (msg_len == 0 || EVP_MAC_update(ctx, msg, msg_len) == 1) &&
+        EVP_MAC_final(ctx, out, &outl, want) == 1 && outl == want) {
+        ret = 0;
+    }
+    EVP_MAC_CTX_free(ctx);
+    EVP_MAC_free(mac);
+    return ret;
+}
+
+/* OpenSSL's KBKDF in counter mode: K(i) = HMAC(key, [i]32 ‖ Label ‖ 0x00 ‖
+ * Context ‖ [L]32) — the "salt" parameter is the Label, "info" the Context,
+ * the separator and L on by default (OpenSSL's EVP_KDF-KB). */
+int ref_kbkdf_counter_hmac(ref_hash h, const uint8_t *key, size_t key_len,
+                           const uint8_t *label, size_t label_len,
+                           const uint8_t *context, size_t context_len,
+                           uint8_t *out, size_t out_len)
+{
+    const char *digest = digest_of(h);
+    EVP_KDF *kdf;
+    EVP_KDF_CTX *ctx;
+    OSSL_PARAM params[7];
+    size_t n = 0;
+    int ret = -1;
+
+    if (digest == NULL) {
+        return -1;
+    }
+    kdf = EVP_KDF_fetch(NULL, "KBKDF", NULL);
+    ctx = (kdf != NULL) ? EVP_KDF_CTX_new(kdf) : NULL;
+    params[n++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_MODE,
+                                                   (char *)"counter", 0);
+    params[n++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_MAC,
+                                                   (char *)"HMAC", 0);
+    params[n++] = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
+                                                   (char *)digest, 0);
+    params[n++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY,
+                                                    (void *)key, key_len);
+    if (label != NULL && label_len > 0) {
+        params[n++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT,
+                                                        (void *)label,
+                                                        label_len);
+    }
+    if (context != NULL && context_len > 0) {
+        params[n++] = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO,
+                                                        (void *)context,
+                                                        context_len);
+    }
+    params[n] = OSSL_PARAM_construct_end();
+    if (ctx != NULL && EVP_KDF_derive(ctx, out, out_len, params) == 1) {
+        ret = 0;
+    }
+    EVP_KDF_CTX_free(ctx);
+    EVP_KDF_free(kdf);
+    return ret;
 }
 
 static const EVP_CIPHER *gcm_for(size_t key_len)

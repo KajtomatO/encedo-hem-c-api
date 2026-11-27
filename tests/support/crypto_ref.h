@@ -1,16 +1,18 @@
 /*
  * crypto_ref.h — reference computations for the live tests: what the device
- * computes (HKDF, AES-GCM, AES-CBC, ChaCha20-Poly1305, AES key wrap,
- * SHA-256, SHA-1, SHA3-256 / SHAKE256, X25519, ML-KEM, ML-DSA, the X-Wing
- * KEM), reproduced with the build's crypto library directly — not through
- * the SDK's crypto shim, so a local result is an independent check of the
- * device's. One implementation per backend (crypto_ref_wolfssl.c /
- * crypto_ref_openssl.c, EHEM_CRYPTO_BACKEND); they are the only files under
- * tests/ that include a crypto library header (the tests_backend_free gate).
- * xwing_ref.c builds the X-Wing KEM on these primitives without a backend
- * header.
+ * computes (HKDF, HMAC, the SP 800-108 KDF, AES-GCM, AES-CBC,
+ * ChaCha20-Poly1305, AES key wrap, SHA-256, SHA-1, SHA3-256 / SHAKE256,
+ * X25519, ML-KEM, ML-DSA, the X-Wing KEM), reproduced with the build's crypto
+ * library directly — not through the SDK's crypto shim, so a local result is
+ * an independent check of the device's. One implementation per backend
+ * (crypto_ref_wolfssl.c / crypto_ref_openssl.c, EHEM_CRYPTO_BACKEND); they
+ * are the only files under tests/ that include a crypto library header (the
+ * tests_backend_free gate). xwing_ref.c builds the X-Wing KEM and kdf_ref.c
+ * (kdf_ref.h) SP 800-108 and HOTP / TOTP on these primitives without a
+ * backend header.
  *
- * supports: REQ-BUILD-007, REQ-OPS-007, REQ-OPS-008, REQ-OPS-014
+ * supports: REQ-BUILD-007, REQ-OPS-007, REQ-OPS-008, REQ-OPS-011,
+ *           REQ-OPS-012, REQ-OPS-014
  *
  * Every function returns 0 on success, CRYPTO_REF_UNSUPPORTED when this build
  * of the library lacks the primitive (MSYS2's wolfSSL has no AES key wrap; a
@@ -39,12 +41,16 @@ int ref_sha256(const uint8_t *in, size_t len, uint8_t out[32]);
  * built without SHA-1. */
 int ref_sha1(const uint8_t *in, size_t len, uint8_t out[20]);
 
-/* The hash of ref_hkdf. */
+/* The hash of ref_hkdf, ref_hmac and ref_kbkdf_counter_hmac. */
 typedef enum ref_hash {
     REF_SHA256,
     REF_SHA384,
-    REF_SHA512
+    REF_SHA512,
+    REF_SHA1
 } ref_hash;
+
+/* The digest length of `h` (20 / 32 / 48 / 64), 0 for an unknown value. */
+size_t ref_hash_len(ref_hash h);
 
 /* HKDF (RFC 5869) over `h`; salt may be NULL / 0 (= HashLen zeros, the same
  * key as an empty salt), info may be NULL / 0. */
@@ -52,6 +58,22 @@ int ref_hkdf(ref_hash h, const uint8_t *ikm, size_t ikm_len,
              const uint8_t *salt, size_t salt_len,
              const uint8_t *info, size_t info_len,
              uint8_t *out, size_t out_len);
+
+/* HMAC (RFC 2104) over `h` — SHA-1 (the device's HOTP / TOTP PRF), SHA-256,
+ * SHA-384, SHA-512 (its KDF PRF): ref_hash_len(h) bytes into `out`. `msg`
+ * may be NULL / 0. CRYPTO_REF_UNSUPPORTED on a library built without the
+ * hash. kdf_ref.c builds SP 800-108 and HOTP / TOTP on it. */
+int ref_hmac(ref_hash h, const uint8_t *key, size_t key_len,
+             const uint8_t *msg, size_t msg_len, uint8_t *out);
+
+/* The library's own NIST SP 800-108 counter-mode KDF with an HMAC PRF — an
+ * independent check of kdf_ref.c's: K(i) = HMAC(key, [i]32 ‖ label ‖ 0x00 ‖
+ * context ‖ [L]32), L = out_len × 8. OpenSSL 3 (EVP_KDF "KBKDF");
+ * CRYPTO_REF_UNSUPPORTED on wolfSSL, which has no SP 800-108. */
+int ref_kbkdf_counter_hmac(ref_hash h, const uint8_t *key, size_t key_len,
+                           const uint8_t *label, size_t label_len,
+                           const uint8_t *context, size_t context_len,
+                           uint8_t *out, size_t out_len);
 
 /* HKDF-SHA256 — ref_hkdf(REF_SHA256, ...). */
 int ref_hkdf_sha256(const uint8_t *ikm, size_t ikm_len,

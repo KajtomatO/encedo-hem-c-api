@@ -470,10 +470,10 @@ static ehem_rc request_raw(ehem_ctx *ctx, ehem_http_method method,
     }
 
     if (resp.body == NULL || resp.body_len == 0) {
+        if (status_out != NULL) {
+            *status_out = resp.status;   /* the path's own (empty) 2xx */
+        }
         if (empty_2xx_ok) {
-            if (status_out != NULL) {
-                *status_out = resp.status;
-            }
             ehem_response_free(&resp);
             return EHEM_OK;          /* *body_out stays NULL, *len_out 0 */
         }
@@ -525,12 +525,14 @@ ehem_rc ehem_proto_request_any_2xx(ehem_ctx *ctx, ehem_http_method method,
 
 /* implements: REQ-API-014 (EHEM_PROTO_SECRET: the reply parsed with the
  *             pre-check, never copied into device_payload, the body wiped
- *             before release on every path) */
-ehem_rc ehem_proto_request_json_flags(ehem_ctx *ctx, ehem_http_method method,
-                                      const char *path, const char *json_body,
-                                      const char *scope,
-                                      ehem_tls_req_override tls_override,
-                                      unsigned flags, ehem_json **root_out)
+ *             before release on every path), REQ-API-013 (the reply status
+ *             a binding keys route-specific detail on — REQ-OPS-012) */
+ehem_rc ehem_proto_request_json_status(ehem_ctx *ctx, ehem_http_method method,
+                                       const char *path, const char *json_body,
+                                       const char *scope,
+                                       ehem_tls_req_override tls_override,
+                                       unsigned flags, ehem_json **root_out,
+                                       long *status_out)
 {
     bool secret = (flags & EHEM_PROTO_SECRET) != 0u;
     char *body = NULL;
@@ -538,8 +540,9 @@ ehem_rc ehem_proto_request_json_flags(ehem_ctx *ctx, ehem_http_method method,
     ehem_json *root;
     ehem_rc rc;
 
+    *status_out = 0;
     rc = request_raw(ctx, method, path, json_body, scope, tls_override, flags,
-                     false, &body, &body_len, NULL);
+                     false, &body, &body_len, status_out);
     if (rc != EHEM_OK) {
         return rc;
     }
@@ -564,6 +567,18 @@ ehem_rc ehem_proto_request_json_flags(ehem_ctx *ctx, ehem_http_method method,
     free_body(body, body_len);
     *root_out = root;
     return EHEM_OK;
+}
+
+ehem_rc ehem_proto_request_json_flags(ehem_ctx *ctx, ehem_http_method method,
+                                      const char *path, const char *json_body,
+                                      const char *scope,
+                                      ehem_tls_req_override tls_override,
+                                      unsigned flags, ehem_json **root_out)
+{
+    long status = 0;
+    return ehem_proto_request_json_status(ctx, method, path, json_body, scope,
+                                          tls_override, flags, root_out,
+                                          &status);
 }
 
 ehem_rc ehem_proto_request_json(ehem_ctx *ctx, ehem_http_method method,
