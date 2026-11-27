@@ -141,7 +141,7 @@ flagless keys, not only a tolerance.
       "`ehem_key_type_info` signature fields" lists `sig_der` removed and
       `sig_max_len` → `sig_len`. (The `SHA1` family is STEP-M14-100's
       vocabulary change.)
-- [ ] Rev 2, unit: `ATT,PKEY,ECDH,ECDH_RAW,ExDSA,SECP256R1` → SECP256R1 with
+- [x] Rev 2, unit: `ATT,PKEY,ECDH,ECDH_RAW,ExDSA,SECP256R1` → SECP256R1 with
       modes ECDH | ECDH_RAW | EXDSA and roles ATT | PKEY;
       `ATT,PKEY,HPKE,CURVE25519` → CURVE25519 with modes HPKE only;
       `ATT,PKEY,PQC,HPKE,MLKEM768` → MLKEM768 with mode HPKE and roles ATT |
@@ -150,11 +150,30 @@ flagless keys, not only a tolerance.
       `ECDH,CURVE25519` → CURVE25519 with mode ECDH and no role;
       `AES256` → AES256 with no flag; `ATT,PKEY,GENERIC_DER` → `DER_PKEY`;
       `CERT,GENERIC_DER` → `CERT`; `PKEY,` → unknown with role PKEY.
-- [ ] Rev 2, unit: `EHEM_KEY_FAMILY_HMAC_SHA1` is the enum's last value and
+      — 2026-11-27 (STEP-M14-100): tests/unit/test_keytype.c new
+      `test_fw131_flag_sets` — each of those strings with its exact family,
+      modes and roles (plus `ATT,PKEY,ECDH,ECDH_RAW,SECP256R1`,
+      `ATT,PKEY,SECP256R1` → no mode, `PQC,MLDSA44` → PQC without ATT /
+      PKEY, `ECDH,ExDSA,ED25519`, `ATT,PKEY,PQC,HPKE,MLKEM768` pubkey_len
+      1184 / sig_len 0, MLDSA65 pubkey_len 1952, `PKEY,` pubkey_len /
+      sig_len 0, and the prefixes `ECDH_RA` / `HPK` / `PQ` not taken for the
+      tokens); `test_bare_names` gains `SHA1` (26 names, pubkey 0, sig 0).
+      src/keytype.c: the SHA1 row and the ECDH_RAW / HPKE / PQC tokens.
+      Mutation (scratchpad step-m14-100/mut, tokens and row removed):
+      `test_bare_names`, `test_fw131_flag_sets` and `test_family_str`
+      fail.
+- [x] Rev 2, unit: `EHEM_KEY_FAMILY_HMAC_SHA1` is the enum's last value and
       every earlier value is unchanged (static assertions against the 1.x
       numbering); `ehem_key_family_str` returns `"SHA1"` for it and the
       family-string loop of the test covers it.
-- [ ] Rev 2, live on the virtual HEM: the generation matrix (REQ-TEST-004)
+      — 2026-11-27 (STEP-M14-100): test_keytype.c file-scope compile-time
+      checks (C99 negative-array typedefs) pin UNKNOWN 0 … DER_PKEY 25 and
+      HMAC_SHA1 = DER_PKEY + 1, the mode bits 1 / 2 / 4 / 8 and the role
+      bits 1 / 2 / 4 / 8 / 16; `test_family_str` — `"SHA1"` for
+      HMAC_SHA1, `"unknown"` for HMAC_SHA1 + 1 (nothing after it), the
+      round-trip loop now runs SECP256R1 … HMAC_SHA1. The header appends
+      the value after `EHEM_KEY_FAMILY_DER_PKEY`.
+- [x] Rev 2, live on the virtual HEM: the generation matrix (REQ-TEST-004)
       records the list and get `type` string of each of the 24 created types
       here, and each classifies to its family; every signature it receives
       from `ehem_sign` (six ExDSA families) is exactly `sig_len` bytes.
@@ -165,6 +184,23 @@ flagless keys, not only a tolerance.
       get `type` strings were the flag-set form, equal to each other, and
       classified to their family. The 24th type (`SHA1`) and recording the
       24 strings here are STEP-M14-100's.)*
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`, test_keygen_matrix_live
+      alone (`EHEM_ALLOW_DISRUPTIVE=1`, under the hem.lock, wolfSSL build,
+      10:23:00-10:24:32Z, 89 s in the test): the 24 list `type` strings,
+      each equal to get's and classified to its row's family —
+      `ATT,PKEY,ECDH,ExDSA,SECP256R1`, `ATT,PKEY,ECDH,ExDSA,SECP384R1`,
+      `ATT,PKEY,ECDH,ExDSA,SECP521R1`, `ATT,PKEY,ECDH,ExDSA,SECP256K1`
+      (created with mode `ECDH,ExDSA`), `ATT,PKEY,ExDSA,ED25519`,
+      `ATT,PKEY,ExDSA,ED448`, `ATT,PKEY,ECDH,CURVE25519`,
+      `ATT,PKEY,ECDH,CURVE448`, `ATT,SHA2-256`, `ATT,SHA2-384`,
+      `ATT,SHA2-512`, `ATT,SHA3-256`, `ATT,SHA3-384`, `ATT,SHA3-512`,
+      `ATT,SHA1`, `ATT,AES128`, `ATT,AES192`, `ATT,AES256`,
+      `ATT,PKEY,PQC,MLKEM512`, `ATT,PKEY,PQC,MLKEM768`,
+      `ATT,PKEY,PQC,MLKEM1024`, `ATT,PKEY,PQC,MLDSA44`,
+      `ATT,PKEY,PQC,MLDSA65`, `ATT,PKEY,PQC,MLDSA87`; the six ExDSA rows'
+      signatures 64 / 96 / 132 / 64 / 64 / 114 B, each = `sig_len`,
+      verified locally. Every string matches OAS 11227-11280 (the
+      differences log row "create vocabulary — the 24 type strings").
 - [x] Rev 2, live: test_sign_live signs with SECP256R1, SECP384R1 and
       SECP521R1 keys created with mode `ECDH,ExDSA`, and each signature
       length equals the classifier's `sig_len` (64 / 96 / 132) for the

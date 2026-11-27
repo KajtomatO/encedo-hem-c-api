@@ -92,34 +92,79 @@ encodings are not verified to be equal), so live import probes use fresh
 material or delete the generated key first.
 
 **Acceptance criteria:**
-- [ ] Rev 5, unit (fake transport): body carries `{type, label,
+- [x] Rev 5, unit (fake transport): body carries `{type, label,
       pubkey(b64)}` + `mode` / `descr` only when given (bytes asserted);
       `{"kid"}` parsed to `kid_out`; scope `keymgmt:imp` declared; a NULL /
       empty type, label or pubkey → `EHEM_ERR_ARG` with zero transport
       calls.
-- [ ] Rev 5, unit: `pubkey_len` 2593 → `EHEM_ERR_ARG` with zero transport
+      — 2026-11-27 (STEP-M14-100): tests/unit/test_keymgmt.c
+      `test_import_minimal` (body `{"type":"CURVE25519","label":"peer",
+      "pubkey":"AQID"}`, kid parsed, the token eJWT `keymgmt:imp`),
+      `test_import_full_body` (+ mode, descr in order),
+      `test_import_arg_guards` (NULL params, NULL / "" type — the empty
+      type is a new check —, NULL / "" label, NULL pubkey, pubkey_len 0 →
+      ARG, 0 requests; a kid-less 200 → PROTOCOL);
+      `test_arg_refusal_clears_detail` (after a device 409, the "" type
+      and the NULL params refusals read http_status 0 and a
+      "keymgmt/import" message, not the stale 409).
+- [x] Rev 5, unit: `pubkey_len` 2593 → `EHEM_ERR_ARG` with zero transport
       calls and 2592 is sent; a 65-byte label, a 129-byte descr and a descr
       `EXTAID…` → `EHEM_ERR_ARG` with zero calls; `EHEM_KEY_PUBKEY_MAX` is
       2592 in `include/ehem/keymgmt.h`.
-- [ ] Rev 5, unit: 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE`, 409 →
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_import_pubkey_cap`
+      (2593 → ARG, http_status 0, "2592", 0 requests; 2592 → the body with
+      the 3456-character base64), `test_import_arg_guards` (65-byte label,
+      129-byte descr, `EXTAID` → ARG, 0 requests), `test_limit_macros`
+      (2592). Mutation (no cap): `test_import_pubkey_cap` fails.
+- [x] Rev 5, unit: 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE`, 409 →
       `EHEM_ERR_STATE`, 500 → `EHEM_ERR_DEVICE`, each with `http_status`
       set; the header no longer calls 406 "dedup".
-- [ ] Live: imported a shim-generated X25519 public key → readback via get
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_import_409_duplicate`
+      (STATE / 409, "HTTP 409", one request) and `test_import_status_table`
+      (400 → ARG / 400 "rejected input", 406 → DEVICE / 406 with the
+      payload, 500 → DEVICE / 500); the 1.x `test_import_406_device` is
+      gone. include/ehem/keymgmt.h import doc: 409 = the key already stored
+      → `EHEM_ERR_STATE`, 406 = flash write / repository read; `grep -in
+      dedup include/ehem/keymgmt.h` finds only the derive paragraph
+      (STEP-M14-120's).
+- [x] Live: imported a shim-generated X25519 public key → readback via get
       is byte-identical → `ehem_ecdh` via `ext_kid` against a device key
       matches the shim-computed shared secret byte-exact; cleanup clean —
       the device key is created with mode `ECDH_RAW` so the raw output does
       not depend on the device policy (REQ-OPS-004) (re-prove on fw 1.3.1,
       virtual HEM).
-- [ ] Rev 5, live on the virtual HEM: re-importing the identical
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`, alone under the hem.lock
+      (10:19:31-10:20:31Z) and in the full run: test_update_import_live
+      `test_import_x25519_ecdh_crosscheck` — a random-seeded shim X25519 key
+      imported, the get readback byte-identical, the CURVE25519 device key
+      created with mode `ECDH_RAW`, `ehem_ecdh` by `ext_kid` → the 32-byte
+      secret equal to the shim's (the 1.x run failed there with 403 —
+      baseline root cause 6, N5); every key deleted in the teardown.
+- [x] Rev 5, live on the virtual HEM: re-importing the identical
       `EHEMTEST` public key → `EHEM_ERR_STATE` with http_status 409; an
       X25519 key with u = 0 and one with u = 1 → `EHEM_ERR_ARG` with
       http_status 400; a SECP256R1 import with mode `ECDH_RAW` → 400; an
       ED25519 import with mode `ECDH` lists as `ECDH,ExDSA,ED25519`.
-- [ ] Rev 5, live: real ML-KEM-768 and ML-DSA-44 public keys (made on the
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`: test_update_import_live —
+      the duplicate import → STATE / 409 (empty payload);
+      `test_import_type_support_probe`: u = 0 and u = 1 → ARG / 400,
+      SECP256R1 + `ECDH_RAW` → ARG / 400, a device-made ED25519 public key
+      (the pair deleted first) imported with `ECDH` → listed
+      `ECDH,ExDSA,ED25519`; also asserted: the compressed P-256 point with
+      `ECDH,ExDSA` lists as `ECDH,ExDSA,SECP256R1`, the RFC 8032 key without
+      a mode as `ExDSA,ED25519`; `probe_import` reads a 409 as the dedup
+      case.
+- [x] Rev 5, live: real ML-KEM-768 and ML-DSA-44 public keys (made on the
       device, read with get, the generated key deleted, then imported)
       import → `EHEM_OK`, the get readback is byte-identical, and the
       record's `type` carries `PQC` without `ATT` / `PKEY`; an arbitrary
       800-byte MLKEM512 blob → 400 (recorded).
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`:
+      `test_import_type_support_probe` `pqc_reimport` — MLKEM768 (1184 B)
+      and MLDSA44 (1312 B) → OK, get type `PQC,MLKEM768` / `PQC,MLDSA44`
+      (role PQC, neither ATT nor PKEY), readback byte-identical; the
+      800-byte MLKEM512 pattern → ARG / 400 (asserted). Dedup across a
+      delete: none observed — the differences log row.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):** the 1.x statement named the call
 `ehem_key_import(ctx, type, label, pubkey, pubkey_len, mode, descr,

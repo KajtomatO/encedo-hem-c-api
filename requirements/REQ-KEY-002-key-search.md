@@ -106,24 +106,56 @@ and 2.0.0 binds the token path only (BACKLOG).
 - [x] Declares scope `keymgmt:search`; Authorization header always sent
       (unit test). — test_search_prefix_body (eJWT decode → `keymgmt:search`,
       Authorization asserted).
-- [ ] Rev 2, unit (fake transport): a 200 with an empty `list` → `EHEM_OK`
+- [x] Rev 2, unit (fake transport): a 200 with an empty `list` → `EHEM_OK`
       and an empty page (`listed` 0, `entries` NULL); a 404 →
       `EHEM_ERR_NOT_FOUND` with http_status 404 (no remap); 400 →
       `EHEM_ERR_ARG`, 409 → `EHEM_ERR_STATE`, 500 → `EHEM_ERR_DEVICE`, each
       with the device status in `http_status`.
-- [ ] Rev 2, unit: `pattern_len` 0 and 129, a NULL `pattern`, a NULL
+      — 2026-11-27 (STEP-M14-100): tests/unit/test_keymgmt.c
+      `test_search_200_empty` (the 1.3.1 empty page → OK, `listed` / `slots`
+      0, `entries` NULL, `total` 7 = the storage, http_status 0),
+      `test_search_404_not_found` (`ehem_key_search` and
+      `ehem_key_search_all` → NOT_FOUND / 404, "HTTP 404", the page NULL),
+      `test_search_400_arg` (ARG / 400, payload kept), `test_search_500_device`
+      (500 → DEVICE / 500, 409 → STATE / 409 "device state"). The 404 remap
+      is gone from src/proto_keymgmt.c `search_one_page`; mutation
+      (scratchpad step-m14-100/mut, the 1.x remap restored):
+      `test_search_404_not_found` fails.
+- [x] Rev 2, unit: `pattern_len` 0 and 129, a NULL `pattern`, a NULL
       `params`, an out-of-range `match`, and `offset` or `limit` 65536 →
       `EHEM_ERR_ARG` with zero transport calls; a 128-byte pattern and
       `offset` / `limit` 65535 reach the device with the expected body.
-- [ ] Rev 2, unit: `ehem_key_search_all` walks pages by their entries
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_search_pattern_bounds`
+      — each case on `ehem_key_search` (and the params cases on
+      `ehem_key_search_all`) → ARG, http_status 0, details naming "1..128",
+      "params", "65535"; 0 requests (no login either); then a 128-byte
+      pattern with offset / limit 65535 → body exactly
+      `{"descr":"^<base64 of the 128 bytes>","offset":65535,"limit":65535}`;
+      `test_search_arg_guards` (NULL ctx / out). Mutation (the 1.x checks:
+      a NULL pattern only, no offset / limit bound): the test fails.
+- [x] Rev 2, unit: `ehem_key_search_all` walks pages by their entries
       until a page with 0 entries — a page of 3 entries with limit 10 does
       not end the walk — and the merged page takes `invalid` from the
       latest page (not a sum) and counts the gathered entries in `listed`.
-- [ ] Rev 2, live on the virtual HEM: a prefix search for a created
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_search_all_walk` —
+      pages of 10, 3 and 0 entries (`invalid` 1, 2, 2; `deleted` 9; `total`
+      40): body offsets 0, 10, 13 (the first body byte-exact), merged
+      `listed` = `slots` 13, `invalid` 2 (a sum would be 5), `deleted` 9,
+      `total` 40, no duplicate kid; `test_search_all_no_match` (one empty
+      200 page → an empty merged page after one request).
+- [x] Rev 2, live on the virtual HEM: a prefix search for a created
       `EHEMTEST` key's descr returns exactly that key; a 128-byte descr is
       found by a 128-byte prefix pattern and by a 128-byte suffix pattern;
       a pattern that matches nothing returns `EHEM_OK` with an empty page;
       cleanup per REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`, alone under the hem.lock
+      (10:18-10:19Z) and in the full run: test_keymgmt_search_live — the
+      label-as-descr prefix search → `listed` 1, that kid, `slots` 1,
+      `total` 4 (the storage, not the match); a 128-byte descr (`S128:` +
+      a unique label + filler) found by its whole 128 bytes as a `^` prefix
+      and as a `$` suffix pattern, the 128 bytes read back in the entry; a
+      no-match prefix → `EHEM_OK`, `listed` 0, `entries` NULL (the device's
+      200 with an empty list); both keys deleted in the teardown.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Result page parses like REQ-KEY-001; 404 → `EHEM_OK` + empty page;

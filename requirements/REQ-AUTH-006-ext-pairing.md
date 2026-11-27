@@ -182,7 +182,7 @@ returns `descr` for the pairing record, so the rev 2 quirk is history.
       `is_b64_of_32` (src/proto_ext.c) = 44 chars, one `=`, the STEP-M14-080
       `ehem_b64_std_is_canonical`. Mutation (the 1.x lenient check): the
       test fails at its first value.
-- [ ] Live (virtual HEM, test_ext_pair_live): full simulated pairing —
+- [x] Live (virtual HEM, test_ext_pair_live): full simulated pairing —
       init → locally built reply → validate returns `kid` + `code`, `code`
       verified locally via the shim recipe; the request JWT's signature
       verifies with X25519(our ephemeral, eid); the EXTAID key inspected
@@ -199,6 +199,13 @@ returns `descr` for the pairing record, so the rev 2 quirk is history.
       `ehem_key_details` has no label member before STEP-M14-100 (D16) —
       the box waits for that member; tracked kid deleted in the
       teardown (no EXTAID record after the run).
+      — 2026-11-27 (STEP-M14-100, `v1.3.1-sim`, under the hem.lock, alone
+      10:21Z and in the full run): the label part — with
+      `ehem_key_details.label` (REQ-KEY-003 rev 2), test_ext_pair_live
+      asserts `ehem_key_get` of the pairing record returns the label
+      `EHEMTEST-extsim` (and type `ECDH,CURVE25519`, descr_len 38, printed);
+      `test_pair_validate_mac_cycle` 1/1; no `EXTAID` record after the runs
+      (read-only list check). The search check of the same label stays.
 - [x] Live (same run): `ehem_ext_mac` round-trip — `mac` verified
       locally against `HMAC-SHA256(nonce, ECDH(our_ephemeral_priv,
       eid))`; base64 variant of `code`/`nonce`/`mac`/`eid` = STANDARD

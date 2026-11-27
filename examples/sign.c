@@ -123,7 +123,7 @@ int main(int argc, char **argv)
 
     /* The whole repository, merged into one page; the first authenticated
      * call, so a wrong passphrase fails here. */
-    rc = ehem_key_list_all(ctx, &page);
+    rc = ehem_key_list_all(ctx, 0 /* flags */, &page);
     if (rc != EHEM_OK) {
         code = report(ctx, "ehem_key_list_all", rc);
         goto out;

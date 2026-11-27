@@ -596,7 +596,7 @@ static void test_http_context_tls_only_paths(void **state)
         "over https://";
 
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_ERR_ARG);
     assert_null(page);
     assert_int_equal(ehem_last_error(ctx)->http_status, 0);
     assert_non_null(strstr(ehem_last_error(ctx)->message, tls_detail));

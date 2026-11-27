@@ -42,9 +42,14 @@ typedef struct ehem_test_keyreg {
 /*
  * Mint a unique EHEMTEST-prefixed label into `buf` (cap ≥ 32). Unique per call
  * within a run — prefix + wall-clock seconds + a monotonic counter — and always
- * within every label limit in play (worst case ~26 chars): the SDK's 32-byte
- * cap (src/proto_keymgmt.c KEYMGMT_LABEL_MAX) and firmware 1.3.1's 1..64
- * printable ASCII (OAS 1.3.1 11397-11404; fw 1.2.2 allowed 31 — history).
+ * within the label limit (worst case ~26 chars): firmware 1.3.x's and the
+ * SDK's 1..EHEM_KEY_LABEL_MAX (64) printable ASCII (OAS 1.3.1 11397-11404,
+ * include/ehem/keymgmt.h; fw 1.2.2 allowed 32 — history). A test that needs a
+ * 64-character label builds it from this prefix itself. The descr prefix
+ * "EXTAID" is reserved for paired authenticators (create / import / derive /
+ * update refuse it), so no test key made through those calls carries it; the
+ * pairing record test_ext_pair_live makes through ext/validate does (descr
+ * "EXTAID" + pid), and its EHEMTEST label lets ehem_test_sweep() remove it.
  */
 static inline void ehem_test_label(char *buf, size_t cap)
 {
@@ -109,7 +114,7 @@ static inline int ehem_test_sweep(ehem_ctx *ctx)
     size_t i;
     int swept = 0;
 
-    if (ehem_key_list_all(ctx, &page) != EHEM_OK) {
+    if (ehem_key_list_all(ctx, 0, &page) != EHEM_OK) {
         return -1;
     }
     for (i = 0; i < page->listed; i++) {

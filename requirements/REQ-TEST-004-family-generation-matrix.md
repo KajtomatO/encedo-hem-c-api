@@ -93,17 +93,40 @@ firmware gate (REQ-TEST-008) refuses a target that is not 1.3.x before the
 matrix runs.
 
 **Acceptance criteria:**
-- [ ] Rev 4: the matrix is table-driven and covers exactly the 24
+- [x] Rev 4: the matrix is table-driven and covers exactly the 24
       firmware 1.3.1 create types (`SHA1` added, a symmetric row with no
       sign leg); adding a future type is a one-row change; the file header
       names firmware 1.3.1 as the vocabulary source.
-- [ ] Sequential create→…→delete with ≤ 1 matrix key alive; a mid-cycle
+      — 2026-11-27 (STEP-M14-100): tests/disruptive/test_keygen_matrix_live.c
+      `MATRIX[]` — 24 rows, the `SHA1` row (`EHEM_KEY_FAMILY_HMAC_SHA1`,
+      symmetric, `SIG_NONE`) after SHA3-512; the file header and the table
+      comment name the 24 KeymgmtTypeName values of firmware 1.3.1 (OAS
+      11417-11420) — the "fw v1.2.2 vocabulary" text is gone. No row count
+      is written in the test: `test_family_matrix` first runs
+      `assert_matrix_shape` (no type string or family in two rows; every
+      family of the classifier's enum that a create type produces — all
+      but UNKNOWN, CERT and DER_PKEY, 24 today — has a row), so a new type
+      is one row once the SDK classifies it. Proven offline against the
+      table (scratchpad step-m14-100/shape/shape.log): the real table → 24
+      rows OK; the SHA1 row dropped → "no MATRIX row for the family SHA1";
+      the AES128 row doubled → "rows 15 (AES128) and 16 (AES128) repeat a
+      type or family".
+- [x] Sequential create→…→delete with ≤ 1 matrix key alive; a mid-cycle
       failure still attempts deletion of the live key before failing
       (no stranded `EHEMTEST` keys on a green-or-red run). — run_row deletes
       + untracks before the next row; teardown ehem_test_cleanup deletes any
       still-tracked key pass-or-fail; verified across the flaky-device runs
       (no EHEMTEST leftovers after a mid-run failure) (re-prove on fw 1.3.1,
       virtual HEM).
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`, under the hem.lock: the
+      green run (24 rows, 10:23-10:24Z) left no `EHEMTEST` record (a
+      read-only list check after it: the store held its 2 system records);
+      a failure-injection run from a scratch copy of the tree whose
+      SECP521R1 row expects the wrong family (scratchpad step-m14-100/mut,
+      10:25:18-10:25:36Z) failed at the get-leg classification of row 3
+      after create / list / get — and its teardown deleted the live key:
+      the check after it again found no `EHEMTEST` record. Rows 1-2 had
+      deleted theirs before row 3 was created (≤ 1 key alive).
 - [x] Rev 4, sign leg: the six ExDSA-capable families sign; every ECDSA
       signature is exactly 64 / 96 / 132 / 64 bytes (SECP256R1 / 384R1 /
       521R1 / 256K1, equal to the classifier's `sig_len`) and verifies
@@ -119,16 +142,36 @@ matrix runs.
       64 B, ED25519 64 B, ED448 114 B, each verified locally (no
       `UNSUPPORTED`); all 23 rows of the current table green. The 24-type
       table, the get-record leg and the full rev-4 run are STEP-M14-100's.
-- [ ] Rev 4, get leg: for every row the get `type` equals the list `type`,
+- [x] Rev 4, get leg: for every row the get `type` equals the list `type`,
       the label equals the created label, `created` and `updated` are
       present, the family classifies to the row's family, and the
       asymmetric rows' pubkey length equals `pubkey_len`.
-- [ ] Rev 4, live on the virtual HEM: the full matrix is green — all 24
+      — 2026-11-27 (STEP-M14-100): `run_row` step 3 asserts get `type` ==
+      the list entry's, get label == list label == the created label,
+      `created` / `updated` > 0 and equal to the list entry's, the family,
+      `der` NULL, the asymmetric rows' `pubkey_len` == the classifier's
+      (nonzero), the symmetric rows (SHA1 included) without `pubkey`;
+      step 5 asserts the get of the deleted kid → NOT_FOUND / 404 (the
+      list-absence walk it replaces). All 24 rows green in the run below.
+- [x] Rev 4, live on the virtual HEM: the full matrix is green — all 24
       types create → list → get/classify → sign (where ExDSA) → delete →
       404 — run explicitly (`./dev test it -d --virtual`); the 24 list
       `type` strings are recorded into REQ-KEY-006's rev 2 live criterion
       and any difference from OAS 11227-11241 into
       docs/FW-1.3.1-DIFFERENCES.md; the run time is recorded.
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`: test_keygen_matrix_live run
+      explicitly and alone — `EHEM_ALLOW_DISRUPTIVE=1` with the virtual
+      HEM's `EHEM_TEST_URL` / `EHEM_TEST_PASSPHRASE`, under the hem.lock,
+      wolfSSL build, 10:23:00-10:24:32Z, the test's own clock 89 s: 24 / 24
+      rows create → list → get / classify → sign (six rows: 64 / 96 / 132 /
+      64 / 64 / 114 B = `sig_len`, verified locally, no UNSUPPORTED) →
+      delete → 404. The 24 strings are in REQ-KEY-006's rev 2 live
+      criterion; no difference from the OAS (the differences log row
+      "create vocabulary — the 24 type strings"). The other two disruptive
+      binaries were not run; no wipe / init. Re-run the same way after the
+      shape guard replaced the count assert (11:08:49-11:10:21Z, the test's
+      clock 89 s): 24 / 24 green, the same strings and signature lengths;
+      no `EHEMTEST` record left.
 - [ ] Physical validation (STEP-M14-310): the full matrix is green on the
       physical 1.3.1 device; whether the 1.2.2 stall recurs is recorded
       here and in KNOWN-ISSUES, and the placement (`disruptive` or

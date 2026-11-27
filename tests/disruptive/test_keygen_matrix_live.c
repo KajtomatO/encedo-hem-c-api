@@ -1,15 +1,21 @@
 /*
  * test_keygen_matrix_live.c — the M5 per-family generation matrix.
  *
- * verifies: REQ-TEST-004 (for every fw v1.2.2 create type: create an EHEMTEST
- *           key → find it in a full list walk and capture its live flag-set
- *           type string → get + REQ-KEY-006 classification cross-check → for
- *           the six ExDSA-capable families sign, check the signature is
- *           exactly the classifier's sig_len (ECDSA raw r || s 64 / 96 /
- *           132 / 64 on firmware 1.3.x, Ed25519 64, Ed448 114) and verify it
- *           locally with the crypto shim (raw form, decision D6) → delete →
- *           confirm it is gone. The 1.3.1 vocabulary — the 24th type, SHA1,
- *           and the get-record leg — is STEP-M14-100's)
+ * verifies: REQ-TEST-004 (for every one of the 24 types firmware 1.3.1
+ *           creates — OAS 1.3.1 11417-11420, SHA1 included: create an
+ *           EHEMTEST key (the four NIST-P/K types with mode ECDH,ExDSA — a
+ *           SECP* key without a mode has no usage flag on 1.3.x) → find it in
+ *           a full list walk and capture its flag-set type string → get: the
+ *           list-style record — type equal to the list entry's, the created
+ *           label, created / updated present — and the REQ-KEY-006
+ *           classification cross-check (family, pubkey_len of the asymmetric
+ *           rows, no material for the symmetric ones) → for the six
+ *           ExDSA-capable families sign, check the signature is exactly the
+ *           classifier's sig_len (ECDSA raw r || s 64 / 96 / 132 / 64,
+ *           Ed25519 64, Ed448 114) and verify it locally with the crypto shim
+ *           (raw form, decision D6) → delete → a get of the kid is
+ *           EHEM_ERR_NOT_FOUND / 404), REQ-KEY-006 (the 24 list / get type
+ *           strings, printed, each classified to its family)
  *
  * Runs one family at a time with at most ONE matrix key alive (create → …→
  * delete before the next), so it never leans on the device's small repo
@@ -57,8 +63,11 @@ typedef struct {
     const char       *alg;          /* sign selector, for signable families */
 } matrix_row;
 
-/* The full fw v1.2.2 create vocabulary (api_keymgmt.c:866-963). NIST-P/K are
- * created ECDH,ExDSA so the sign leg is exercised. */
+/* The full firmware 1.3.1 create vocabulary — the 24 KeymgmtTypeName values
+ * (OAS 1.3.1 11417-11420; Firmware/src/api_keymgmt.c at tag 1.3.1). A future
+ * type is one row. NIST-P/K are created ECDH,ExDSA so the sign leg is
+ * exercised (without a mode they have no usage flag, OAS 4743-4746); SHA1 is
+ * the 20-byte HOTP / TOTP seed — a symmetric row with no sign leg. */
 static const matrix_row MATRIX[] = {
     { "SECP256R1", "ECDH,ExDSA", EHEM_KEY_FAMILY_SECP256R1, 1, SIG_ECDSA,
       EHEM_ECDSA_SECP256R1, EHEM_SIGN_ALG_SHA256_ECDSA },
@@ -80,6 +89,7 @@ static const matrix_row MATRIX[] = {
     { "SHA3-256", NULL, EHEM_KEY_FAMILY_HMAC_SHA3_256, 0, SIG_NONE, 0, NULL },
     { "SHA3-384", NULL, EHEM_KEY_FAMILY_HMAC_SHA3_384, 0, SIG_NONE, 0, NULL },
     { "SHA3-512", NULL, EHEM_KEY_FAMILY_HMAC_SHA3_512, 0, SIG_NONE, 0, NULL },
+    { "SHA1", NULL, EHEM_KEY_FAMILY_HMAC_SHA1, 0, SIG_NONE, 0, NULL },
     { "AES128", NULL, EHEM_KEY_FAMILY_AES128, 0, SIG_NONE, 0, NULL },
     { "AES192", NULL, EHEM_KEY_FAMILY_AES192, 0, SIG_NONE, 0, NULL },
     { "AES256", NULL, EHEM_KEY_FAMILY_AES256, 0, SIG_NONE, 0, NULL },
@@ -165,15 +175,12 @@ static int teardown(void **state)
 static const uint8_t MSG[] = "signed by test_keygen_matrix_live";
 #define MSG_LEN (sizeof MSG - 1)
 
-/* Find `kid` in a full repository walk; return its live `type` string copied
- * into `type_out` (flag-set form as the device lists it). Fails the test if
- * the key is not present. */
 /* list_all with transient-retry. */
 static ehem_rc list_all_retry(matrix_state *s, ehem_key_page **page)
 {
     ehem_rc rc = EHEM_ERR_PROTOCOL;
     for (int t = 0; t < MATRIX_RETRIES; t++) {
-        rc = ehem_key_list_all(s->ctx, page);
+        rc = ehem_key_list_all(s->ctx, 0, page);
         if (!is_transient(rc)) {
             break;
         }
@@ -182,8 +189,18 @@ static ehem_rc list_all_retry(matrix_state *s, ehem_key_page **page)
     return rc;
 }
 
-static void list_find(matrix_state *s, const char *kid,
-                      char *type_out, size_t cap)
+/* What the list walk says about one key. */
+typedef struct {
+    char    type[96];
+    char    label[EHEM_KEY_LABEL_MAX + 1];
+    int64_t created;
+    int64_t updated;
+} list_record;
+
+/* Find `kid` in a full repository walk and copy its entry (flag-set `type`
+ * as the device lists it, label, timestamps). Fails the test if the key is
+ * not present. */
+static void list_find(matrix_state *s, const char *kid, list_record *out)
 {
     ehem_key_page *page = NULL;
     ehem_rc rc = list_all_retry(s, &page);
@@ -195,8 +212,13 @@ static void list_find(matrix_state *s, const char *kid,
 
     int found = 0;
     for (size_t i = 0; i < page->listed; i++) {
-        if (strcmp(page->entries[i].kid, kid) == 0) {
-            snprintf(type_out, cap, "%s", page->entries[i].type);
+        const ehem_key_entry *e = &page->entries[i];
+        if (strcmp(e->kid, kid) == 0) {
+            snprintf(out->type, sizeof out->type, "%s", e->type);
+            snprintf(out->label, sizeof out->label, "%s",
+                     e->label != NULL ? e->label : "");
+            out->created = e->created;
+            out->updated = e->updated;
             found = 1;
             break;
         }
@@ -207,28 +229,10 @@ static void list_find(matrix_state *s, const char *kid,
     }
 }
 
-/* Confirm `kid` is absent from a full walk (post-delete). */
-static void list_absent(matrix_state *s, const char *kid)
-{
-    ehem_key_page *page = NULL;
-    ehem_rc rc = list_all_retry(s, &page);
-    if (rc != EHEM_OK) {
-        fail_msg("list_all (absence) failed: %s", ehem_rc_str(rc));
-    }
-    assert_non_null(page);
-    for (size_t i = 0; i < page->listed; i++) {
-        if (strcmp(page->entries[i].kid, kid) == 0) {
-            ehem_key_page_free(page);
-            fail_msg("deleted kid %s still present", kid);
-        }
-    }
-    ehem_key_page_free(page);
-}
-
 static void run_row(matrix_state *s, const matrix_row *r)
 {
     char label[32];
-    char list_type[96] = {0};
+    list_record lr;
     ehem_key_create_params p;
     char kid[EHEM_KID_HEX_SIZE] = {0};
     ehem_key_details *d = NULL;
@@ -255,9 +259,11 @@ static void run_row(matrix_state *s, const matrix_row *r)
     ehem_test_track(&s->reg, kid);
 
     /* 2. list walk — membership + live flag-set capture */
-    list_find(s, kid, list_type, sizeof list_type);
+    memset(&lr, 0, sizeof lr);
+    list_find(s, kid, &lr);
 
-    /* 3. get + REQ-KEY-006 classification cross-check */
+    /* 3. get (the 1.3.1 list-style record) + REQ-KEY-006 classification
+     *    cross-check */
     for (int t = 0; t < MATRIX_RETRIES; t++) {
         rc = ehem_key_get(s->ctx, kid, &d);
         if (!is_transient(rc)) {
@@ -270,16 +276,31 @@ static void run_row(matrix_state *s, const matrix_row *r)
                  ehem_last_error(s->ctx)->message);
     }
     assert_non_null(d);
-    assert_int_equal(ehem_key_type_parse(d->type, &info), EHEM_OK);
-    assert_int_equal(info.family, r->family);
-    if (r->asymmetric && info.pubkey_len > 0) {
-        /* the classifier's fixed pubkey size matches the wire material */
-        assert_int_equal((int)d->pubkey_len, (int)info.pubkey_len);
-    }
     printf("[matrix] %-10s family=%-11s list_type=\"%s\" get_type=\"%s\" "
            "pubkey_len=%d\n",
-           r->type, ehem_key_family_str(r->family), list_type, d->type,
+           r->type, ehem_key_family_str(r->family), lr.type, d->type,
            (int)d->pubkey_len);
+    /* The get record equals the list entry (REQ-KEY-003 rev 2). */
+    assert_string_equal(d->type, lr.type);
+    assert_non_null(d->label);
+    assert_string_equal(d->label, label);
+    assert_string_equal(lr.label, label);
+    assert_true(d->created > 0);
+    assert_true(d->updated > 0);
+    assert_int_equal(d->created, lr.created);
+    assert_int_equal(d->updated, lr.updated);
+    assert_int_equal(ehem_key_type_parse(d->type, &info), EHEM_OK);
+    assert_int_equal(info.family, r->family);
+    assert_null(d->der);
+    if (r->asymmetric) {
+        /* the classifier's fixed pubkey size matches the wire material */
+        assert_true(info.pubkey_len > 0);
+        assert_int_equal((int)d->pubkey_len, (int)info.pubkey_len);
+    } else {
+        /* symmetric keys (SHA1 included) export no material */
+        assert_null(d->pubkey);
+        assert_int_equal((int)info.pubkey_len, 0);
+    }
 
     /* 4. sign + local verify (ExDSA-capable families only) */
     if (r->sig != SIG_NONE) {
@@ -339,7 +360,9 @@ static void run_row(matrix_state *s, const matrix_row *r)
     }
     ehem_key_details_free(d);
 
-    /* 5. delete + absence check (keeps ≤ 1 matrix key alive) */
+    /* 5. delete + absence check (keeps ≤ 1 matrix key alive): a get of the
+     *    deleted kid is the device's 404 → EHEM_ERR_NOT_FOUND (OAS 1.3.1
+     *    4627-4630). */
     for (int t = 0; t < MATRIX_RETRIES; t++) {
         rc = ehem_key_delete(s->ctx, kid);
         if (!is_transient(rc)) {
@@ -352,17 +375,77 @@ static void run_row(matrix_state *s, const matrix_row *r)
                  ehem_last_error(s->ctx)->message);
     }
     ehem_test_untrack(&s->reg, kid);
-    list_absent(s, kid);
+    d = NULL;
+    for (int t = 0; t < MATRIX_RETRIES; t++) {
+        rc = ehem_key_get(s->ctx, kid, &d);
+        if (!is_transient(rc)) {
+            break;
+        }
+        settle();
+    }
+    if (rc != EHEM_ERR_NOT_FOUND) {
+        ehem_key_details_free(d);
+        fail_msg("get of the deleted %s kid: %s (HTTP %ld), want "
+                 "EHEM_ERR_NOT_FOUND / 404", r->type, ehem_rc_str(rc),
+                 ehem_last_error(s->ctx)->http_status);
+    }
+    assert_null(d);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 404);
+}
+
+/*
+ * The table's shape, checked before the first row runs: no type string
+ * and no family appears in two rows, and every family a create type produces
+ * has a row. That set is the classifier's enum walked from the first value to
+ * the first one ehem_key_family_str() names like EHEM_KEY_FAMILY_UNKNOWN, less
+ * the two storage-record families (CERT, DER_PKEY — no create type makes
+ * them); today it is the 24 firmware 1.3.1 types. No row count is written
+ * anywhere, so adding a type stays a one-row change here (REQ-TEST-004 rev 4)
+ * once the SDK classifies it, and a dropped or doubled row fails this check.
+ */
+static void assert_matrix_shape(void)
+{
+    const char *unknown = ehem_key_family_str(EHEM_KEY_FAMILY_UNKNOWN);
+    int f;
+
+    for (size_t i = 0; i < MATRIX_LEN; i++) {
+        for (size_t j = i + 1; j < MATRIX_LEN; j++) {
+            if (strcmp(MATRIX[i].type, MATRIX[j].type) == 0 ||
+                MATRIX[i].family == MATRIX[j].family) {
+                fail_msg("MATRIX rows %d (%s) and %d (%s) repeat a type or "
+                         "family", (int)i, MATRIX[i].type, (int)j,
+                         MATRIX[j].type);
+            }
+        }
+    }
+    for (f = (int)EHEM_KEY_FAMILY_UNKNOWN + 1;
+         strcmp(ehem_key_family_str((ehem_key_family)f), unknown) != 0; f++) {
+        size_t i = 0;
+        if (f == (int)EHEM_KEY_FAMILY_CERT ||
+            f == (int)EHEM_KEY_FAMILY_DER_PKEY) {
+            continue;
+        }
+        while (i < MATRIX_LEN && (int)MATRIX[i].family != f) {
+            i++;
+        }
+        if (i == MATRIX_LEN) {
+            fail_msg("no MATRIX row for the family %s",
+                     ehem_key_family_str((ehem_key_family)f));
+        }
+    }
 }
 
 static void test_family_matrix(void **state)
 {
     matrix_state *s = *state;
+    time_t t0 = time(NULL);
+    assert_matrix_shape();
     for (size_t i = 0; i < MATRIX_LEN; i++) {
         run_row(s, &MATRIX[i]);
     }
-    printf("[matrix] all %zu families: create → list → get/classify → "
-           "sign(where ExDSA) → delete OK\n", MATRIX_LEN);
+    printf("[matrix] all %d families: create → list → get/classify → "
+           "sign(where ExDSA) → delete → 404 OK in %ld s\n", (int)MATRIX_LEN,
+           (long)(time(NULL) - t0));
 }
 
 int main(void)

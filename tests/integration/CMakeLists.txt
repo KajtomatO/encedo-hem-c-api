@@ -13,8 +13,17 @@ ehem_add_integration_test(test_config_live SOURCES test_config_live.c)
 ehem_add_integration_test(test_keymgmt_live SOURCES test_keymgmt_live.c)
 
 # REQ-KEY-004/005, REQ-TEST-003: live create → list → delete round-trip with
-# EHEMTEST key hygiene (public API only).
-ehem_add_integration_test(test_keymgmt_mutate_live SOURCES test_keymgmt_mutate_live.c)
+# EHEMTEST key hygiene, the 64 / 128 limits round trip, the 1.3.1 mode / type
+# strings. Exception to the public-API-only rule (like test_keymgmt_get_live):
+# the reserved-EXTAID probe drives the INTERNAL ehem_proto_request_json to send
+# a create body the public binding refuses, so it links the static lib +
+# internal headers via ehem_test_support. Still `integration`.
+add_executable(test_keymgmt_mutate_live test_keymgmt_mutate_live.c)
+target_link_libraries(test_keymgmt_mutate_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_keymgmt_mutate_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_keymgmt_mutate_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_keymgmt_mutate_live COMMAND test_keymgmt_mutate_live)
+set_tests_properties(test_keymgmt_mutate_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
 # REQ-KEY-002: live descr prefix search (hit + no-match) (public API only).
 ehem_add_integration_test(test_keymgmt_search_live SOURCES test_keymgmt_search_live.c)

@@ -110,31 +110,78 @@ that REQ-API-013 maps to `EHEM_ERR_ARG`). The type vocabulary gains `SHA1`
       (byte-exact `{"type":...,"label":...,"mode":...,"descr":"AQID"}`).
 - [x] Declares scope `keymgmt:gen` (unit test). — test_create_minimal decodes
       the token-acquisition eJWT and asserts `"scope":"keymgmt:gen"`.
-- [ ] Rev 3, unit (fake transport): a 65-byte label, an empty or NULL
+- [x] Rev 3, unit (fake transport): a 65-byte label, an empty or NULL
       label, a label with a byte outside 0x20..0x7E, a 129-byte descr, and a
       descr `EXTAID…` (6 bytes and longer) → `EHEM_ERR_ARG` with zero
       transport calls; a 64-byte label, a 128-byte descr, a 5-byte `EXTAI`
       descr and a descr `xEXTAID` reach the device with the expected body.
-- [ ] Rev 3, unit: `EHEM_KEY_LABEL_MAX` is 64 and `EHEM_KEY_DESCR_MAX` is
+      — 2026-11-27 (STEP-M14-100): tests/unit/test_keymgmt.c
+      `test_create_label_too_long` (65 bytes and "" → ARG, http_status 0,
+      "1..64"), `test_create_arg_guards` (NULL label),
+      `test_create_label_nonprintable` (TAB, 0x7F, UTF-8 `0xC3 0xA9`, 0x1F),
+      `test_create_descr_too_long` (129 → ARG, "128"),
+      `test_create_extaid_reserved` (`EXTAID` and `EXTAID` + 32 bytes →
+      ARG "…reserved for paired authenticators", 0 requests; `EXTAI` body
+      `"descr":"RVhUQUk="`, `xEXTAID` body `"descr":"eEVYVEFJRA=="`),
+      `test_create_label_max_ok` (the 64-byte label byte-exact in the body),
+      `test_create_descr_max_ok` (128 bytes, the body byte-exact). The same
+      shared helpers (`check_label`, `check_descr` in src/proto_keymgmt.c)
+      guard import, derive and update: `test_import_arg_guards`,
+      `test_derive_arg_guards`, `test_update_arg_guards` (65-byte label,
+      129-byte descr, `EXTAID…` → ARG, 0 requests; update with a 64-byte
+      label + 128-byte descr sent). Mutation (scratchpad step-m14-100/mut:
+      the 1.x 32 / 64 limits, no EXTAID check): the max_ok, EXTAID and the
+      update / import / derive guard tests fail.
+- [x] Rev 3, unit: `EHEM_KEY_LABEL_MAX` is 64 and `EHEM_KEY_DESCR_MAX` is
       128 in `include/ehem/keymgmt.h`; a mode `ECDH_RAW` and a type `SHA1`
       pass through byte-exact.
-- [ ] Rev 3, unit: device 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE`,
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_limit_macros` (64,
+      128, and `EHEM_KEY_SEARCH_PATTERN_MAX` 128, `EHEM_KEY_PUBKEY_MAX`
+      2592), `test_create_raw_mode_and_sha1_body` (bodies exactly
+      `{"type":"SECP256R1","label":"raw","mode":"ECDH_RAW"}`,
+      `{"type":"SHA1","label":"otp seed"}`, and `ECDH_RAW,ExDSA` / `HPKE`
+      likewise).
+- [x] Rev 3, unit: device 400 → `EHEM_ERR_ARG`, 406 → `EHEM_ERR_DEVICE`,
       409 → `EHEM_ERR_STATE`, 500 → `EHEM_ERR_DEVICE`, each with
       `http_status` set.
-- [ ] Live: create an `EHEMTEST`-labeled ED25519 key with a descr →
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_create_400_arg` (ARG /
+      400, "rejected input"), `test_create_406_device` (DEVICE / 406), new
+      `test_create_409_full` (409 → STATE / 409, 500 → DEVICE / 500, one
+      request each).
+- [x] Live: create an `EHEMTEST`-labeled ED25519 key with a descr →
       returned kid appears in list with that label/descr (integration
       test; cleanup per REQ-TEST-003) — tests/integration/test_keymgmt_mutate_live.c
       (re-prove on fw 1.3.1, virtual HEM).
-- [ ] Rev 3, live on the virtual HEM: a 64-character `EHEMTEST` label and
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`, alone under the hem.lock
+      (10:18-10:19Z) and in the full run: test_keymgmt_mutate_live
+      `test_create_list_delete` — the 6-byte descr and the label in the list
+      entry; delete, second delete → NOT_FOUND / 404, get → NOT_FOUND / 404.
+- [x] Rev 3, live on the virtual HEM: a 64-character `EHEMTEST` label and
       a 128-byte descr round-trip unchanged through list and get; a create
       through the internal request path with a descr starting `EXTAID` →
       400 and no key is created (the list walk finds no new kid).
-- [ ] Rev 3, live: the list `type` of created keys is `ATT,PKEY,SECP256R1`
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`: test_keymgmt_mutate_live
+      `test_label_descr_limits_roundtrip` (an AES256 key, label =
+      `EHEMTEST-…` padded to 64 characters, descr = 128 bytes: both equal in
+      the list entry and in get) and `test_extaid_descr_refused` (the public
+      call → ARG, http_status 0; the body `{"type":"AES256","label":…,
+      "descr":<base64 of "EXTAID" + 32 bytes>}` through
+      `ehem_proto_request_json` → ARG / 400; every kid of the walk after it
+      was in the walk before it). The test now links the internal request
+      path (tests/integration/CMakeLists.txt).
+- [x] Rev 3, live: the list `type` of created keys is `ATT,PKEY,SECP256R1`
       for SECP256R1 without a mode, `ATT,PKEY,ECDH,ECDH_RAW,SECP256R1` with
       mode `ECDH_RAW`, `ATT,PKEY,HPKE,CURVE25519` for CURVE25519 with mode
       `HPKE`, and `ATT,SHA1` for `SHA1`; ED25519 with mode `HPKE` →
       `EHEM_ERR_ARG`, http_status 400, no key created. Each string, and any
       difference from the OAS, is recorded in docs/FW-1.3.1-DIFFERENCES.md.
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`: test_keymgmt_mutate_live
+      `test_create_mode_type_strings` — exactly those four strings (each
+      classified: modes 0; ECDH | ECDH_RAW; HPKE; family HMAC_SHA1 with role
+      ATT), ED25519 + `HPKE` → ARG / 400 and no new kid in the walk. The
+      differences log row "`POST /api/keymgmt/create` — modes, `SHA1`,
+      limits, the reserved `EXTAID`" records them: no difference from the
+      OAS.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Label over 32 bytes, descr over 64 bytes, or a non-printable label

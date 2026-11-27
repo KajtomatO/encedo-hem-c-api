@@ -96,31 +96,78 @@ is wiped and initialised again at STEP-M14-310.
       length); missing `kid`/`type` in an entry → `EHEM_ERR_PROTOCOL`;
       unknown fields ignored; `_free` NULL-safe; ASan/LSan clean
       (fake-transport unit tests). — tests/unit/test_keymgmt.c
-- [ ] Rev 4, unit (fake transport): the 1.3.1 envelope parses into
+- [x] Rev 4, unit (fake transport): the 1.3.1 envelope parses into
       `slots` / `deleted` / `invalid` with the values of the fixture; a page
       without `listed` gives `slots` = the entry count; absent `deleted` /
       `invalid` give 0.
-- [ ] Rev 4, unit: the walk advances by `slots` — a page with `listed` 10,
+      — 2026-11-27 (STEP-M14-100): tests/unit/test_keymgmt.c
+      `test_list_envelope_counters` — the OAS-shaped page (`listed` 3 = 2
+      entries + `invalid` 1, `deleted` 316, `total` 3, flag-set types) →
+      `listed` 2, `slots` 3, `deleted` 316, `invalid` 1, every entry field;
+      a page without the three counters → `slots` 2 (the entries),
+      `deleted` / `invalid` 0; a malformed wire `listed` 1 below the 2
+      entries → `slots` 2. Green on every `./dev ci` / `--openssl` leg and
+      ASan.
+- [x] Rev 4, unit: the walk advances by `slots` — a page with `listed` 10,
       9 entries and `invalid` 1 makes the next request start at offset 10
       and no kid appears twice; a page with 0 entries but `listed` 10 does
       not end the walk; a page with `listed` smaller than the requested
       limit mid-walk does not end it; `listed` 0 or `offset ≥ total` ends
       it; the merged page sums `slots` and `invalid` and takes `total` /
       `deleted` from the latest page.
-- [ ] Rev 4, unit: `flags` with an undefined bit, or `offset` / `limit`
+      — 2026-11-27 (STEP-M14-100): test_keymgmt
+      `test_list_all_invalid_slots` (pages `/list/0/10` then `/list/10/10`,
+      15 distinct kids, `slots` 16, `invalid` 1), `test_list_all_all_invalid_page`
+      (0 entries / `listed` 10 → a second request at `/list/10/10`, its 3
+      entries kept), `test_list_all_multipage_walk` (listed 10 / 8 / 7 —
+      the 8-slot page holding 7 entries + 1 unreadable — of `total` 25:
+      paths 0/10, 10/10, 18/10, merged `listed` 24, `slots` 25, `invalid`
+      1, `deleted` 7 = the latest page's, no duplicate kid),
+      `test_list_all_zero_slots_ends` (`listed` 0 at offset 10 < `total` 30
+      ends after two requests), `test_list_all_single_page` (`offset ≥
+      total` after one). Mutation (scratchpad step-m14-100/mut, the 1.x
+      advance by the entries): `test_list_all_multipage_walk`,
+      `test_list_all_invalid_slots` and `test_list_all_all_invalid_page`
+      fail.
+- [x] Rev 4, unit: `flags` with an undefined bit, or `offset` / `limit`
       1000000000, → `EHEM_ERR_ARG` with zero transport calls; 999999999 is
       sent; `flags` 0 builds the three 1.x path forms.
-- [ ] Rev 4, unit: scope `keymgmt:list` declared; 401 re-acquire then
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_list_flags_and_bounds`
+      — `flags` 1, 1u<<31, ~0u (`ehem_key_list`) and 1, 1u<<1
+      (`ehem_key_list_all`), `offset` 1000000000, `limit` 1000000000 → ARG,
+      http_status 0, the detail naming `flags` / 999999999, 0 requests (no
+      login either); `ehem_key_list(ctx, 999999999, 999999999, 0, …)` sends
+      `/api/keymgmt/list/999999999/999999999`, offset 5 limit 0 sends
+      `/api/keymgmt/list/5`; `test_list_full_and_minimal_entry` the bare
+      `/api/keymgmt/list`, `test_list_path_with_offset_and_limit`
+      `/list/20/10`. Every in-tree caller passes `flags` 0 (examples/sign.c,
+      tests/support/ehem_test_keys.h, the live tests, test_status_map).
+- [x] Rev 4, unit: scope `keymgmt:list` declared; 401 re-acquire then
       success and 403 → `EHEM_ERR_SCOPE_DENIED` per REQ-AUTH-003; 409 →
       `EHEM_ERR_STATE`, 500 → `EHEM_ERR_DEVICE` and 400 → `EHEM_ERR_ARG`,
       each with the device status in `ehem_last_error()->http_status`.
-- [ ] Rev 4, live on the virtual HEM: with at least 11 records present (the
+      — 2026-11-27 (STEP-M14-100): test_keymgmt
+      `test_list_full_and_minimal_entry` (the token request's eJWT carries
+      `"scope":"keymgmt:list"`), `test_list_401_reacquire_then_success` (6
+      requests), `test_list_403_scope` (403), `test_list_409_state` (409,
+      "device state"), new `test_list_400_device` (ARG / 400, "HTTP 400
+      (rejected input)") and `test_list_500_device` (DEVICE / 500) — the
+      1.x `test_list_406_device` is gone with the 406.
+- [x] Rev 4, live on the virtual HEM: with at least 11 records present (the
       test creates `EHEMTEST` AES keys when the module holds fewer, so the
       walk spans more than one page of 10), `ehem_key_list_all` returns every
       created kid exactly once, its `listed` equals the number of distinct
       kids, every entry has `kid` and `type`, and `invalid` is 0 (recorded;
       no assumption about the module's other keys, REQ-TEST-009); cleanup
       per REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`, alone under the hem.lock
+      (10:17Z) and in the full `./dev test it --virtual` run:
+      test_keymgmt_live `test_list_all_population` — the module held 2
+      records, the test created 9 `EHEMTEST` AES256 keys; the merged page
+      `total` 11, `listed` 11 distinct kids, `slots` 11 (= `total`),
+      `deleted` 1221, `invalid` 0 (asserted), each created kid exactly once,
+      every entry with a 32-hex kid and a type; the 9 keys deleted in the
+      teardown (residue check after the runs: no `EHEMTEST` record).
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Full walk paginates using `offset ≥ total` / `listed == 0`; a fixture

@@ -10,7 +10,11 @@
  *           D6), Ed25519 64, Ed448 114, ML-DSA 2420 / 3309 / 4627 per
  *           RFC 8032 / FIPS 204, 0 for every family that cannot sign; the
  *           2.0 struct is family, modes, roles, pubkey_len, sig_len — the
- *           1.x DER flag and DER maximum are gone)
+ *           1.x DER flag and DER maximum are gone; the firmware 1.3.1
+ *           vocabulary: the SHA1 family, the ECDH_RAW / HPKE mode bits and
+ *           the PQC role bit, each set exactly when its token is present;
+ *           EHEM_KEY_FAMILY_HMAC_SHA1 appended after every 1.x value, which
+ *           keeps its number)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -19,6 +23,54 @@
 #include <cmocka.h>
 
 #include "ehem/keymgmt.h"
+
+/*
+ * Compile-time: every 1.x family value keeps its number (the enum is
+ * append-only, REQ-KEY-006 rev 2 / decision D16) and the 2.0 family
+ * EHEM_KEY_FAMILY_HMAC_SHA1 comes right after the last 1.x value. C99 has no
+ * _Static_assert, so a negative array size fails the build instead.
+ */
+#define FAMILY_PINNED(name, value) \
+    typedef char family_pinned_##name[(EHEM_KEY_FAMILY_##name == (value)) ? 1 : -1]
+FAMILY_PINNED(UNKNOWN, 0);
+FAMILY_PINNED(SECP256R1, 1);
+FAMILY_PINNED(SECP384R1, 2);
+FAMILY_PINNED(SECP521R1, 3);
+FAMILY_PINNED(SECP256K1, 4);
+FAMILY_PINNED(ED25519, 5);
+FAMILY_PINNED(ED448, 6);
+FAMILY_PINNED(CURVE25519, 7);
+FAMILY_PINNED(CURVE448, 8);
+FAMILY_PINNED(AES128, 9);
+FAMILY_PINNED(AES192, 10);
+FAMILY_PINNED(AES256, 11);
+FAMILY_PINNED(HMAC_SHA2_256, 12);
+FAMILY_PINNED(HMAC_SHA2_384, 13);
+FAMILY_PINNED(HMAC_SHA2_512, 14);
+FAMILY_PINNED(HMAC_SHA3_256, 15);
+FAMILY_PINNED(HMAC_SHA3_384, 16);
+FAMILY_PINNED(HMAC_SHA3_512, 17);
+FAMILY_PINNED(MLKEM512, 18);
+FAMILY_PINNED(MLKEM768, 19);
+FAMILY_PINNED(MLKEM1024, 20);
+FAMILY_PINNED(MLDSA44, 21);
+FAMILY_PINNED(MLDSA65, 22);
+FAMILY_PINNED(MLDSA87, 23);
+FAMILY_PINNED(CERT, 24);
+FAMILY_PINNED(DER_PKEY, 25);
+FAMILY_PINNED(HMAC_SHA1, EHEM_KEY_FAMILY_DER_PKEY + 1);
+
+/* The 1.3.1 bits (decision D16): ECDH_RAW = mode bit 2, HPKE = mode bit 3,
+ * PQC = role bit 4; the 1.x bits unchanged. */
+typedef char mode_bits_pinned[(EHEM_KEY_MODE_EXDSA == 1u &&
+                               EHEM_KEY_MODE_ECDH == 2u &&
+                               EHEM_KEY_MODE_ECDH_RAW == 4u &&
+                               EHEM_KEY_MODE_HPKE == 8u) ? 1 : -1];
+typedef char role_bits_pinned[(EHEM_KEY_ROLE_ATT == 1u &&
+                               EHEM_KEY_ROLE_PKEY == 2u &&
+                               EHEM_KEY_ROLE_CERT == 4u &&
+                               EHEM_KEY_ROLE_GENERIC_DER == 8u &&
+                               EHEM_KEY_ROLE_PQC == 16u) ? 1 : -1];
 
 /* Parse `str` and assert the full size facts. */
 static void expect_info(const char *str, ehem_key_family family,
@@ -31,7 +83,7 @@ static void expect_info(const char *str, ehem_key_family family,
     assert_int_equal(info.sig_len, sig_len);
 }
 
-/* --- every documented bare name (create.md + get.md vocabulary) ------------ */
+/* --- every bare name: the 24 creatable types + CERT / DER_PKEY ------------- */
 static void test_bare_names(void **state)
 {
     (void)state;
@@ -53,6 +105,7 @@ static void test_bare_names(void **state)
     expect_info("SHA3-256", EHEM_KEY_FAMILY_HMAC_SHA3_256, 0, 0);
     expect_info("SHA3-384", EHEM_KEY_FAMILY_HMAC_SHA3_384, 0, 0);
     expect_info("SHA3-512", EHEM_KEY_FAMILY_HMAC_SHA3_512, 0, 0);
+    expect_info("SHA1", EHEM_KEY_FAMILY_HMAC_SHA1, 0, 0);   /* the OTP seed */
     expect_info("MLKEM512", EHEM_KEY_FAMILY_MLKEM512, 800, 0);
     expect_info("MLKEM768", EHEM_KEY_FAMILY_MLKEM768, 1184, 0);
     expect_info("MLKEM1024", EHEM_KEY_FAMILY_MLKEM1024, 1568, 0);
@@ -94,6 +147,88 @@ static void test_live_flag_sets(void **state)
     assert_int_equal(info.roles, 0);
     assert_int_equal(info.pubkey_len, 32);
     assert_int_equal(info.sig_len, 0);
+}
+
+/* Parse `str` and assert family + exact mode / role bits. */
+static void expect_flags(const char *str, ehem_key_family family,
+                         unsigned modes, unsigned roles)
+{
+    ehem_key_type_info info;
+    assert_int_equal(ehem_key_type_parse(str, &info), EHEM_OK);
+    assert_int_equal(info.family, family);
+    assert_int_equal(info.modes, modes);
+    assert_int_equal(info.roles, roles);
+}
+
+/* --- the firmware 1.3.1 flag-set vocabulary (OAS 1.3.1 11227-11280) -------- */
+static void test_fw131_flag_sets(void **state)
+{
+    (void)state;
+    ehem_key_type_info info;
+
+    /* The SHA1 OTP seed: created (ATT) and bare (derived). */
+    expect_flags("ATT,SHA1", EHEM_KEY_FAMILY_HMAC_SHA1, 0, EHEM_KEY_ROLE_ATT);
+    expect_flags("SHA1", EHEM_KEY_FAMILY_HMAC_SHA1, 0, 0);
+
+    /* ECDH_RAW: only ever with ECDH, which precedes it (OAS 11270-11273). */
+    expect_flags("ATT,PKEY,ECDH,ECDH_RAW,ExDSA,SECP256R1",
+                 EHEM_KEY_FAMILY_SECP256R1,
+                 EHEM_KEY_MODE_ECDH | EHEM_KEY_MODE_ECDH_RAW |
+                     EHEM_KEY_MODE_EXDSA,
+                 EHEM_KEY_ROLE_ATT | EHEM_KEY_ROLE_PKEY);
+    expect_flags("ATT,PKEY,ECDH,ECDH_RAW,SECP256R1", EHEM_KEY_FAMILY_SECP256R1,
+                 EHEM_KEY_MODE_ECDH | EHEM_KEY_MODE_ECDH_RAW,
+                 EHEM_KEY_ROLE_ATT | EHEM_KEY_ROLE_PKEY);
+
+    /* A NIST key created without a mode has no usage flag (OAS 4743-4745). */
+    expect_flags("ATT,PKEY,SECP256R1", EHEM_KEY_FAMILY_SECP256R1, 0,
+                 EHEM_KEY_ROLE_ATT | EHEM_KEY_ROLE_PKEY);
+
+    /* HPKE-only keys: neither ECDH nor ExDSA. */
+    expect_flags("ATT,PKEY,HPKE,CURVE25519", EHEM_KEY_FAMILY_CURVE25519,
+                 EHEM_KEY_MODE_HPKE, EHEM_KEY_ROLE_ATT | EHEM_KEY_ROLE_PKEY);
+    expect_flags("ATT,PKEY,PQC,HPKE,MLKEM768", EHEM_KEY_FAMILY_MLKEM768,
+                 EHEM_KEY_MODE_HPKE,
+                 EHEM_KEY_ROLE_ATT | EHEM_KEY_ROLE_PKEY | EHEM_KEY_ROLE_PQC);
+    assert_int_equal(ehem_key_type_parse("ATT,PKEY,PQC,HPKE,MLKEM768", &info),
+                     EHEM_OK);
+    assert_int_equal(info.pubkey_len, 1184);
+    assert_int_equal(info.sig_len, 0);
+
+    /* PQC role; ML-DSA keys carry no ExDSA flag — sig_len tells signability. */
+    expect_flags("ATT,PKEY,PQC,MLDSA65", EHEM_KEY_FAMILY_MLDSA65, 0,
+                 EHEM_KEY_ROLE_ATT | EHEM_KEY_ROLE_PKEY | EHEM_KEY_ROLE_PQC);
+    assert_int_equal(ehem_key_type_parse("ATT,PKEY,PQC,MLDSA65", &info),
+                     EHEM_OK);
+    assert_int_equal(info.sig_len, 3309);
+    assert_int_equal(info.pubkey_len, 1952);
+    /* An imported PQC public key: PQC without ATT / PKEY. */
+    expect_flags("PQC,MLDSA44", EHEM_KEY_FAMILY_MLDSA44, 0, EHEM_KEY_ROLE_PQC);
+
+    /* An imported key or a pairing record: ECDH, no role. */
+    expect_flags("ECDH,CURVE25519", EHEM_KEY_FAMILY_CURVE25519,
+                 EHEM_KEY_MODE_ECDH, 0);
+    /* An imported ED25519 key with mode ECDH (OAS 5033-5035). */
+    expect_flags("ECDH,ExDSA,ED25519", EHEM_KEY_FAMILY_ED25519,
+                 EHEM_KEY_MODE_ECDH | EHEM_KEY_MODE_EXDSA, 0);
+    /* A derived symmetric key: the bare name, no flag (OAS 5169). */
+    expect_flags("AES256", EHEM_KEY_FAMILY_AES256, 0, 0);
+
+    /* The DER records of 1.3.1. */
+    expect_flags("ATT,PKEY,GENERIC_DER", EHEM_KEY_FAMILY_DER_PKEY, 0,
+                 EHEM_KEY_ROLE_ATT | EHEM_KEY_ROLE_PKEY |
+                     EHEM_KEY_ROLE_GENERIC_DER);
+    expect_flags("CERT,GENERIC_DER", EHEM_KEY_FAMILY_CERT, 0,
+                 EHEM_KEY_ROLE_CERT | EHEM_KEY_ROLE_GENERIC_DER);
+
+    /* An unknown subtype leaves the name empty (OAS 11278-11279). */
+    expect_flags("PKEY,", EHEM_KEY_FAMILY_UNKNOWN, 0, EHEM_KEY_ROLE_PKEY);
+    assert_int_equal(ehem_key_type_parse("PKEY,", &info), EHEM_OK);
+    assert_int_equal(info.pubkey_len, 0);
+    assert_int_equal(info.sig_len, 0);
+
+    /* A prefix of a new token is not that token. */
+    expect_flags("ECDH_RA,HPK,PQ,SECP384R1", EHEM_KEY_FAMILY_SECP384R1, 0, 0);
 }
 
 /* --- tolerance: unknown tokens skipped, order never matters ---------------- */
@@ -181,12 +316,18 @@ static void test_family_str(void **state)
     assert_string_equal(ehem_key_family_str(EHEM_KEY_FAMILY_HMAC_SHA2_256),
                         "SHA2-256");
     assert_string_equal(ehem_key_family_str(EHEM_KEY_FAMILY_CERT), "CERT");
+    assert_string_equal(ehem_key_family_str(EHEM_KEY_FAMILY_HMAC_SHA1), "SHA1");
     assert_string_equal(ehem_key_family_str(EHEM_KEY_FAMILY_UNKNOWN),
                         "unknown");
     assert_string_equal(ehem_key_family_str((ehem_key_family)999), "unknown");
+    /* HMAC_SHA1 is the last family: the value after it has no name. */
+    assert_string_equal(
+        ehem_key_family_str((ehem_key_family)(EHEM_KEY_FAMILY_HMAC_SHA1 + 1)),
+        "unknown");
 
-    /* Round-trip: every family's display name parses back to itself. */
-    for (int f = EHEM_KEY_FAMILY_SECP256R1; f <= EHEM_KEY_FAMILY_DER_PKEY;
+    /* Round-trip: every family's display name parses back to itself — the
+     * 2.0 SHA1 family included. */
+    for (int f = EHEM_KEY_FAMILY_SECP256R1; f <= EHEM_KEY_FAMILY_HMAC_SHA1;
          f++) {
         ehem_key_type_info info;
         assert_int_equal(
@@ -201,6 +342,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_bare_names),
         cmocka_unit_test(test_live_flag_sets),
+        cmocka_unit_test(test_fw131_flag_sets),
         cmocka_unit_test(test_tolerant_parsing),
         cmocka_unit_test(test_struct_layout),
         cmocka_unit_test(test_family_str),

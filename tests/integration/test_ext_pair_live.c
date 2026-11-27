@@ -10,8 +10,9 @@
  *           standard-base64 claim convention; validate imports our key under
  *           "EXTAID"+pid with our label and returns a code equal to the
  *           locally-computed HMAC-SHA256(reply, ECDH(confirm_epk, EIDkey));
- *           keymgmt/get returns the pairing record's 38-byte descr (the
- *           1.2.2 quirk of an omitted descr is gone); re-pairing the SAME
+ *           keymgmt/get returns the pairing record's label (ehem_key_details
+ *           .label, 2.0) and its 38-byte descr (the 1.2.2 quirk of an
+ *           omitted descr is gone); re-pairing the SAME
  *           identity key under a fresh pid → 409 → EHEM_ERR_STATE with the
  *           already-paired detail and no second key; mac verifies locally
  *           against HMAC-SHA256(nonce, ECDH(ephemeral, EIDkey)); code /
@@ -119,10 +120,13 @@ static size_t count_extaid(const char *kid, const uint8_t our_pid[32],
                            const uint8_t *probe_pid, size_t *probe_hits)
 {
     ehem_key_page *page = NULL;
+    ehem_key_search_params sp;
     size_t found = 0, total;
-    assert_int_equal(ehem_key_search(g_ctx, (const uint8_t *)"EXTAID", 6,
-                                     EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-                     EHEM_OK);
+    memset(&sp, 0, sizeof sp);
+    sp.pattern = (const uint8_t *)"EXTAID";
+    sp.pattern_len = 6;
+    sp.match = EHEM_KEY_SEARCH_PREFIX;
+    assert_int_equal(ehem_key_search(g_ctx, &sp, 0, 15, &page), EHEM_OK);
     assert_non_null(page);
     if (probe_hits != NULL) {
         *probe_hits = 0;
@@ -192,10 +196,15 @@ static void test_pair_validate_mac_cycle(void **state)
     assert_non_null(det->pubkey);
     assert_int_equal(det->pubkey_len, 32);
     assert_memory_equal(det->pubkey, identity.pub, 32);
-    /* Firmware 1.3.1: keymgmt/get returns the list-style record, descr
-     * included (OAS 1158-1162, 4546-4640) — the 1.2.2 quirk of a get that
-     * omitted it is gone. descr = "EXTAID" + the 32-byte pid. (The label is
-     * read through search below until ehem_key_details carries it.) */
+    /* Firmware 1.3.1: keymgmt/get returns the list-style record, label and
+     * descr included (OAS 1158-1162, 4546-4640) — the 1.2.2 quirk of a get
+     * that omitted the descr is gone. label = the reply's label claim, descr
+     * = "EXTAID" + the 32-byte pid; the type is an imported X25519 key's
+     * (ECDH, no ATT / PKEY). */
+    assert_non_null(det->label);
+    assert_string_equal(det->label, SIM_LABEL);
+    printf("[test_ext_pair_live] get of the pairing record: type=%s label=%s "
+           "descr_len=%d\n", det->type, det->label, (int)det->descr_len);
     assert_non_null(det->descr);
     assert_int_equal(det->descr_len, 6 + 32);
     assert_memory_equal(det->descr, "EXTAID", 6);

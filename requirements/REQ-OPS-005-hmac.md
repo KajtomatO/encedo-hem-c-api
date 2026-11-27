@@ -177,6 +177,14 @@ The 1.2.2 records stay below (fw 1.2.2, history).
       the test accepts either, never `EHEM_OK` (docs/FW-1.3.1-DIFFERENCES.md),
       and the physical validation (STEP-M14-310) settles it; the SHA1 leg
       is STEP-M14-100's.)*
+      *(2026-11-27, STEP-M14-100 — the SHA1 leg passes: `ehem_key_create`
+      makes the `SHA1` OTP seed (`ATT,SHA1`); on `v1.3.1-sim` test_hmac_live
+      `test_direct_sha1_seed_refused` — `ehem_hmac` on the `EHEMTEST` SHA1
+      key → EHEM_ERR_DEVICE, http_status 406, and `ehem_hmac_verify` (mode 0,
+      a 20-byte MAC) → EHEM_ERR_NOT_FOUND, http_status 404 (OAS 5348-5351,
+      5491-5494, 11733-11736), alone under the hem.lock 10:20-10:21Z and in
+      the full run; the differences log row. Still open: the ED25519 leg,
+      for STEP-M14-310.)*
 - [x] Live derived mode: the device MAC in the derived flow (pubkey mode,
       `SHA2-256`, an `EHEMTEST` CURVE25519 key and a local X25519 peer)
       byte-matches a local HMAC-SHA256 keyed with the raw ECDH secret, and

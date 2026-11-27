@@ -124,7 +124,7 @@ over cleartext.
       `test_recovery_checkin_409_state` (each STATE / 409, the original
       cause in the detail, no retry); test_status_map
       `test_checkin_on_login_409_state_once`.
-- [ ] Unit: key get / delete / update 404 → `EHEM_ERR_NOT_FOUND` and 406 →
+- [x] Unit: key get / delete / update 404 → `EHEM_ERR_NOT_FOUND` and 406 →
       `EHEM_ERR_DEVICE`; a search 404 → `EHEM_ERR_NOT_FOUND`; `grep -n
       map_406_not_found src/` finds nothing. — 2026-11-27 (STEP-M14-030),
       partly: get / delete / update done — test_keymgmt
@@ -132,6 +132,13 @@ over cleartext.
       `test_update_404_not_found_406_device`; the grep finds nothing. Open:
       the search 404 → NOT_FOUND half (the empty-page remap stays until
       STEP-M14-100, REQ-KEY-002).
+      — 2026-11-27 (STEP-M14-100): the search half — the remap is removed
+      from src/proto_keymgmt.c `search_one_page`; test_keymgmt
+      `test_search_404_not_found` (`ehem_key_search` and
+      `ehem_key_search_all` → NOT_FOUND, http_status 404, "HTTP 404"); the
+      no-match case is the 200-empty page (`test_search_200_empty`);
+      `grep -n map_406_not_found src/` still finds nothing. The API-GUIDE
+      "Binding remaps that stay" table drops the search row.
 - [x] Unit: existing tests that pinned 1.x outcomes are moved to the table
       (test_config 400 → ARG and 409 → STATE, test_ext 409 → STATE,
       test_mobile device 503 → STATE, test_logger_storage 409 → STATE,
@@ -161,6 +168,10 @@ over cleartext.
       storage.h :39-40, system.h (install-cert :268, selftest :393-394,
       shutdown :462) and auth.h (ext/init :277-278); fixed here:
       `ehem_key_delete` and the auth.h login / init / ext-login blocks.
+      *(2026-11-27, STEP-M14-100: the keymgmt.h list, search, get, create and
+      import paragraphs rewritten to the 2.0 table — 400 → ARG, 404 →
+      NOT_FOUND, 409 → STATE, 406 / 500 → DEVICE, no search remap; the
+      update and derive paragraphs stay for STEP-M14-110 / STEP-M14-120.)*
 - [ ] Live on the virtual HEM: `ehem_key_get` of an unknown KID →
       `EHEM_ERR_NOT_FOUND`, http_status 404; importing the same
       `EHEMTEST` public key twice → the second call `EHEM_ERR_STATE`,
@@ -172,6 +183,12 @@ over cleartext.
       `EHEMTEST` kid → NOT_FOUND / 404). Open: the duplicate import (the
       rewritten pin of STEP-M14-100, `test_update_import_live.c:287`) and
       the cross-family ECDH (STEP-M14-170, `test_ecdh_live.c:174`).
+      *(2026-11-27, STEP-M14-100 — the import leg passes: on `v1.3.1-sim`
+      test_update_import_live `test_import_x25519_ecdh_crosscheck` imports
+      the same `EHEMTEST` X25519 public key a second time → EHEM_ERR_STATE,
+      http_status 409 (empty payload), alone under the hem.lock 10:19-10:20Z
+      and in the full run; the key removed in the teardown. Open: the
+      cross-family ECDH leg (STEP-M14-170).)*
 - [ ] Physical validation (STEP-M14-310): the live suite's status
       assertions hold on the physical 1.3.1 device; any status the device
       answers differently from the OAS is recorded in

@@ -14,8 +14,10 @@
  *           and on an unknown kid → EHEM_ERR_DEVICE / 406; derived
  *           mode via pubkey with a local shim X25519 keypair — the device MAC
  *           byte-matches local HMAC-SHA256 keyed with the RAW ECDH secret
- *           [no HKDF] and its derived verify → EHEM_OK. The SHA1-key leg is
- *           STEP-M14-100's)
+ *           [no HKDF] and its derived verify → EHEM_OK; mode 0 on an
+ *           EHEMTEST SHA1 key — the OTP seed, OAS 1.3.1 11733-11736 —
+ *           hmac/hash → EHEM_ERR_DEVICE / 406 and hmac/verify →
+ *           EHEM_ERR_NOT_FOUND / 404, OAS 5491-5494)
  *
  * Links the STATIC lib + internal headers (via ehem_test_support) for the
  * crypto-shim X25519/HMAC — same exception as test_ecdh_live. EHEMTEST key
@@ -216,6 +218,35 @@ static void test_direct_mode0_refusals(void **state)
     assert_int_equal(ehem_last_error(s->ctx)->http_status, 404);
 }
 
+/* The SHA1 OTP seed (firmware 1.3.x, created with type "SHA1") is not an HMAC
+ * key: hmac/hash refuses it with its every-failure 406 (OAS 1.3.1 5348-5351,
+ * 11733-11736) and hmac/verify mode 0 with 404 (a symmetric key that is not
+ * an HMAC key, OAS 5491-5494). */
+static void test_direct_sha1_seed_refused(void **state)
+{
+    hmac_state *s = *state;
+    char kid[EHEM_KID_HEX_SIZE];
+    static const uint8_t mac20[20] = {
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23,
+        0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67,
+    };
+    ehem_mac *m = NULL;
+
+    create_key(s, "SHA1", NULL, kid);
+    assert_int_equal(logged(s, "hash, mode 0, SHA1 key",
+                            ehem_hmac(s->ctx, kid, NULL, MSG, MSG_LEN,
+                                      NULL, NULL, 0, &m)),
+                     EHEM_ERR_DEVICE);
+    assert_null(m);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 406);
+    assert_int_equal(logged(s, "verify, mode 0, SHA1 key",
+                            ehem_hmac_verify(s->ctx, kid, NULL, MSG, MSG_LEN,
+                                             mac20, sizeof mac20,
+                                             NULL, NULL, 0)),
+                     EHEM_ERR_NOT_FOUND);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 404);
+}
+
 static void test_direct_sha3_family_length(void **state)
 {
     hmac_state *s = *state;
@@ -323,6 +354,7 @@ int main(void)
         cmocka_unit_test(test_direct_sha2_roundtrip_and_tamper),
         cmocka_unit_test(test_direct_sha3_family_length),
         cmocka_unit_test(test_direct_mode0_refusals),
+        cmocka_unit_test(test_direct_sha1_seed_refused),
         cmocka_unit_test(test_derived_hkdf_conflict_probe),
     };
     if (ehem_global_init() != EHEM_OK) {

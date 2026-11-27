@@ -5,8 +5,11 @@
  * implements: REQ-KEY-006
  *
  * Pure string processing — no network, no allocation, no crypto backend. The
- * vocabulary is the device's own (encedo-hem-api-doc keymgmt/create.md +
- * get.md bare names; the comma flag-set form observed live on fw v1.2.2).
+ * vocabulary is the device's own: firmware 1.3.1's type string (OAS 1.3.1
+ * 11264-11280; Firmware/src/repo.c __repo_keytype2string) — flag tokens ATT,
+ * PKEY, ECDH, ECDH_RAW, ExDSA, CERT, PQC, HPKE, then the type name, or the
+ * bare name for a key without flags — and the 24 creatable type names plus
+ * the DER record kinds (OAS 11417-11420).
  * Size facts mirror what the other bindings put on the wire: ehem_key_get
  * exports NIST-EC public keys as COMPRESSED X9.63 points (1 + ⌈bits/8⌉ bytes)
  * and firmware 1.3.x returns ECDSA signatures from /api/crypto/exdsa/sign as
@@ -52,6 +55,9 @@ static const family_info FAMILIES[] = {
     { "SHA3-256",   EHEM_KEY_FAMILY_HMAC_SHA3_256,  0,    0 },
     { "SHA3-384",   EHEM_KEY_FAMILY_HMAC_SHA3_384,  0,    0 },
     { "SHA3-512",   EHEM_KEY_FAMILY_HMAC_SHA3_512,  0,    0 },
+    /* The HOTP / TOTP seed (20 bytes, firmware 1.3.x): no material on the
+     * wire, cannot sign. */
+    { "SHA1",       EHEM_KEY_FAMILY_HMAC_SHA1,      0,    0 },
     { "MLKEM512",   EHEM_KEY_FAMILY_MLKEM512,     800,    0 },
     { "MLKEM768",   EHEM_KEY_FAMILY_MLKEM768,    1184,    0 },
     { "MLKEM1024",  EHEM_KEY_FAMILY_MLKEM1024,   1568,    0 },
@@ -95,10 +101,18 @@ ehem_rc ehem_key_type_parse(const char *type, ehem_key_type_info *out)
         const char *comma = strchr(p, ',');
         size_t len = (comma != NULL) ? (size_t)(comma - p) : strlen(p);
 
+        /* implements: REQ-KEY-006 (the 1.3.1 tokens: ECDH_RAW and HPKE are
+         * mode bits, PQC a role bit — each set exactly when present) */
         if (tok_is(p, len, "ExDSA")) {
             out->modes |= EHEM_KEY_MODE_EXDSA;
         } else if (tok_is(p, len, "ECDH")) {
             out->modes |= EHEM_KEY_MODE_ECDH;
+        } else if (tok_is(p, len, "ECDH_RAW")) {
+            out->modes |= EHEM_KEY_MODE_ECDH_RAW;
+        } else if (tok_is(p, len, "HPKE")) {
+            out->modes |= EHEM_KEY_MODE_HPKE;
+        } else if (tok_is(p, len, "PQC")) {
+            out->roles |= EHEM_KEY_ROLE_PQC;
         } else if (tok_is(p, len, "ATT")) {
             out->roles |= EHEM_KEY_ROLE_ATT;
         } else if (tok_is(p, len, "PKEY")) {
@@ -122,9 +136,9 @@ ehem_rc ehem_key_type_parse(const char *type, ehem_key_type_info *out)
 
     /*
      * DER containers name themselves through role tokens: the flag-set form is
-     * "CERT,GENERIC_DER" / "PKEY,GENERIC_DER" (and the get form is the bare
-     * "CERT" / "DER_PKEY", handled by the table). Resolved after the walk so
-     * token order cannot matter.
+     * "CERT,GENERIC_DER" and "PKEY,GENERIC_DER" / "ATT,PKEY,GENERIC_DER" (the
+     * 1.2.2 get form, the bare "CERT" / "DER_PKEY", is handled by the table).
+     * Resolved after the walk so token order cannot matter.
      */
     if (out->family == EHEM_KEY_FAMILY_UNKNOWN) {
         if (out->roles & EHEM_KEY_ROLE_CERT) {

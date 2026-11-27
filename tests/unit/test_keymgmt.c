@@ -3,20 +3,34 @@
  * driven offline through the fake transport.
  *
  * verifies: REQ-KEY-001, REQ-KEY-002, REQ-KEY-003, REQ-KEY-004, REQ-KEY-005,
- *           REQ-KEY-007, REQ-KEY-008, REQ-KEY-009
+ *           REQ-KEY-007, REQ-KEY-008, REQ-KEY-009, REQ-API-013
  *   - ehem_key_list / _list_all: entry parse (absent descr → NULL/0), missing
  *     required field → EHEM_ERR_PROTOCOL, unknown fields ignored, descr decode,
- *     scope + path, 401/403 per REQ-AUTH-003, 406 → DEVICE, 409 → STATE; the
- *     multi-page walk terminates on offset >= total, never on listed < limit;
- *   - ehem_key_search / _search_all: anchored descr body bytes, 404 → empty
- *     page (until STEP-M14-100), 400 → ARG;
- *   - ehem_key_create: body bytes, label policy, kid parse, 400 → ARG / 406 →
- *     DEVICE;
+ *     scope + path (the three flags-0 forms), the 1.3.1 envelope (slots /
+ *     deleted / invalid; no wire `listed` → the entry count), 401/403 per
+ *     REQ-AUTH-003, 400 → ARG, 409 → STATE, 500 → DEVICE; flags and
+ *     offset / limit 1000000000 → ARG with no I/O, 999999999 sent; the walk
+ *     advances by the wire `listed` (unreadable slots neither repeat entries
+ *     nor end the walk) and ends on no slots or offset >= total, never on
+ *     listed < limit; the merged page sums slots / invalid;
+ *   - ehem_key_search / _search_all: the params struct, anchored descr body
+ *     bytes, the pattern bounds (1..128) and offset / limit 0..65535 → ARG
+ *     with no I/O, no match = an empty 200 page, 404 → NOT_FOUND (no remap),
+ *     400 → ARG, 409 → STATE, 500 → DEVICE; the walk advances by entries and
+ *     the merged `invalid` is the latest page's;
+ *   - ehem_key_create: body bytes (mode ECDH_RAW, type SHA1), the label 64 /
+ *     descr 128 limits, the reserved EXTAID descr, kid parse, 400 → ARG, 406
+ *     → DEVICE, 409 → STATE, 500 → DEVICE;
  *   - ehem_key_delete: DELETE + empty-200, malformed kid, 404 → NOT_FOUND,
  *     406 → DEVICE, 409 → STATE, 403 → SCOPE_DENIED, 401 after the retry;
  *   - ehem_key_update / ehem_key_get: 404 → NOT_FOUND, 406 → DEVICE (the 2.0
- *     device table, REQ-API-013 — map_406_not_found removed); get: four
- *     response shapes, per-kid scope cache;
+ *     device table, REQ-API-013 — map_406_not_found removed); get: the four
+ *     1.3.1 record shapes (label, created, flag-set type), 409 → STATE, 500
+ *     → DEVICE, per-kid scope cache;
+ *   - ehem_key_import: body bytes, the 2592-byte pubkey cap, the label / descr
+ *     policy, 409 (duplicate) → STATE, 400 → ARG, 406 → DEVICE, 500 → DEVICE;
+ *   - create / import / search / search_all pre-check refusals clear the
+ *     previous call's detail (http_status 0, their own message);
  *   - ehem_key_page_free / ehem_key_details_free NULL-safe.
  *
  * Every call is authenticated, so it is preceded by a login exchange (challenge
@@ -163,7 +177,7 @@ static void test_list_full_and_minimal_entry(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_OK);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_OK);
     assert_non_null(page);
 
     assert_int_equal((int)page->offset, 0);
@@ -201,6 +215,7 @@ static void test_list_full_and_minimal_entry(void **state)
     assert_int_equal(fake_transport_request(fake, 2)->method, EHEM_HTTP_GET);
     assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
     assert_null(fake_transport_request_header(fake, 0, "Authorization"));
+    assert_token_scope(fake, 1, "keymgmt:list");     /* the exact scope */
 
     ehem_key_page_free(page);
     ehem_ctx_destroy(ctx);
@@ -221,7 +236,7 @@ static void test_list_path_with_offset_and_limit(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 20, 10, &page), EHEM_OK);
+    assert_int_equal(ehem_key_list(ctx, 20, 10, 0, &page), EHEM_OK);
     assert_non_null(page);
     assert_int_equal((int)page->offset, 20);
     assert_int_equal((int)page->total, 100);
@@ -251,7 +266,7 @@ static void test_list_entry_missing_type(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_ERR_PROTOCOL);
     assert_null(page);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "type"));
 
@@ -273,7 +288,7 @@ static void test_list_entry_missing_kid(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_ERR_PROTOCOL);
     assert_null(page);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "kid"));
 
@@ -301,7 +316,7 @@ static void test_list_401_reacquire_then_success(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_OK);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_OK);
     assert_non_null(page);
     assert_int_equal((int)page->listed, 1);
 
@@ -328,7 +343,7 @@ static void test_list_403_scope(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_SCOPE_DENIED);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_ERR_SCOPE_DENIED);
     assert_null(page);
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
 
@@ -336,24 +351,176 @@ static void test_list_403_scope(void **state)
     fake_transport_free(fake);
 }
 
-/* 406 (malformed suffix / repo failure) → EHEM_ERR_DEVICE with device payload. */
-static void test_list_406_device(void **state)
+/* One list page answered `status` with an empty body (1.3.1 sends empty
+ * error bodies): the rc, the http_status and the message class of the 2.0
+ * device table; no retry. */
+static void list_status_case(long status, ehem_rc expect, const char *cls)
+{
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kls");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status, NULL),
+                     0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_page *page = NULL;
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), expect);
+    assert_null(page);
+    assert_int_equal(ehem_last_error(ctx)->http_status, status);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, cls));
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* 400 (a path the device does not accept — not reachable through the binding,
+ * which builds only valid paths) → EHEM_ERR_ARG with http_status 400; the 1.x
+ * 406 of this endpoint no longer exists (OAS 1.3.1 4205-4210).
+ * verifies: REQ-KEY-001, REQ-API-013 */
+static void test_list_400_device(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    list_status_case(400, EHEM_ERR_ARG, "HTTP 400 (rejected input)");
+}
+
+/* 500 (repository not ready, out of memory, a corrupted record length met by
+ * the walk, OAS 1.3.1 4227-4231) → EHEM_ERR_DEVICE with http_status 500.
+ * verifies: REQ-KEY-001, REQ-API-013 */
+static void test_list_500_device(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    list_status_case(500, EHEM_ERR_DEVICE, "HTTP 500");
+}
+
+/* The 1.3.1 envelope (OAS 1.3.1 4177-4204, KeyListEnvelope 11332-11362):
+ * `listed` is the page SLOTS (entries + unreadable records), read into
+ * `slots`; `deleted` / `invalid` read as sent; `listed` (the struct field)
+ * stays the entry count. A page without the counters reads slots = the entry
+ * count and deleted / invalid 0; a wire `listed` below the entry count reads
+ * as the entry count (advancing by it would list entries twice).
+ * verifies: REQ-KEY-001 */
+static void test_list_envelope_counters(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_login(fake, "k406");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-        "{\"error\":\"bad suffix\"}"), 0);
+    push_login(fake, "kenv");
+    /* OAS example shape: two system records + a user key, one CRC-failed
+     * record on the page (listed 3 = 2 entries + invalid 1). */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"offset\":0,\"deleted\":316,\"invalid\":1,\"total\":3,"
+        "\"listed\":3,\"list\":["
+        "{\"kid\":\"6f1c0a6b2e3d4c5b6a79881726354433\",\"created\":1794822400,"
+        "\"updated\":1794822400,\"type\":\"ATT,PKEY,GENERIC_DER\","
+        "\"label\":\"TLS PrivateKey\",\"descr\":\"RE5TOm15LmVuY2UuZG8=\"},"
+        "{\"kid\":\"0c1d2e3f405162738495a6b7c8d9eaf0\",\"created\":1794823000,"
+        "\"updated\":1794823100,\"type\":\"ATT,PKEY,ECDH,ExDSA,SECP256R1\","
+        "\"label\":\"k1\",\"descr\":\"aGVsbG8=\"}]}"), 0);
+    /* No counters at all. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"offset\":0,\"total\":2,\"list\":["
+        "{\"kid\":\"" TEST_KID "\",\"type\":\"ATT,AES256\"},"
+        "{\"kid\":\"aabbccddeeff00112233445566778899\",\"type\":\"ATT,SHA1\"}"
+        "]}"), 0);
+    /* A malformed `listed` below the entry count. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"offset\":0,\"deleted\":0,\"invalid\":0,\"total\":2,"
+        "\"listed\":1,\"list\":["
+        "{\"kid\":\"" TEST_KID "\",\"type\":\"ATT,AES256\"},"
+        "{\"kid\":\"aabbccddeeff00112233445566778899\",\"type\":\"ATT,SHA1\"}"
+        "]}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_DEVICE);
+
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_OK);
+    assert_int_equal((int)page->offset, 0);
+    assert_int_equal((int)page->total, 3);
+    assert_int_equal((int)page->listed, 2);
+    assert_int_equal((int)page->slots, 3);
+    assert_int_equal((int)page->deleted, 316);
+    assert_int_equal((int)page->invalid, 1);
+    assert_string_equal(page->entries[0].type, "ATT,PKEY,GENERIC_DER");
+    assert_string_equal(page->entries[0].label, "TLS PrivateKey");
+    assert_int_equal((int)page->entries[0].created, 1794822400);
+    assert_string_equal(page->entries[1].type, "ATT,PKEY,ECDH,ExDSA,SECP256R1");
+    assert_int_equal((int)page->entries[1].descr_len, 5);
+    assert_memory_equal(page->entries[1].descr, "hello", 5);
+    ehem_key_page_free(page);
+    page = NULL;
+
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_OK);
+    assert_int_equal((int)page->listed, 2);
+    assert_int_equal((int)page->slots, 2);      /* absent → the entry count */
+    assert_int_equal((int)page->deleted, 0);
+    assert_int_equal((int)page->invalid, 0);
+    ehem_key_page_free(page);
+    page = NULL;
+
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_OK);
+    assert_int_equal((int)page->listed, 2);
+    assert_int_equal((int)page->slots, 2);      /* never below the entries */
+    ehem_key_page_free(page);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* `flags`: no bit is defined yet (REQ-KEY-010 adds the first), so any set bit
+ * is EHEM_ERR_ARG before any I/O — no login either; offset or limit above
+ * 999999999 (the device's path bound, OAS 1.3.1 4261, 4310) likewise;
+ * 999999999 itself is sent, and the flags-0 path forms are the 1.x ones
+ * (bare, /{offset}, /{offset}/{limit}; a limit of 0 never in a path).
+ * verifies: REQ-KEY-001 */
+static void test_list_flags_and_bounds(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);       /* lazy login: no traffic yet */
+    ehem_key_page *page = NULL;
+
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 1u, &page), EHEM_ERR_ARG);
     assert_null(page);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 406);
-    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "bad suffix"));
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "flags"));
+    assert_int_equal(ehem_key_list(ctx, 0, 10, 1u << 31, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list(ctx, 0, 10, ~0u, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list_all(ctx, 1u, &page), EHEM_ERR_ARG);
+    assert_null(page);
+    assert_int_equal(ehem_key_list_all(ctx, 1u << 1, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list(ctx, (size_t)1000000000u, 10, 0, &page),
+                     EHEM_ERR_ARG);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "999999999"));
+    assert_int_equal(ehem_key_list(ctx, 0, (size_t)1000000000u, 0, &page),
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list(ctx, (size_t)1000000000u, 0, 0, &page),
+                     EHEM_ERR_ARG);
+    assert_null(page);
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    push_login(fake, "kfb");                                  /* req 0, 1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"offset\":999999999,\"total\":2,\"listed\":0,\"list\":[]}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"offset\":5,\"total\":2,\"listed\":0,\"list\":[]}"), 0);
+    assert_int_equal(ehem_key_list(ctx, 999999999u, 999999999u, 0, &page),
+                     EHEM_OK);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/keymgmt/list/999999999/999999999");
+    ehem_key_page_free(page);
+    page = NULL;
+    assert_int_equal(ehem_key_list(ctx, 5, 0, 0, &page), EHEM_OK);
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        "/api/keymgmt/list/5");
+    ehem_key_page_free(page);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -374,7 +541,7 @@ static void test_list_409_state(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_STATE);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, &page), EHEM_ERR_STATE);
     assert_null(page);
     assert_int_equal(ehem_last_error(ctx)->http_status, 409);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "device state"));
@@ -388,27 +555,52 @@ static void test_list_409_state(void **state)
 /* -------------------------------------------------------------------------- */
 
 /*
- * Three-page walk of a 25-key repo. The device caps pages at 15; we ask for 10.
- * The KEY point (REQ-KEY-001 / OQ-17): page 2 returns `listed:8 < limit:10`, which
- * must NOT end the walk — only offset >= total (or listed 0) does. Pages report
- * listed 10, 8, 7 → offset advances 10, 18, 25; the walk stops when 25 >= 25.
+ * Queue one 1.3.1 page: `count` entries with kids start, start+1, … and the
+ * envelope's wire `listed` (the page slots), `deleted` and `invalid` as given.
  */
-static void push_walk_page(ehem_transport *fake, int total, int start, int count)
+static void push_walk_page_ex(ehem_transport *fake, int total, int start,
+                              int count, int listed, int deleted, int invalid)
 {
-    char buf[1024];
+    char buf[1536];
     int off = snprintf(buf, sizeof buf,
-                       "{\"offset\":%d,\"total\":%d,\"listed\":%d,\"list\":[",
-                       start, total, count);
+                       "{\"offset\":%d,\"deleted\":%d,\"invalid\":%d,"
+                       "\"total\":%d,\"listed\":%d,\"list\":[",
+                       start, deleted, invalid, total, listed);
     int i;
     for (i = 0; i < count; i++) {
         off += snprintf(buf + off, sizeof buf - (size_t)off,
-                        "%s{\"kid\":\"%032x\",\"type\":\"ED25519\"}",
+                        "%s{\"kid\":\"%032x\",\"type\":\"ATT,PKEY,ExDSA,ED25519\"}",
                         i == 0 ? "" : ",", start + i);
     }
     snprintf(buf + off, sizeof buf - (size_t)off, "]}");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, buf), 0);
 }
 
+/* A page whose slots are all entries (no unreadable record). */
+static void push_walk_page(ehem_transport *fake, int total, int start, int count)
+{
+    push_walk_page_ex(fake, total, start, count, count, 0, 0);
+}
+
+/* Assert the merged page lists every kid at most once. */
+static void assert_distinct_kids(const ehem_key_page *page)
+{
+    size_t i, j;
+    for (i = 0; i < page->listed; i++) {
+        for (j = i + 1; j < page->listed; j++) {
+            assert_string_not_equal(page->entries[i].kid, page->entries[j].kid);
+        }
+    }
+}
+
+/*
+ * Three-page walk of a 25-record repo. The device caps pages at 15; we ask for 10.
+ * The KEY point (REQ-KEY-001 / OQ-17): page 2 returns `listed:8 < limit:10`, which
+ * must NOT end the walk — only offset >= total (or listed 0) does. Pages report
+ * listed 10, 8, 7 → offset advances 10, 18, 25; the walk stops when 25 >= 25.
+ * Page 2's slots are 7 entries + 1 unreadable record; the merged page sums
+ * slots (25) and invalid (1) and takes total / deleted from the latest page.
+ */
 static void test_list_all_multipage_walk(void **state)
 {
     (void)state;
@@ -417,27 +609,33 @@ static void test_list_all_multipage_walk(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "kall");
-    push_walk_page(fake, 25, 0, 10);
-    push_walk_page(fake, 25, 10, 8);    /* listed < limit mid-walk: must continue */
-    push_walk_page(fake, 25, 18, 7);    /* offset reaches 25 == total → stop */
+    push_walk_page_ex(fake, 25, 0, 10, 10, 5, 0);
+    /* listed < limit mid-walk: must continue; 7 entries + 1 unreadable slot */
+    push_walk_page_ex(fake, 25, 10, 7, 8, 6, 1);
+    push_walk_page_ex(fake, 25, 18, 7, 7, 7, 0); /* offset 25 == total → stop */
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list_all(ctx, &page), EHEM_OK);
+    assert_int_equal(ehem_key_list_all(ctx, 0, &page), EHEM_OK);
     assert_non_null(page);
 
-    /* All 25 keys merged; offset 0; total echoed. */
+    /* 24 entries merged; offset 0; total / deleted from the latest page,
+     * slots / invalid summed. */
     assert_int_equal((int)page->offset, 0);
     assert_int_equal((int)page->total, 25);
-    assert_int_equal((int)page->listed, 25);
+    assert_int_equal((int)page->listed, 24);
+    assert_int_equal((int)page->slots, 25);
+    assert_int_equal((int)page->invalid, 1);
+    assert_int_equal((int)page->deleted, 7);
     assert_non_null(page->entries);
+    assert_distinct_kids(page);
 
-    /* Order preserved across pages: entry 0 is kid …0000, entry 24 is …0018. */
+    /* Order preserved across pages: entry 0 is kid …0000, entry 23 is …0018. */
     char first[33], last[33];
     snprintf(first, sizeof first, "%032x", 0);
     snprintf(last, sizeof last, "%032x", 24);
     assert_string_equal(page->entries[0].kid, first);
-    assert_string_equal(page->entries[24].kid, last);
+    assert_string_equal(page->entries[23].kid, last);
 
     /* login (2) + three list pages. */
     assert_int_equal((int)fake_transport_request_count(fake), 5);
@@ -463,12 +661,106 @@ static void test_list_all_single_page(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list_all(ctx, &page), EHEM_OK);
+    assert_int_equal(ehem_key_list_all(ctx, 0, &page), EHEM_OK);
     assert_non_null(page);
     assert_int_equal((int)page->listed, 2);
     assert_int_equal((int)page->total, 2);
     /* login (2) + one list page — no needless second request. */
     assert_int_equal((int)fake_transport_request_count(fake), 3);
+
+    ehem_key_page_free(page);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A page with `listed` 10 holding 9 entries and `invalid` 1 (a CRC-failed
+ * record takes a slot, OAS 1.3.1 4149-4152): the next page starts at offset
+ * 10 — the 1.x walk advanced by the 9 entries, asked for /list/9/10 and
+ * listed that page's last entries twice.
+ * verifies: REQ-KEY-001 */
+static void test_list_all_invalid_slots(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kinv");
+    push_walk_page_ex(fake, 16, 0, 9, 10, 2, 1);     /* kids 0..8, slot 9 bad */
+    push_walk_page_ex(fake, 16, 10, 6, 6, 2, 0);     /* kids 10..15 → 16 */
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_page *page = NULL;
+    assert_int_equal(ehem_key_list_all(ctx, 0, &page), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/keymgmt/list/0/10");
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        "/api/keymgmt/list/10/10");
+    assert_int_equal((int)page->listed, 15);
+    assert_int_equal((int)page->slots, 16);
+    assert_int_equal((int)page->invalid, 1);
+    assert_int_equal((int)page->total, 16);
+    assert_distinct_kids(page);
+
+    ehem_key_page_free(page);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A page with 0 entries but `listed` 10 (every slot unreadable) does NOT end
+ * the walk — the 1.x walk stopped there and silently lost the rest of the
+ * inventory; the next page starts at offset 10.
+ * verifies: REQ-KEY-001 */
+static void test_list_all_all_invalid_page(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kallinv");
+    push_walk_page_ex(fake, 13, 0, 0, 10, 0, 10);    /* no entries, 10 slots */
+    push_walk_page_ex(fake, 13, 10, 3, 3, 0, 0);     /* kids 10..12 → 13 */
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_page *page = NULL;
+    assert_int_equal(ehem_key_list_all(ctx, 0, &page), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        "/api/keymgmt/list/10/10");
+    assert_int_equal((int)page->listed, 3);
+    assert_int_equal((int)page->slots, 13);
+    assert_int_equal((int)page->invalid, 10);
+    char want[33];
+    snprintf(want, sizeof want, "%032x", 10);
+    assert_string_equal(page->entries[0].kid, want);
+
+    ehem_key_page_free(page);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A page with no slots (`listed` 0) ends the walk even below `total` (a device
+ * that counts records it cannot reach must not loop the walk forever).
+ * verifies: REQ-KEY-001 */
+static void test_list_all_zero_slots_ends(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kzero");
+    push_walk_page(fake, 30, 0, 10);
+    push_walk_page(fake, 30, 10, 0);                 /* no slots → stop */
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_page *page = NULL;
+    assert_int_equal(ehem_key_list_all(ctx, 0, &page), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_int_equal((int)page->listed, 10);
+    assert_int_equal((int)page->total, 30);
 
     ehem_key_page_free(page);
     ehem_ctx_destroy(ctx);
@@ -547,10 +839,15 @@ static void test_create_full_body(void **state)
     fake_transport_free(fake);
 }
 
-/* Label boundary (REQ-KEY-005, STEP-M5-010): the device max is 32 bytes.
- * A 33-byte label → EHEM_ERR_ARG with NO transport call; a 32-byte label is
- * accepted client-side (and would reach the device — proven by the request
- * count and body below). */
+/* The 65-byte label every label-policy guard below uses (65 > 64). */
+#define LABEL65 "01234567890123456789012345678901234567890123456789012345678901234"
+#define LABEL64 "0123456789012345678901234567890123456789012345678901234567890123"
+
+/* Label boundary (REQ-KEY-005 rev 3): firmware 1.3.x allows 1..64 printable
+ * bytes (OAS 1.3.1 11397-11404). A 65-byte label → EHEM_ERR_ARG with NO
+ * transport call and http_status 0; a 64-byte label is accepted client-side
+ * and reaches the device (proven by the body below).
+ * verifies: REQ-KEY-005 */
 static void test_create_label_too_long(void **state)
 {
     (void)state;
@@ -562,9 +859,13 @@ static void test_create_label_too_long(void **state)
     ehem_ctx *ctx = logged_in_ctx(fake);   /* lazy login: no traffic yet */
     ehem_key_create_params p = {0};
     p.type = "ED25519";
-    p.label = "012345678901234567890123456789012";   /* 33 chars */
-    assert_int_equal(strlen(p.label), 33);
+    p.label = LABEL65;
+    assert_int_equal(strlen(p.label), 65);
     char kid[EHEM_KID_HEX_SIZE] = {0};
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "1..64"));
+    p.label = "";                                   /* empty */
     assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
@@ -572,8 +873,9 @@ static void test_create_label_too_long(void **state)
     fake_transport_free(fake);
 }
 
-/* A 32-byte label is at the boundary and passes client validation → it reaches
- * the device (body carries the full 32-char label). */
+/* A 64-byte label is at the boundary and passes client validation → it reaches
+ * the device (body carries the full 64-char label).
+ * verifies: REQ-KEY-005 */
 static void test_create_label_max_ok(void **state)
 {
     (void)state;
@@ -588,21 +890,32 @@ static void test_create_label_max_ok(void **state)
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_create_params p = {0};
     p.type = "ED25519";
-    p.label = "01234567890123456789012345678901";   /* 32 chars */
-    assert_int_equal(strlen(p.label), 32);
+    p.label = LABEL64;
+    assert_int_equal(strlen(p.label), EHEM_KEY_LABEL_MAX);
     char kid[EHEM_KID_HEX_SIZE] = {0};
     assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
 
     assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
-        "{\"type\":\"ED25519\","
-        "\"label\":\"01234567890123456789012345678901\"}");
+        "{\"type\":\"ED25519\",\"label\":\"" LABEL64 "\"}");
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* DESCR boundary (REQ-KEY-005, STEP-M5-010): 65 raw bytes → EHEM_ERR_ARG,
- * no transport call; 64 bytes is accepted and reaches the device. */
+/* The public limits (REQ-KEY-005, REQ-KEY-002, REQ-KEY-008, decision D16).
+ * verifies: REQ-KEY-005 */
+static void test_limit_macros(void **state)
+{
+    (void)state;
+    assert_int_equal(EHEM_KEY_LABEL_MAX, 64);
+    assert_int_equal(EHEM_KEY_DESCR_MAX, 128);
+    assert_int_equal(EHEM_KEY_SEARCH_PATTERN_MAX, 128);
+    assert_int_equal(EHEM_KEY_PUBKEY_MAX, 2592);
+}
+
+/* DESCR boundary (REQ-KEY-005 rev 3): 129 raw bytes → EHEM_ERR_ARG, no
+ * transport call; 128 bytes is accepted and reaches the device.
+ * verifies: REQ-KEY-005 */
 static void test_create_descr_too_long(void **state)
 {
     (void)state;
@@ -612,15 +925,17 @@ static void test_create_descr_too_long(void **state)
     assert_non_null(fake);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    uint8_t descr[65];
+    uint8_t descr[129];
     memset(descr, 0x41, sizeof descr);
     ehem_key_create_params p = {0};
     p.type = "ED25519";
     p.label = "k";
     p.descr = descr;
-    p.descr_len = sizeof descr;                 /* 65 > 64 */
+    p.descr_len = sizeof descr;                 /* 129 > 128 */
     char kid[EHEM_KID_HEX_SIZE] = {0};
     assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "128"));
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
     ehem_ctx_destroy(ctx);
@@ -639,17 +954,25 @@ static void test_create_descr_max_ok(void **state)
         "{\"kid\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    uint8_t descr[64];
+    uint8_t descr[128];
+    char want[256];
+    char b64[200];
     memset(descr, 0x41, sizeof descr);
     ehem_key_create_params p = {0};
     p.type = "ED25519";
     p.label = "k";
     p.descr = descr;
-    p.descr_len = sizeof descr;                 /* 64 == max */
+    p.descr_len = sizeof descr;                 /* 128 == max */
     char kid[EHEM_KID_HEX_SIZE] = {0};
     assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
     /* login (challenge GET + token POST) + the create POST = 3 requests. */
     assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_int_not_equal(ehem_b64_std_encode(descr, sizeof descr, b64,
+                                             sizeof b64), (size_t)-1);
+    snprintf(want, sizeof want,
+             "{\"type\":\"ED25519\",\"label\":\"k\",\"descr\":\"%s\"}", b64);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        want);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -669,6 +992,12 @@ static void test_create_label_nonprintable(void **state)
     p.type = "ED25519";
     p.label = "bad\tlabel";               /* tab is not printable */
     char kid[EHEM_KID_HEX_SIZE] = {0};
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
+    p.label = "bad\x7f";                   /* DEL, just above 0x7E */
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
+    p.label = "caf\xc3\xa9";               /* UTF-8, bytes >= 0x80 */
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
+    p.label = "\x1f";                      /* just below 0x20 */
     assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
@@ -704,7 +1033,9 @@ static void test_create_400_arg(void **state)
     fake_transport_free(fake);
 }
 
-/* Device 406 (repo full / write failed) → EHEM_ERR_DEVICE. */
+/* Device 406 (keygen / RNG error, a flash write or repository read failure —
+ * no longer "repo full", which is 409 on 1.3.1) → EHEM_ERR_DEVICE.
+ * verifies: REQ-KEY-005, REQ-API-013 */
 static void test_create_406_device(void **state)
 {
     (void)state;
@@ -723,6 +1054,139 @@ static void test_create_406_device(void **state)
     char kid[EHEM_KID_HEX_SIZE] = {0};
     assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_DEVICE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Device 409 — the user part of the storage is full (the last 8128 B are
+ * reserved for system records, OAS 1.3.1 4784-4785), busy, not initialised —
+ * → EHEM_ERR_STATE; 500 (out of memory, the key may be stored) →
+ * EHEM_ERR_DEVICE; each with http_status.
+ * verifies: REQ-KEY-005, REQ-API-013 */
+static void test_create_409_full(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kc9");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_create_params p = {0};
+    p.type = "AES256";
+    p.label = "k";
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "HTTP 409"));
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The 1.3.1 vocabulary passes through byte-exact (no allowlist): a mode
+ * "ECDH_RAW" (the raw-ECDH flag, OAS 1.3.1 472-474) and the type "SHA1" (the
+ * 20-byte OTP seed, OAS 4757-4758); "ECDH_RAW,ExDSA" and "HPKE" likewise.
+ * verifies: REQ-KEY-005 */
+static void test_create_raw_mode_and_sha1_body(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kcr");
+    for (int i = 0; i < 4; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+            "{\"kid\":\"" TEST_KID "\"}"), 0);
+    }
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_create_params p = {0};
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    p.type = "SECP256R1";
+    p.label = "raw";
+    p.mode = "ECDH_RAW";
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+        "{\"type\":\"SECP256R1\",\"label\":\"raw\",\"mode\":\"ECDH_RAW\"}");
+    p.type = "SHA1";
+    p.label = "otp seed";
+    p.mode = NULL;
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+        "{\"type\":\"SHA1\",\"label\":\"otp seed\"}");
+    p.type = "SECP384R1";
+    p.label = "raw sign";
+    p.mode = "ECDH_RAW,ExDSA";
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 4)->body,
+        "{\"type\":\"SECP384R1\",\"label\":\"raw sign\","
+        "\"mode\":\"ECDH_RAW,ExDSA\"}");
+    p.type = "CURVE25519";
+    p.label = "hpke";
+    p.mode = "HPKE";
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 5)->body,
+        "{\"type\":\"CURVE25519\",\"label\":\"hpke\",\"mode\":\"HPKE\"}");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The reserved descr prefix (REQ-KEY-005 rev 3; OAS 1.3.1 481-483): a descr
+ * whose first 6 bytes are "EXTAID" → EHEM_ERR_ARG, http_status 0, no
+ * transport call — exactly "EXTAID" and "EXTAID" + a 32-byte pid; a 5-byte
+ * "EXTAI" and "xEXTAID" are ordinary and reach the device byte-exact.
+ * verifies: REQ-KEY-005 */
+static void test_create_extaid_reserved(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    uint8_t pairing[38];
+    memcpy(pairing, "EXTAID", 6);
+    memset(pairing + 6, 0x5A, 32);
+    ehem_key_create_params p = {0};
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    p.type = "ED25519";
+    p.label = "k";
+
+    p.descr = (const uint8_t *)"EXTAID";
+    p.descr_len = 6;
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "EXTAID"));
+    p.descr = pairing;
+    p.descr_len = sizeof pairing;
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    push_login(fake, "kcx");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\"}"), 0);
+    p.descr = (const uint8_t *)"EXTAI";
+    p.descr_len = 5;
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+        "{\"type\":\"ED25519\",\"label\":\"k\",\"descr\":\"RVhUQUk=\"}");
+    p.descr = (const uint8_t *)"xEXTAID";
+    p.descr_len = 7;
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+        "{\"type\":\"ED25519\",\"label\":\"k\",\"descr\":\"eEVYVEFJRA==\"}");
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1017,7 +1481,9 @@ static void test_update_404_not_found_406_device(void **state)
 }
 
 /* Pre-validation → EHEM_ERR_ARG with NO transport call: NULL/malformed kid,
- * NULL label (firmware requires it), label policy, descr cap. */
+ * NULL label (firmware requires it), the REQ-KEY-005 label / descr policy
+ * (65-byte label, 129-byte descr, the reserved EXTAID prefix).
+ * verifies: REQ-KEY-005, REQ-KEY-007 */
 static void test_update_arg_guards(void **state)
 {
     (void)state;
@@ -1026,17 +1492,29 @@ static void test_update_arg_guards(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     ehem_ctx *ctx = logged_in_ctx(fake);
-    uint8_t big[65] = {0};
+    uint8_t big[129] = {0};
 
     assert_int_equal(ehem_key_update(NULL, TEST_KID, "l", NULL, 0), EHEM_ERR_ARG);
     assert_int_equal(ehem_key_update(ctx, NULL, "l", NULL, 0), EHEM_ERR_ARG);
     assert_int_equal(ehem_key_update(ctx, "xyz", "l", NULL, 0), EHEM_ERR_ARG);
     assert_int_equal(ehem_key_update(ctx, TEST_KID, NULL, NULL, 0), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_update(ctx, TEST_KID,
-        "012345678901234567890123456789012", NULL, 0), EHEM_ERR_ARG); /* 33 */
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, "l", big, sizeof big),
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, LABEL65, NULL, 0),
                      EHEM_ERR_ARG);                                   /* 65 */
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "l", big, sizeof big),
+                     EHEM_ERR_ARG);                                   /* 129 */
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "l",
+                                     (const uint8_t *)"EXTAID-x", 8),
+                     EHEM_ERR_ARG);                                   /* EXTAID */
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "EXTAID"));
     assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    /* The 64-byte label and 128-byte descr bounds pass (the request is sent). */
+    push_login(fake, "kug");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, LABEL64, big, 128),
+                     EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1114,18 +1592,19 @@ static void test_import_full_body(void **state)
     fake_transport_free(fake);
 }
 
-/* 406 (repo rejected — live cause: DEDUP, the pubkey already exists) stays
- * EHEM_ERR_DEVICE with the payload preserved (REQ-KEY-008; NOT NOT_FOUND). */
-static void test_import_406_device(void **state)
+/* 409 — the key is already stored (the same KID: the same public key bytes;
+ * OAS 1.3.1 5114-5118, firmware 1.2.2 answered 406) → EHEM_ERR_STATE with
+ * http_status 409.
+ * verifies: REQ-KEY-008, REQ-API-013 */
+static void test_import_409_duplicate(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_login(fake, "ki6");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-        "{\"error\":\"duplicate\"}"), 0);
+    push_login(fake, "ki9");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     const uint8_t pub[] = {0x01};
@@ -1135,16 +1614,103 @@ static void test_import_406_device(void **state)
     p.pubkey = pub;
     p.pubkey_len = sizeof pub;
     char kid[EHEM_KID_HEX_SIZE] = {0};
-    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_DEVICE);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 406);
-    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "duplicate"));
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "HTTP 409"));
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Pre-validation → EHEM_ERR_ARG with NO transport call; a kid-less 200 is
- * EHEM_ERR_PROTOCOL. */
+/* The rest of the import status table: 400 (a wrong length, a key the
+ * public-key check rejects, a refused mode) → EHEM_ERR_ARG; 406 (a flash
+ * write / repository read failure — no longer "dedup") → EHEM_ERR_DEVICE; 500
+ * (out of memory) → EHEM_ERR_DEVICE; each with http_status, one request each.
+ * verifies: REQ-KEY-008, REQ-API-013 */
+static void test_import_status_table(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kis");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
+        "{\"error\":\"flash write\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    const uint8_t pub[32] = {0};
+    ehem_key_import_params p = {0};
+    p.type = "CURVE25519";
+    p.label = "u0";
+    p.pubkey = pub;                              /* u = 0: the device's 400 */
+    p.pubkey_len = sizeof pub;
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "rejected input"));
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "flash write"));
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The pubkey ceiling (REQ-KEY-008 rev 5; OAS 1.3.1 5091-5092): 2593 bytes →
+ * EHEM_ERR_ARG with zero transport calls; 2592 bytes (an ML-DSA-87 public
+ * key) is sent, its base64 in the body.
+ * verifies: REQ-KEY-008 */
+static void test_import_pubkey_cap(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    static uint8_t pub[EHEM_KEY_PUBKEY_MAX + 1];
+    static char b64[3600];
+    static char want[3700];
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_import_params p = {0};
+
+    memset(pub, 0x3C, sizeof pub);
+    p.type = "MLDSA87";
+    p.label = "pq";
+    p.pubkey = pub;
+    p.pubkey_len = sizeof pub;                   /* 2593 */
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "2592"));
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    push_login(fake, "kip2");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"kid\":\"" TEST_KID "\"}"), 0);
+    p.pubkey_len = EHEM_KEY_PUBKEY_MAX;          /* 2592 */
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_OK);
+    assert_int_not_equal(ehem_b64_std_encode(pub, EHEM_KEY_PUBKEY_MAX, b64,
+                                             sizeof b64), (size_t)-1);
+    snprintf(want, sizeof want,
+             "{\"type\":\"MLDSA87\",\"label\":\"pq\",\"pubkey\":\"%s\"}", b64);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        want);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Pre-validation → EHEM_ERR_ARG with NO transport call (NULL / empty type,
+ * label or pubkey; the REQ-KEY-005 label / descr policy incl. EXTAID); a
+ * kid-less 200 is EHEM_ERR_PROTOCOL.
+ * verifies: REQ-KEY-008, REQ-KEY-005 */
 static void test_import_arg_guards(void **state)
 {
     (void)state;
@@ -1154,21 +1720,30 @@ static void test_import_arg_guards(void **state)
     assert_non_null(fake);
     ehem_ctx *ctx = logged_in_ctx(fake);
     const uint8_t pub[] = {0x01};
-    uint8_t big[65] = {0};
+    uint8_t big[129] = {0};
     char kid[EHEM_KID_HEX_SIZE];
     ehem_key_import_params p = {0};
 
     assert_int_equal(ehem_key_import(ctx, NULL, kid), EHEM_ERR_ARG);
     p.type = NULL; p.label = "l"; p.pubkey = pub; p.pubkey_len = 1;
     assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
+    p.type = "";                                             /* empty type */
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
     p.type = "ED25519"; p.label = NULL;
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
+    p.label = "";                                            /* empty label */
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
+    p.label = LABEL65;                                       /* 65 */
     assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
     p.label = "l"; p.pubkey = NULL;
     assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
     p.pubkey = pub; p.pubkey_len = 0;
     assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
-    p.pubkey_len = 1; p.descr = big; p.descr_len = sizeof big;
+    p.pubkey_len = 1; p.descr = big; p.descr_len = sizeof big;  /* 129 */
     assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
+    p.descr = (const uint8_t *)"EXTAID"; p.descr_len = 6;      /* reserved */
+    assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
     /* Missing kid in an otherwise-good 200 → PROTOCOL. */
@@ -1176,6 +1751,92 @@ static void test_import_arg_guards(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, "{}"), 0);
     p.descr = NULL; p.descr_len = 0;
     assert_int_equal(ehem_key_import(ctx, &p, kid), EHEM_ERR_PROTOCOL);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Leave a device 409 in the context's last-error detail: one create the fake
+ * device answers 409 (the cached token — no login exchange). */
+static void leave_stale_409(ehem_transport *fake, ehem_ctx *ctx)
+{
+    ehem_key_create_params p = {0};
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    p.type = "AES256";
+    p.label = "k";
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+}
+
+/* Assert the refusal just returned replaced the stale 409: http_status 0, a
+ * message naming `what`, no "HTTP 409". */
+static void assert_fresh_arg_detail(ehem_ctx *ctx, const char *what)
+{
+    const ehem_error *e = ehem_last_error(ctx);
+    assert_int_equal(e->http_status, 0);
+    assert_null(e->device_payload);
+    assert_non_null(strstr(e->message, what));
+    assert_null(strstr(e->message, "HTTP 409"));
+}
+
+/* A pre-check refusal of create / import / search / search_all with a non-NULL
+ * ctx clears the previous call's detail first: after a device 409, a NULL
+ * argument, an empty import type or a NULL out is EHEM_ERR_ARG with
+ * http_status 0 and its own message (the headers' "no network I/O,
+ * http_status 0"), never the stale 409; nothing is sent.
+ * verifies: REQ-KEY-005, REQ-KEY-008, REQ-KEY-002 */
+static void test_arg_refusal_clears_detail(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kcl");
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    const uint8_t pub[] = {0x01};
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_create_params cp = {0};
+    ehem_key_import_params ip = {0};
+    ehem_key_search_params sp = {0};
+    ehem_key_page *page = NULL;
+
+    /* import: an empty type, then NULL params. */
+    ip.type = ""; ip.label = "l"; ip.pubkey = pub; ip.pubkey_len = 1;
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_import(ctx, &ip, kid), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/import");
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_import(ctx, NULL, kid), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/import");
+
+    /* create: a NULL label, then a NULL kid_out. */
+    cp.type = "AES256"; cp.label = NULL;
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_create(ctx, &cp, kid), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/create");
+    cp.label = "k";
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_create(ctx, &cp, NULL), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/create");
+
+    /* search / search_all: a NULL out. */
+    sp.pattern = (const uint8_t *)"k"; sp.pattern_len = 1;
+    sp.match = EHEM_KEY_SEARCH_PREFIX;
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 10, NULL), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/search");
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_search_all(ctx, &sp, NULL), EHEM_ERR_ARG);
+    assert_fresh_arg_detail(ctx, "keymgmt/search");
+    leave_stale_409(fake, ctx);
+    assert_int_equal(ehem_key_search_all(ctx, NULL, &page), EHEM_ERR_ARG);
+    assert_null(page);
+    assert_fresh_arg_detail(ctx, "keymgmt/search");
+
+    /* The login exchange (2) and the seven 409 creates; no refusal sent. */
+    assert_int_equal((int)fake_transport_request_count(fake), 2 + 7);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1269,7 +1930,8 @@ static void test_derive_406_device(void **state)
     fake_transport_free(fake);
 }
 
-/* Pre-validation → EHEM_ERR_ARG with NO transport call. */
+/* Pre-validation → EHEM_ERR_ARG with NO transport call.
+ * verifies: REQ-KEY-009, REQ-KEY-005 */
 static void test_derive_arg_guards(void **state)
 {
     (void)state;
@@ -1280,6 +1942,7 @@ static void test_derive_arg_guards(void **state)
     ehem_ctx *ctx = logged_in_ctx(fake);
     const uint8_t pub[] = {0x01};
     uint8_t big[68] = {0};
+    uint8_t big129[129] = {0};
     char kid[EHEM_KID_HEX_SIZE];
 
     /* Both peers / neither peer. */
@@ -1302,6 +1965,19 @@ static void test_derive_arg_guards(void **state)
     assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", NULL,
                                      big, sizeof big, NULL, NULL, 0, kid),
                      EHEM_ERR_ARG);
+    /* The REQ-KEY-005 label / descr policy: a 65-byte label, a 129-byte
+     * descr, the reserved EXTAID prefix. */
+    assert_int_equal(ehem_key_derive(ctx, PEER_KID, LABEL65, "AES128",
+                                     TEST_KID, NULL, 0, NULL, NULL, 0, kid),
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", TEST_KID,
+                                     NULL, 0, NULL, big129, sizeof big129,
+                                     kid), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_derive(ctx, PEER_KID, "d", "AES128", TEST_KID,
+                                     NULL, 0, NULL,
+                                     (const uint8_t *)"EXTAIDxyz", 9, kid),
+                     EHEM_ERR_ARG);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "EXTAID"));
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
     ehem_ctx_destroy(ctx);
@@ -1318,9 +1994,26 @@ static void test_derive_arg_guards(void **state)
 #define PAT_B64 "RVhUQUlE"
 
 static const char SEARCH_HIT[] =
-    "{\"offset\":0,\"total\":1,\"listed\":1,\"list\":["
-    "{\"kid\":\"" TEST_KID "\",\"type\":\"ED25519\",\"label\":\"paired app\","
-    "\"descr\":\"" PAT_B64 "\"}]}";
+    "{\"offset\":0,\"deleted\":2,\"invalid\":0,\"total\":7,\"listed\":1,"
+    "\"list\":[{\"kid\":\"" TEST_KID "\",\"created\":1794823000,"
+    "\"updated\":1794823000,\"type\":\"ECDH,CURVE25519\","
+    "\"label\":\"paired app\",\"descr\":\"" PAT_B64 "\"}]}";
+
+/* The 1.3.1 no-match answer: a 200 with an empty list (OAS 1.3.1 4431). */
+static const char SEARCH_EMPTY[] =
+    "{\"offset\":0,\"deleted\":2,\"invalid\":0,\"total\":7,\"listed\":0,"
+    "\"list\":[]}";
+
+/* Zeroed params for `match` over the 6-byte "EXTAID" pattern. */
+static ehem_key_search_params pat_params(ehem_key_search_mode match)
+{
+    ehem_key_search_params p;
+    memset(&p, 0, sizeof p);
+    p.pattern = PAT;
+    p.pattern_len = PAT_LEN;
+    p.match = match;
+    return p;
+}
 
 /* PREFIX → descr "^<b64>"; body {descr,offset,limit} byte-exact; POST to
  * /api/keymgmt/search; scope keymgmt:search; page parses like list. */
@@ -1336,12 +2029,15 @@ static void test_search_prefix_body(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-        EHEM_OK);
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_PREFIX);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, &page), EHEM_OK);
     assert_non_null(page);
     assert_int_equal((int)page->listed, 1);
+    assert_int_equal((int)page->slots, 1);
+    assert_int_equal((int)page->total, 7);   /* the storage, not the matches */
+    assert_int_equal((int)page->deleted, 2);
     assert_string_equal(page->entries[0].kid, TEST_KID);
+    assert_string_equal(page->entries[0].type, "ECDH,CURVE25519");
 
     const fake_captured_request *post = fake_transport_request(fake, 2);
     assert_int_equal(post->method, EHEM_HTTP_POST);
@@ -1369,9 +2065,8 @@ static void test_search_suffix_body(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_SUFFIX, 5, 10, &page),
-        EHEM_OK);
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_SUFFIX);
+    assert_int_equal(ehem_key_search(ctx, &sp, 5, 10, &page), EHEM_OK);
     assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
         "{\"descr\":\"" PAT_B64 "$\",\"offset\":5,\"limit\":10}");
 
@@ -1393,9 +2088,8 @@ static void test_search_substring_body(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_SUBSTRING, 0, 15, &page),
-        EHEM_OK);
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_SUBSTRING);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, &page), EHEM_OK);
     assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
         "{\"descr\":\"" PAT_B64 "\",\"offset\":0,\"limit\":15}");
 
@@ -1404,8 +2098,42 @@ static void test_search_substring_body(void **state)
     fake_transport_free(fake);
 }
 
-/* Device 404 (no match) → EHEM_OK with an empty page; last-error clean. */
-static void test_search_404_empty(void **state)
+/* No match on firmware 1.3.x is a 200 with an empty `list` (OAS 1.3.1
+ * 4431): EHEM_OK with an empty page — listed 0, entries NULL, `total` the
+ * storage's record count (not the matches); last-error clean.
+ * verifies: REQ-KEY-002 */
+static void test_search_200_empty(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "k200e");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SEARCH_EMPTY), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_page *page = NULL;
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_PREFIX);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, &page), EHEM_OK);
+    assert_non_null(page);
+    assert_int_equal((int)page->listed, 0);
+    assert_int_equal((int)page->slots, 0);
+    assert_null(page->entries);
+    assert_int_equal((int)page->total, 7);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+
+    ehem_key_page_free(page);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A 404 is a route mismatch on 1.3.1 (OAS 1.3.1 4529-4530), passed through
+ * as EHEM_ERR_NOT_FOUND with http_status 404 — the 1.x remap to an empty page
+ * is gone (it would hide the error); ehem_key_search_all likewise.
+ * verifies: REQ-KEY-002, REQ-API-013 */
+static void test_search_404_not_found(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -1413,21 +2141,22 @@ static void test_search_404_empty(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "k404");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404,
-        "{\"error\":\"not found\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-        EHEM_OK);
-    assert_non_null(page);
-    assert_int_equal((int)page->listed, 0);
-    assert_null(page->entries);
-    assert_int_equal((int)page->total, 0);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 0);   /* cleaned */
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_PREFIX);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, &page),
+                     EHEM_ERR_NOT_FOUND);
+    assert_null(page);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 404);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "HTTP 404"));
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &page), EHEM_ERR_NOT_FOUND);
+    assert_null(page);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 404);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
 
-    ehem_key_page_free(page);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -1448,9 +2177,8 @@ static void test_search_400_arg(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-        EHEM_ERR_ARG);
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_PREFIX);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, &page), EHEM_ERR_ARG);
     assert_null(page);
     assert_int_equal(ehem_last_error(ctx)->http_status, 400);
     assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "bad descr"));
@@ -1459,31 +2187,44 @@ static void test_search_400_arg(void **state)
     fake_transport_free(fake);
 }
 
-/* 410 (repo filter failure) → EHEM_ERR_DEVICE. */
-static void test_search_410_device(void **state)
+/* 500 — repository not ready, out of memory, a corrupted record length met by
+ * the walk (firmware 1.2.2 answered 410, OAS 1.3.1 4538-4542) →
+ * EHEM_ERR_DEVICE; 409 (self-test failure state, not initialised, busy) →
+ * EHEM_ERR_STATE; each with http_status.
+ * verifies: REQ-KEY-002, REQ-API-013 */
+static void test_search_500_device(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_login(fake, "ks410");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 410,
-        "{\"error\":\"filter failure\"}"), 0);
+    push_login(fake, "ks500");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-        EHEM_ERR_DEVICE);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 410);
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_PREFIX);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, &page), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
+    assert_null(page);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, &page), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device state"));
+    assert_null(page);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Full-walk search: three pages (listed 10,8,7 of total 25) merge to 25; a
- * mid-walk listed<limit does NOT stop early; body offset advances 0,10,18. */
+/* Full-walk search: the walk advances by each page's ENTRIES (search pages
+ * hold no unreadable slots) and ends on a page with no entries — a 3-entry
+ * page with limit 10 does NOT end it; `total` is the storage (40), not the
+ * matches; the merged `invalid` is the latest page's (search repeats the
+ * count from the start of the storage on every page — a sum would read 5),
+ * `listed` and `slots` the entries gathered. Body offsets 0, 10, 13.
+ * verifies: REQ-KEY-002 */
 static void test_search_all_walk(void **state)
 {
     (void)state;
@@ -1492,30 +2233,37 @@ static void test_search_all_walk(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "ksa");
-    push_walk_page(fake, 25, 0, 10);
-    push_walk_page(fake, 25, 10, 8);
-    push_walk_page(fake, 25, 18, 7);
+    push_walk_page_ex(fake, 40, 0, 10, 10, 9, 1);
+    push_walk_page_ex(fake, 40, 10, 3, 3, 9, 2);   /* 3 < limit 10: continue */
+    push_walk_page_ex(fake, 40, 13, 0, 0, 9, 2);   /* no entries → stop */
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search_all(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, &page),
-        EHEM_OK);
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_PREFIX);
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &page), EHEM_OK);
     assert_non_null(page);
-    assert_int_equal((int)page->listed, 25);
-    assert_int_equal((int)page->total, 25);
+    assert_int_equal((int)page->offset, 0);
+    assert_int_equal((int)page->listed, 13);
+    assert_int_equal((int)page->slots, 13);
+    assert_int_equal((int)page->total, 40);
+    assert_int_equal((int)page->deleted, 9);
+    assert_int_equal((int)page->invalid, 2);     /* latest, not 1 + 2 + 2 */
+    assert_distinct_kids(page);
 
     assert_int_equal((int)fake_transport_request_count(fake), 5);
-    assert_non_null(strstr((const char *)fake_transport_request(fake, 2)->body, "\"offset\":0"));
-    assert_non_null(strstr((const char *)fake_transport_request(fake, 3)->body, "\"offset\":10"));
-    assert_non_null(strstr((const char *)fake_transport_request(fake, 4)->body, "\"offset\":18"));
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+        "{\"descr\":\"^" PAT_B64 "\",\"offset\":0,\"limit\":10}");
+    assert_non_null(strstr((const char *)fake_transport_request(fake, 3)->body, "\"offset\":10,"));
+    assert_non_null(strstr((const char *)fake_transport_request(fake, 4)->body, "\"offset\":13,"));
 
     ehem_key_page_free(page);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Full-walk search with no match (404 on the first page) → empty page. */
+/* Full-walk search with no match (a 200 with an empty list) → an empty page
+ * after one request.
+ * verifies: REQ-KEY-002 */
 static void test_search_all_no_match(void **state)
 {
     (void)state;
@@ -1524,20 +2272,93 @@ static void test_search_all_no_match(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "ksn");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SEARCH_EMPTY), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(
-        ehem_key_search_all(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_SUBSTRING, &page),
-        EHEM_OK);
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_SUBSTRING);
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &page), EHEM_OK);
     assert_non_null(page);
     assert_int_equal((int)page->listed, 0);
+    assert_int_equal((int)page->slots, 0);
     assert_null(page->entries);
+    assert_int_equal((int)page->total, 7);
     /* login(2) + one search page only. */
     assert_int_equal((int)fake_transport_request_count(fake), 3);
 
     ehem_key_page_free(page);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The pattern and paging bounds (REQ-KEY-002 rev 2; OAS 1.3.1 4424,
+ * 11437-11452): a 0- or 129-byte pattern, a NULL pattern, NULL params, a
+ * `match` outside the enum, and offset or limit 65536 → EHEM_ERR_ARG with
+ * http_status 0 and zero transport calls (no login either); a 128-byte
+ * pattern with offset / limit 65535 reaches the device with the expected
+ * body; ehem_key_search_all refuses the same params.
+ * verifies: REQ-KEY-002 */
+static void test_search_pattern_bounds(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_page *page = NULL;
+    uint8_t pat[EHEM_KEY_SEARCH_PATTERN_MAX + 1];
+    char b64[200];
+    char want[320];
+    ehem_key_search_params sp;
+
+    for (size_t i = 0; i < sizeof pat; i++) {
+        pat[i] = (uint8_t)(0x30 + i % 40);
+    }
+    memset(&sp, 0, sizeof sp);
+    sp.pattern = pat;
+    sp.match = EHEM_KEY_SEARCH_PREFIX;
+
+    sp.pattern_len = 0;
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 10, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "1..128"));
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &page), EHEM_ERR_ARG);
+    sp.pattern_len = EHEM_KEY_SEARCH_PATTERN_MAX + 1;          /* 129 */
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 10, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &page), EHEM_ERR_ARG);
+    sp.pattern_len = 6;
+    sp.pattern = NULL;
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 10, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &page), EHEM_ERR_ARG);
+    sp.pattern = pat;
+    assert_int_equal(ehem_key_search(ctx, NULL, 0, 10, &page), EHEM_ERR_ARG);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "params"));
+    assert_int_equal(ehem_key_search_all(ctx, NULL, &page), EHEM_ERR_ARG);
+    sp.match = (ehem_key_search_mode)99;
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 10, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &page), EHEM_ERR_ARG);
+    sp.match = EHEM_KEY_SEARCH_PREFIX;
+    assert_int_equal(ehem_key_search(ctx, &sp, 65536, 10, &page), EHEM_ERR_ARG);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "65535"));
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 65536, &page), EHEM_ERR_ARG);
+    assert_null(page);
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    push_login(fake, "ksb");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SEARCH_EMPTY), 0);
+    sp.pattern_len = EHEM_KEY_SEARCH_PATTERN_MAX;               /* 128 */
+    assert_int_equal(ehem_key_search(ctx, &sp, 65535, 65535, &page), EHEM_OK);
+    assert_int_not_equal(ehem_b64_std_encode(pat, EHEM_KEY_SEARCH_PATTERN_MAX,
+                                             b64, sizeof b64), (size_t)-1);
+    snprintf(want, sizeof want,
+             "{\"descr\":\"^%s\",\"offset\":65535,\"limit\":65535}", b64);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        want);
+    ehem_key_page_free(page);
+
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -1549,24 +2370,12 @@ static void test_search_arg_guards(void **state)
     assert_non_null(fake);
     ehem_ctx *ctx = ctx_with(fake);
     ehem_key_page *page = NULL;
+    ehem_key_search_params sp = pat_params(EHEM_KEY_SEARCH_PREFIX);
 
-    assert_int_equal(
-        ehem_key_search(NULL, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-        EHEM_ERR_ARG);
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, 0, 15, NULL),
-        EHEM_ERR_ARG);
-    /* invalid mode */
-    assert_int_equal(
-        ehem_key_search(ctx, PAT, PAT_LEN, (ehem_key_search_mode)99, 0, 15, &page),
-        EHEM_ERR_ARG);
-    /* NULL pattern with non-zero length */
-    assert_int_equal(
-        ehem_key_search(ctx, NULL, 5, EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-        EHEM_ERR_ARG);
-    assert_int_equal(
-        ehem_key_search_all(NULL, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, &page),
-        EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_search(NULL, &sp, 0, 15, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_search(ctx, &sp, 0, 15, NULL), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_search_all(NULL, &sp, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_search_all(ctx, &sp, NULL), EHEM_ERR_ARG);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
     ehem_ctx_destroy(ctx);
@@ -1580,8 +2389,11 @@ static void test_search_arg_guards(void **state)
 #define KID_A TEST_KID
 #define KID_B "aabbccddeeff00112233445566778899"
 
-/* Asymmetric shape: pubkey set, der absent; descr decoded; unknown field
- * ignored; requests exact scope keymgmt:use:<kid>. "AQID"={1,2,3}, "BAUG"={4,5,6}. */
+/* The 1.3.1 get record of a generated key pair (OAS 1.3.1 4588-4596): created,
+ * the flag-set type, label, descr, updated, pubkey — every field lands in the
+ * struct; der absent; an unknown field ignored; the request carries the exact
+ * scope keymgmt:use:<kid>. "AQID" = {1,2,3}, "aGVsbG8=" = "hello".
+ * verifies: REQ-KEY-003 */
 static void test_get_asymmetric(void **state)
 {
     (void)state;
@@ -1591,23 +2403,26 @@ static void test_get_asymmetric(void **state)
     assert_non_null(fake);
     push_login(fake, "kg");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"type\":\"ED25519\",\"pubkey\":\"AQID\",\"updated\":100,"
-        "\"descr\":\"BAUG\",\"junk\":\"x\"}"), 0);
+        "{\"created\":1794823000,\"type\":\"ATT,PKEY,ECDH,ExDSA,SECP256R1\","
+        "\"label\":\"k1\",\"descr\":\"aGVsbG8=\",\"updated\":1794823100,"
+        "\"pubkey\":\"AQID\",\"junk\":\"x\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_details *d = NULL;
     assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_OK);
     assert_non_null(d);
-    assert_string_equal(d->type, "ED25519");
-    assert_int_equal((int)d->updated, 100);
+    assert_string_equal(d->type, "ATT,PKEY,ECDH,ExDSA,SECP256R1");
+    assert_non_null(d->label);
+    assert_string_equal(d->label, "k1");
+    assert_int_equal((int)d->created, 1794823000);
+    assert_int_equal((int)d->updated, 1794823100);
     assert_int_equal((int)d->pubkey_len, 3);
     const uint8_t want_pub[] = {1, 2, 3};
     assert_memory_equal(d->pubkey, want_pub, 3);
     assert_null(d->der);
     assert_int_equal((int)d->der_len, 0);
-    assert_int_equal((int)d->descr_len, 3);
-    const uint8_t want_descr[] = {4, 5, 6};
-    assert_memory_equal(d->descr, want_descr, 3);
+    assert_int_equal((int)d->descr_len, 5);
+    assert_memory_equal(d->descr, "hello", 5);
 
     const fake_captured_request *get = fake_transport_request(fake, 2);
     assert_int_equal(get->method, EHEM_HTTP_GET);
@@ -1620,7 +2435,9 @@ static void test_get_asymmetric(void **state)
     fake_transport_free(fake);
 }
 
-/* CERT shape: der set, pubkey absent, no descr. */
+/* A certificate record (CERT,GENERIC_DER — the TLS certificate): der set,
+ * pubkey absent, label and descr present (OAS 1.3.1 4597-4604).
+ * verifies: REQ-KEY-003 */
 static void test_get_cert(void **state)
 {
     (void)state;
@@ -1630,22 +2447,32 @@ static void test_get_cert(void **state)
     assert_non_null(fake);
     push_login(fake, "kgc");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"type\":\"CERT\",\"der\":\"AQID\",\"updated\":200}"), 0);
+        "{\"created\":1794822410,\"type\":\"CERT,GENERIC_DER\","
+        "\"label\":\"TLS Certificate\",\"descr\":\"RE5TOm15LmVuY2UuZG8=\","
+        "\"updated\":1794822410,\"der\":\"MIIB\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_details *d = NULL;
     assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_OK);
-    assert_string_equal(d->type, "CERT");
+    assert_string_equal(d->type, "CERT,GENERIC_DER");
+    assert_string_equal(d->label, "TLS Certificate");
+    assert_int_equal((int)d->created, 1794822410);
     assert_null(d->pubkey);
+    assert_int_equal((int)d->pubkey_len, 0);
     assert_int_equal((int)d->der_len, 3);
-    assert_null(d->descr);
+    assert_int_equal(d->der[0], 0x30);            /* an ASN.1 SEQUENCE */
+    assert_int_equal((int)d->descr_len, 14);
+    assert_memory_equal(d->descr, "DNS:my.ence.do", 14);
 
     ehem_key_details_free(d);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* DER_PKEY shape: der set. */
+/* A private-key DER record (PKEY,GENERIC_DER — the TLS / attestation key):
+ * firmware 1.3.x exports no private key; get returns ONLY the compressed SEC1
+ * point of its EC key as `pubkey` (OAS 1.3.1 437, 4555-4557) — der absent.
+ * verifies: REQ-KEY-003 */
 static void test_get_der_pkey(void **state)
 {
     (void)state;
@@ -1655,21 +2482,29 @@ static void test_get_der_pkey(void **state)
     assert_non_null(fake);
     push_login(fake, "kgd");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"type\":\"DER_PKEY\",\"der\":\"BAUG\",\"updated\":300}"), 0);
+        "{\"created\":1794822400,\"type\":\"PKEY,GENERIC_DER\","
+        "\"label\":\"TLS PrivateKey\",\"updated\":1794822400,"
+        "\"pubkey\":\"AgECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_details *d = NULL;
     assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_OK);
-    assert_string_equal(d->type, "DER_PKEY");
-    assert_null(d->pubkey);
-    assert_int_equal((int)d->der_len, 3);
+    assert_string_equal(d->type, "PKEY,GENERIC_DER");
+    assert_string_equal(d->label, "TLS PrivateKey");
+    assert_int_equal((int)d->pubkey_len, 33);
+    assert_int_equal(d->pubkey[0], 0x02);         /* compressed SEC1 point */
+    assert_null(d->der);
+    assert_int_equal((int)d->der_len, 0);
+    assert_null(d->descr);
 
     ehem_key_details_free(d);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Symmetric shape: neither pubkey nor der — no material at all. */
+/* A symmetric key (ATT,AES256): metadata only — the label and timestamps, no
+ * material (OAS 1.3.1 4605-4612).
+ * verifies: REQ-KEY-003 */
 static void test_get_symmetric(void **state)
 {
     (void)state;
@@ -1679,16 +2514,47 @@ static void test_get_symmetric(void **state)
     assert_non_null(fake);
     push_login(fake, "kgs");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"type\":\"AES256\",\"updated\":400}"), 0);
+        "{\"created\":1794823050,\"type\":\"ATT,AES256\","
+        "\"label\":\"data key\",\"updated\":1794823050}"), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_details *d = NULL;
+    assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_OK);
+    assert_string_equal(d->type, "ATT,AES256");
+    assert_string_equal(d->label, "data key");
+    assert_int_equal((int)d->created, 1794823050);
+    assert_int_equal((int)d->updated, 1794823050);
+    assert_null(d->pubkey);
+    assert_null(d->der);
+    assert_null(d->descr);
+
+    ehem_key_details_free(d);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A minimal reply (type only): every optional field NULL / 0. */
+static void test_get_minimal(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kgmin");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"type\":\"AES256\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_details *d = NULL;
     assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_OK);
     assert_string_equal(d->type, "AES256");
+    assert_null(d->label);
+    assert_int_equal((int)d->created, 0);
+    assert_int_equal((int)d->updated, 0);
     assert_null(d->pubkey);
     assert_null(d->der);
     assert_null(d->descr);
-    assert_int_equal((int)d->updated, 400);
 
     ehem_key_details_free(d);
     ehem_ctx_destroy(ctx);
@@ -1741,6 +2607,33 @@ static void test_get_404_not_found_406_device(void **state)
     assert_null(d);
     assert_int_equal(ehem_last_error(ctx)->http_status, 406);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "operation failed"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* 409 (self-test failure state, not initialised, busy) → EHEM_ERR_STATE;
+ * 500 (out of memory) → EHEM_ERR_DEVICE; each with http_status.
+ * verifies: REQ-KEY-003, REQ-API-013 */
+static void test_get_409_state_500_device(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kg95");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_key_details *d = NULL;
+    assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_ERR_STATE);
+    assert_null(d);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_ERR_DEVICE);
+    assert_null(d);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1834,14 +2727,14 @@ static void test_arg_guards(void **state)
 {
     (void)state;
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(NULL, 0, 0, &page), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_list_all(NULL, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list(NULL, 0, 0, 0, &page), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list_all(NULL, 0, &page), EHEM_ERR_ARG);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     ehem_ctx *ctx = ctx_with(fake);
-    assert_int_equal(ehem_key_list(ctx, 0, 0, NULL), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_list_all(ctx, NULL), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, 0, NULL), EHEM_ERR_ARG);
+    assert_int_equal(ehem_key_list_all(ctx, 0, NULL), EHEM_ERR_ARG);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -1862,19 +2755,29 @@ int main(void)
         cmocka_unit_test(test_list_entry_missing_kid),
         cmocka_unit_test(test_list_401_reacquire_then_success),
         cmocka_unit_test(test_list_403_scope),
-        cmocka_unit_test(test_list_406_device),
+        cmocka_unit_test(test_list_400_device),
+        cmocka_unit_test(test_list_500_device),
         cmocka_unit_test(test_list_409_state),
+        cmocka_unit_test(test_list_envelope_counters),
+        cmocka_unit_test(test_list_flags_and_bounds),
         cmocka_unit_test(test_list_all_multipage_walk),
         cmocka_unit_test(test_list_all_single_page),
+        cmocka_unit_test(test_list_all_invalid_slots),
+        cmocka_unit_test(test_list_all_all_invalid_page),
+        cmocka_unit_test(test_list_all_zero_slots_ends),
         cmocka_unit_test(test_create_minimal),
         cmocka_unit_test(test_create_full_body),
         cmocka_unit_test(test_create_label_too_long),
         cmocka_unit_test(test_create_label_max_ok),
+        cmocka_unit_test(test_limit_macros),
         cmocka_unit_test(test_create_descr_too_long),
         cmocka_unit_test(test_create_descr_max_ok),
         cmocka_unit_test(test_create_label_nonprintable),
         cmocka_unit_test(test_create_400_arg),
         cmocka_unit_test(test_create_406_device),
+        cmocka_unit_test(test_create_409_full),
+        cmocka_unit_test(test_create_raw_mode_and_sha1_body),
+        cmocka_unit_test(test_create_extaid_reserved),
         cmocka_unit_test(test_create_missing_kid),
         cmocka_unit_test(test_create_arg_guards),
         cmocka_unit_test(test_delete_empty_200_ok),
@@ -1891,8 +2794,11 @@ int main(void)
         /* REQ-KEY-008: import. */
         cmocka_unit_test(test_import_minimal),
         cmocka_unit_test(test_import_full_body),
-        cmocka_unit_test(test_import_406_device),
+        cmocka_unit_test(test_import_409_duplicate),
+        cmocka_unit_test(test_import_status_table),
+        cmocka_unit_test(test_import_pubkey_cap),
         cmocka_unit_test(test_import_arg_guards),
+        cmocka_unit_test(test_arg_refusal_clears_detail),
         /* REQ-KEY-009: derive. */
         cmocka_unit_test(test_derive_ext_kid_body),
         cmocka_unit_test(test_derive_pubkey_full_body),
@@ -1901,18 +2807,22 @@ int main(void)
         cmocka_unit_test(test_search_prefix_body),
         cmocka_unit_test(test_search_suffix_body),
         cmocka_unit_test(test_search_substring_body),
-        cmocka_unit_test(test_search_404_empty),
+        cmocka_unit_test(test_search_200_empty),
+        cmocka_unit_test(test_search_404_not_found),
         cmocka_unit_test(test_search_400_arg),
-        cmocka_unit_test(test_search_410_device),
+        cmocka_unit_test(test_search_500_device),
         cmocka_unit_test(test_search_all_walk),
         cmocka_unit_test(test_search_all_no_match),
+        cmocka_unit_test(test_search_pattern_bounds),
         cmocka_unit_test(test_search_arg_guards),
         cmocka_unit_test(test_get_asymmetric),
         cmocka_unit_test(test_get_cert),
         cmocka_unit_test(test_get_der_pkey),
         cmocka_unit_test(test_get_symmetric),
+        cmocka_unit_test(test_get_minimal),
         cmocka_unit_test(test_get_missing_type),
         cmocka_unit_test(test_get_404_not_found_406_device),
+        cmocka_unit_test(test_get_409_state_500_device),
         cmocka_unit_test(test_get_403_scope),
         cmocka_unit_test(test_get_per_kid_scope_cache),
         cmocka_unit_test(test_get_arg_guards),

@@ -92,24 +92,48 @@ tokens (study item get-scope).
       acquire two cache entries, a repeat get reuses its entry (unit test
       asserting token-request count). — test_get_per_kid_scope_cache
       (7 requests: login+get, cache-hit get, login+get; scopes decoded).
-- [ ] Rev 2, unit (fake transport): 1.3.1 fixtures parse — an asymmetric
+- [x] Rev 2, unit (fake transport): 1.3.1 fixtures parse — an asymmetric
       key (`ATT,PKEY,ECDH,ExDSA,SECP256R1` with label, descr, created,
       updated, pubkey), a `CERT,GENERIC_DER` record (`der`, no `pubkey`), a
       `PKEY,GENERIC_DER` record (`pubkey` only, no `der`) and a symmetric
       key (`ATT,AES256` with a label, no material) — with every field in the
       struct, absent fields NULL / 0; a missing `type` →
       `EHEM_ERR_PROTOCOL`; `_free` NULL-safe; ASan / LSan clean.
-- [ ] Rev 2, unit: malformed kid → `EHEM_ERR_ARG` without any transport
+      — 2026-11-27 (STEP-M14-100): tests/unit/test_keymgmt.c
+      `test_get_asymmetric` (the OAS 4588-4596 shape: type, label `k1`,
+      created / updated, descr `hello`, 3-byte pubkey, der NULL, an unknown
+      field ignored, scope `keymgmt:use:<kid>`), `test_get_cert`
+      (`CERT,GENERIC_DER`, label, descr `DNS:my.ence.do`, der starting 0x30,
+      pubkey NULL / 0), `test_get_der_pkey` (`PKEY,GENERIC_DER`, a 33-byte
+      pubkey starting 0x02, der NULL / 0, descr NULL), `test_get_symmetric`
+      (`ATT,AES256`, label `data key`, timestamps, no material), new
+      `test_get_minimal` (type only → label NULL, created / updated 0, no
+      material), `test_get_missing_type` (PROTOCOL), `test_free_null_safe`;
+      `./dev test asan` 40/40. Mutation (the 1.x parse without label /
+      created): the four shape tests fail.
+- [x] Rev 2, unit: malformed kid → `EHEM_ERR_ARG` without any transport
       call; 404 → `EHEM_ERR_NOT_FOUND`, 406 → `EHEM_ERR_DEVICE`, 409 →
       `EHEM_ERR_STATE`, 500 → `EHEM_ERR_DEVICE`, 403 →
       `EHEM_ERR_SCOPE_DENIED`, each with `http_status` set.
-- [ ] Rev 2, live on the virtual HEM: get of a created `EHEMTEST` ED25519
+      — 2026-11-27 (STEP-M14-100): test_keymgmt `test_get_arg_guards`
+      (short, 33 chars, NULL ctx / kid / out → ARG, 0 requests),
+      `test_get_404_not_found_406_device` (404 → NOT_FOUND / 404, 406 →
+      DEVICE / 406), new `test_get_409_state_500_device` (409 → STATE /
+      409, 500 → DEVICE / 500), `test_get_403_scope` (SCOPE_DENIED / 403).
+- [x] Rev 2, live on the virtual HEM: get of a created `EHEMTEST` ED25519
       key with a 4-byte descr returns `type` `ATT,PKEY,ExDSA,ED25519`, the
       created label, the descr bytes, `created` and `updated` present and
       equal to the list entry's, and a 32-byte `pubkey`; `der` NULL; a get
       of an unknown well-formed KID → `EHEM_ERR_NOT_FOUND` with
       http_status 404; cleanup per REQ-TEST-003.
-- [ ] Rev 2, live: a read-only get of the module's private-key DER record
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`, alone under the hem.lock
+      (10:17Z, again 10:18Z) and in the full run: test_keymgmt_get_live
+      `test_get_and_scope_probe` — type `ATT,PKEY,ExDSA,ED25519` (classified
+      ED25519, modes EXDSA, roles ATT | PKEY), the label, descr 11 22 33 44,
+      created = updated = the list entry's, a 32-byte pubkey (= the
+      classifier's `pubkey_len`), der NULL; an unknown KID
+      `00112233…eeff` → NOT_FOUND / 404; the key deleted in the teardown.
+- [x] Rev 2, live: a read-only get of the module's private-key DER record
       (`type` carrying `PKEY` and `GENERIC_DER` — `ATT,PKEY,GENERIC_DER` on
       the virtual HEM of 2026-11-26, `PKEY,GENERIC_DER` when imported, OAS
       11241) returns a `pubkey` that is a compressed SEC1 point (first byte
@@ -119,9 +143,19 @@ tokens (study item get-scope).
       list walk, no kid or label pinned (REQ-TEST-009), nothing modified
       (REQ-TEST-003); when the module holds no such record the case is
       recorded as not applicable.
-- [ ] Rev 2, live: `keymgmt:get` and `keymgmt:gen` bearers are each
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`: test_keymgmt_get_live
+      `test_get_der_records_read_only` — the list walk found an
+      `ATT,PKEY,GENERIC_DER` record (get type equal) → a 33-byte `pubkey`
+      starting 0x02, der NULL; and a `CERT,GENERIC_DER` record → a 643-byte
+      `der` starting 0x30, pubkey NULL; neither record modified (the store
+      held the same two system records after the runs).
+- [x] Rev 2, live: `keymgmt:get` and `keymgmt:gen` bearers are each
       accepted (200) by the get endpoint through the internal request path,
       as OAS 4563 states (the probe asserts instead of only printing).
+      — 2026-11-27 (STEP-M14-100), `v1.3.1-sim`: test_keymgmt_get_live
+      `probe_scope` asserts `EHEM_OK` and the record's `type`
+      (`ATT,PKEY,ExDSA,ED25519`) for `keymgmt:get` and for `keymgmt:gen`
+      (both "EHEM_OK (HTTP 200)").
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Parses all four documented response shapes (asymmetric / CERT /
