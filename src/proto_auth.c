@@ -1327,6 +1327,29 @@ ehem_rc ehem_master_secret_from_mnemonic(ehem_ctx *ctx, const char *words,
 /* -------------------------------------------------------------------------- */
 
 #define AUTH_INIT_PATH "/api/auth/init"
+#define AUTH_STATUS_PATH "/api/system/status"
+
+/* The cfg strings the device cuts silently to its stored size (OAS 1.3.1
+ * 9576-9605): refused locally instead (a cut host name is a wrong TLS name). */
+#define INIT_USER_MAX      63
+#define INIT_EMAIL_MAX     63
+#define INIT_HOSTNAME_MAX  55
+#define INIT_ORIGIN_MAX   127
+
+/* cfg.policy names in bit order (OAS 1.3.1 380-384, 9658-9664) — the shared
+ * EHEM_POLICY_* bits of <ehem/system.h>. */
+static const struct {
+    unsigned    bit;
+    const char *name;
+} init_policy[] = {
+    { EHEM_POLICY_RAW_ECDH_ENABLED, "raw_ecdh_enabled" },
+    { EHEM_POLICY_PUBKEY_IN_SEARCH, "pubkey_in_search" },
+    { EHEM_POLICY_PUBKEY_IN_LIST,   "pubkey_in_list"   },
+};
+#define INIT_POLICY_COUNT (sizeof init_policy / sizeof init_policy[0])
+#define INIT_POLICY_KNOWN (EHEM_POLICY_RAW_ECDH_ENABLED | \
+                           EHEM_POLICY_PUBKEY_IN_SEARCH | \
+                           EHEM_POLICY_PUBKEY_IN_LIST)
 
 void ehem_init_params_init(ehem_init_params *params)
 {
@@ -1337,34 +1360,156 @@ void ehem_init_params_init(ehem_init_params *params)
     params->abi_size = sizeof *params;
 }
 
-/*
- * The init endpoints' precondition codes, explained in the detail. The rc is
- * the device table's (REQ-API-013): 403 here is "RTC not set", not a scope
- * failure — EHEM_ERR_DEVICE "device RTC not set" (the table's RTC row; set
- * again here for clarity); 409 → EHEM_ERR_STATE, 400 → EHEM_ERR_ARG, 406 →
- * EHEM_ERR_DEVICE, 401 → EHEM_ERR_AUTH_FAILED. The 1.3.1 causes behind each
- * status are REQ-AUTH-011's (STEP-M14-140).
- */
-static ehem_rc init_explain(ehem_ctx *ctx, ehem_rc rc, const char *leg)
+/* The PPA storage modes (OAS 1.3.1 9626-9633): Disk0 hidden / read-only /
+ * writable (0x0 / 0x1 / 0x3) with Disk1 CTR or XTS (0x5 / 0xA). */
+static bool init_storage_mode_ok(int mode)
 {
-    long st = ehem_last_error(ctx)->http_status;
-    const char *why;
-
-    switch (st) {
-    case 403: why = "device RTC not set - run a check-in first"; rc = EHEM_ERR_DEVICE; break;
-    case 406: why = "device already initialised - wipe it first"; break;
-    case 409: why = "device self-test state is not 0 (fls_state)"; break;
-    case 400: why = "cfg rejected - a field is missing or failed validation"; break;
-    case 401: why = "init JWT rejected (signature or jti)"; break;
-    default:  return rc;
+    switch (mode) {
+    case 80: case 81: case 83: case 160: case 161: case 163:
+        return true;
+    default:
+        return false;
     }
-    return ehem_ctx_fail(ctx, rc, st, NULL, AUTH_INIT_PATH " %s: HTTP %ld - %s",
-                         leg, st, why);
 }
 
-/* The cfg block in the Manager's field order (build.js:709-725). All 13
- * mask fields are always present; gen_csr/ctx are optional to the firmware
- * but sent for determinism. */
+/* A cfg string the device would cut silently → EHEM_ERR_ARG, no I/O. */
+static ehem_rc init_check_len(ehem_ctx *ctx, const char *field, const char *v,
+                              size_t max)
+{
+    size_t n = strlen(v);
+    if (n <= max) {
+        return EHEM_OK;
+    }
+    return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL, AUTH_INIT_PATH
+                         ": %s is %lu bytes, over the device's %lu (it would "
+                         "cut it silently)", field, (unsigned long)n,
+                         (unsigned long)max);
+}
+
+/*
+ * The cause of an init 409 (already initialised, busy, or a self-test failure
+ * state — OAS 1.3.1 909-911, 1038-1040), read from ONE unauthenticated
+ * GET /api/system/status in REQ-AUTH-011's order: `inited` absent → the
+ * device is initialised (OAS 10013-10016); `format` present and not "done" →
+ * a disk format is running (OAS 10063-10069); fls_state != 0 → a self-test
+ * failure state; otherwise, or when the read fails, the three-way text. The
+ * read's own outcome is discarded: the caller records the 409.
+ * Firmware 1.3.1 formats only an INITIALISED device (after the init reply,
+ * Firmware/src/api_auth.c:1190, or a token-authenticated storage change,
+ * api_system.c:2460) and refuses a wipe while the format runs, so the format
+ * it reports comes with `inited` absent: that detail names both (the init
+ * whose reply was lost, retried). `inited:false` with a running format —
+ * REQ-AUTH-011's "busy formatting" cause — is not produced by 1.3.1; the
+ * branch stays for the REQ's order.
+ */
+static void init_409_cause(ehem_ctx *ctx, char *why, size_t cap)
+{
+    ehem_json *st = NULL;
+    const char *format = NULL;
+    int64_t fls = 0;
+    bool formatting;
+
+    snprintf(why, cap, "%s",
+             "already initialised, busy, or in a self-test failure state");
+    if (ehem_proto_request_json(ctx, EHEM_HTTP_GET, AUTH_STATUS_PATH, NULL,
+                                NULL, EHEM_TLS_REQ_DEFAULT, &st) != EHEM_OK) {
+        return;
+    }
+    formatting = ehem_json_get_string(st, "format", &format) &&
+                 strcmp(format, "done") != 0;
+    if (!ehem_json_has(st, "inited")) {
+        snprintf(why, cap, "%s", formatting
+                 ? "device already initialised; its disks are still being "
+                   "formatted - poll ehem_system_status until format is done"
+                 : "device already initialised");
+    } else if (formatting) {
+        snprintf(why, cap, "%s", "busy formatting the disks - poll "
+                 "ehem_system_status until format is done");
+    } else if (ehem_json_get_int64(st, "fls_state", &fls) && fls != 0) {
+        snprintf(why, cap, "self-test failure state (fls_state 0x%02lx)",
+                 (unsigned long)fls);
+    }
+    ehem_json_free(st);
+}
+
+/*
+ * The init endpoints' statuses, explained in the detail (REQ-AUTH-011 rev 4).
+ * `st` is the status of the leg's own reply (0 when the failure came from
+ * elsewhere — transport, precheck). The rc is the device table's
+ * (REQ-API-013): 403 → EHEM_ERR_DEVICE "RTC not set" (the table's RTC row of
+ * /api/auth/init, set again here for clarity), 409 → EHEM_ERR_STATE (cause
+ * named by one status probe), 400 → EHEM_ERR_ARG, 406 / 500 →
+ * EHEM_ERR_DEVICE, 401 → EHEM_ERR_AUTH_FAILED. The 400 / 401 / 406 texts are
+ * the commit's: the challenge GET answers 400 / 401 only from its dispatcher
+ * (a folded header line or a long Origin, an Authorization header — OAS
+ * 877-881, 897-902; the SDK sends none of them) and 406 not at all, so there
+ * the table's rc and detail stand. A 500 means "may be initialised" only on
+ * the commit (OAS 1045-1054); a challenge 500 is a challenge that could not
+ * be built (OAS 914-916 — the GET checks "already initialised" first, OAS
+ * 863-864).
+ * implements: REQ-AUTH-011 (the 409 probe, the 406 / 500 / 403 / 401 / 400
+ *             details)
+ */
+static ehem_rc init_explain(ehem_ctx *ctx, ehem_rc rc, long st, bool commit)
+{
+    char why[160];
+
+    switch (st) {
+    case 403:
+        rc = EHEM_ERR_DEVICE;
+        snprintf(why, sizeof why, "%s",
+                 "device RTC not set - run a check-in first");
+        break;
+    case 409:
+        init_409_cause(ctx, why, sizeof why);
+        break;
+    case 500:
+        snprintf(why, sizeof why, "%s", commit
+                 ? "the device may already be initialised - check "
+                   "ehem_system_status before retrying"
+                 : "the challenge could not be built - retry");
+        break;
+    case 406:
+    case 401:
+    case 400:
+        if (!commit) {
+            return rc;              /* the table's detail stands */
+        }
+        snprintf(why, sizeof why, "%s",
+                 st == 406 ? "writing the configuration failed; the device "
+                             "stays uninitialised - retry with a new challenge"
+                 : st == 401 ? "init JWT rejected (signature or jti)"
+                 : "cfg rejected - a field is missing or failed validation");
+        break;
+    default:
+        return rc;
+    }
+    return ehem_ctx_fail(ctx, rc, st, NULL, AUTH_INIT_PATH " %s: HTTP %ld - %s",
+                         commit ? "commit" : "challenge", st, why);
+}
+
+/* cfg.policy: the set names in bit order; nothing for 0 (all off). */
+static bool init_add_policy(ehem_json *cfg, unsigned policy)
+{
+    const char *names[INIT_POLICY_COUNT];
+    size_t i, n = 0;
+
+    if (policy == 0u) {
+        return true;
+    }
+    for (i = 0; i < INIT_POLICY_COUNT; i++) {
+        if ((policy & init_policy[i].bit) != 0u) {
+            names[n++] = init_policy[i].name;
+        }
+    }
+    return ehem_json_add_string_array(cfg, "policy", names, n);
+}
+
+/* The cfg block in the Manager's field order (build.js:709-725): the nine
+ * fields every 1.3.x build requires and the four a PPA requires are always
+ * present; gen_csr / ctx are optional to the firmware but sent for
+ * determinism; `policy` only when set. cc_mode is deliberately never sent
+ * (absent = 0 = CC mode, REQ-AUTH-011 rev 4, D9). */
 static bool init_add_cfg(ehem_json *root, const ehem_init_params *p,
                          const char *master_b64, const char *user_b64)
 {
@@ -1386,7 +1531,8 @@ static bool init_add_cfg(ehem_json *root, const ehem_init_params *p,
            ehem_json_add_bool  (cfg, "allow_keysearch", p->no_allow_keysearch == 0) &&
            ehem_json_add_string(cfg, "origin", p->origin != NULL ? p->origin : "*") &&
            ehem_json_add_int64 (cfg, "ctx", p->ctx_id) &&
-           ehem_json_add_bool  (cfg, "gen_csr", p->gen_csr != 0);
+           ehem_json_add_bool  (cfg, "gen_csr", p->gen_csr != 0) &&
+           init_add_policy(cfg, p->policy);
 }
 
 /* The commit body {"init":"<jwt>"}: the signed init JWT is a single-use
@@ -1410,6 +1556,9 @@ static char *build_init_body(const char *jwt)
     return body;
 }
 
+/* implements: REQ-AUTH-011 (rev 4: the policy bitmask, cc_mode unsent, the
+ *             cfg length / enum checks, the leg statuses explained, a 200
+ *             without token = EHEM_OK with no cache seed) */
 ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
                          ehem_init_info **out)
 {
@@ -1417,7 +1566,9 @@ ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
     ehem_json *challenge = NULL;
     ehem_json *payload = NULL;
     ehem_json *result = NULL;
-    const char *eid, *spk, *jti, *token, *s;
+    const char *eid, *spk, *jti, *s;
+    const char *token = NULL;
+    long status = 0;
     int64_t exp, now;
     uint8_t peer_pub[EHEM_X25519_KEYSIZE];
     uint8_t seed[EHEM_X25519_KEYSIZE];
@@ -1453,9 +1604,32 @@ ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
                              ": passphrase, master_secret, user, email, hostname "
                              "and ip are required");
     }
-    if (p.storage_mode <= 0 || p.storage_disk0size <= 0) {
+    if (!init_storage_mode_ok(p.storage_mode)) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL, AUTH_INIT_PATH
-                             ": storage_mode and storage_disk0size must be positive");
+                             ": storage_mode %d is not one of 80, 81, 83, 160, "
+                             "161, 163", p.storage_mode);
+    }
+    if (p.storage_disk0size <= 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL, AUTH_INIT_PATH
+                             ": storage_disk0size (sectors) must be positive");
+    }
+    rc = init_check_len(ctx, "user", p.user, INIT_USER_MAX);
+    if (rc == EHEM_OK) {
+        rc = init_check_len(ctx, "email", p.email, INIT_EMAIL_MAX);
+    }
+    if (rc == EHEM_OK) {
+        rc = init_check_len(ctx, "hostname", p.hostname, INIT_HOSTNAME_MAX);
+    }
+    if (rc == EHEM_OK && p.origin != NULL) {
+        rc = init_check_len(ctx, "origin", p.origin, INIT_ORIGIN_MAX);
+    }
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    if ((p.policy & ~(unsigned)INIT_POLICY_KNOWN) != 0u) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL, AUTH_INIT_PATH
+                             ": policy has unknown bits 0x%x (EHEM_POLICY_* "
+                             "only)", p.policy & ~(unsigned)INIT_POLICY_KNOWN);
     }
     rc = ehem_global_init();
     if (rc != EHEM_OK) {
@@ -1463,12 +1637,13 @@ ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
                              AUTH_INIT_PATH ": process-global init failed");
     }
 
-    /* 1. The challenge (unauthenticated). Preconditions surface as 403/406/409
+    /* 1. The challenge (unauthenticated). Preconditions surface as 403 / 409
      *    — explained, never auto-recovered: an init is a deliberate act. */
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, AUTH_INIT_PATH,
-                                 NULL, NULL, EHEM_TLS_REQ_DEFAULT, &challenge);
+    rc = ehem_proto_request_json_status(ctx, EHEM_HTTP_GET, AUTH_INIT_PATH,
+                                        NULL, NULL, EHEM_TLS_REQ_DEFAULT, 0u,
+                                        &challenge, &status);
     if (rc != EHEM_OK) {
-        return init_explain(ctx, rc, "challenge");
+        return init_explain(ctx, rc, status, false);
     }
     if (!ehem_json_get_string(challenge, "eid", &eid) ||
         !ehem_json_get_string(challenge, "spk", &spk) ||
@@ -1545,25 +1720,29 @@ ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     /* The reply carries the system:config bearer (REQ-API-014). */
-    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, AUTH_INIT_PATH,
-                                       body, NULL, EHEM_TLS_REQ_DEFAULT,
-                                       EHEM_PROTO_SECRET, &result);
+    rc = ehem_proto_request_json_status(ctx, EHEM_HTTP_POST, AUTH_INIT_PATH,
+                                        body, NULL, EHEM_TLS_REQ_DEFAULT,
+                                        EHEM_PROTO_SECRET, &result, &status);
     ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
-        return init_explain(ctx, rc, "commit");
+        return init_explain(ctx, rc, status, true);
     }
-    if (!ehem_json_get_string(result, "token", &token) ||
-        !ehem_json_get_string(result, "instanceid", &s)) {
+    /* Only instanceid is required (OAS 1.3.1 9671-9697): a 200 without token
+     * (the device could not build one) is an initialised device. */
+    if (!ehem_json_get_string(result, "instanceid", &s)) {
         ehem_json_free_secret(result);
         return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL, AUTH_INIT_PATH
-                             ": init reply lacks token/instanceid");
+                             ": init reply lacks instanceid");
+    }
+    if (ehem_json_get_string(result, "token", &token) && token[0] == '\0') {
+        token = NULL;
     }
 
     /* 5. The device is personalised: this context now holds the user session
-     *    (lazy passphrase login, retention rule applies) with the returned
-     *    system:config bearer already cached. */
+     *    (lazy passphrase login, retention rule applies), with the returned
+     *    system:config bearer cached when the reply carried one. */
     rc = ehem_login(ctx, p.passphrase);
-    if (rc == EHEM_OK) {
+    if (rc == EHEM_OK && token != NULL) {
         rc = ehem_auth_cache_seed(ctx, "system:config", token);
     }
     if (rc != EHEM_OK) {

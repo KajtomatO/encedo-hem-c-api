@@ -211,10 +211,22 @@ bool ehem_json_add_uint53(ehem_json *obj, const char *key, uint64_t val);
 ehem_json *ehem_json_add_object(ehem_json *obj, const char *key);
 
 /*
+ * Add a JSON array of the `n` strings `vals` (in that order) under `key` —
+ * always an array, also for one string or none ([]). This is the wire form
+ * of the device policy set at personalisation (cfg.policy of POST
+ * /api/auth/init, OAS 1.3.1 9658-9664: a lone JSON string there is a 400).
+ * Returns false on a NULL `obj` / `key`, a NULL `vals` with n > 0, a NULL
+ * element, or an allocation failure — `obj` is unchanged then.
+ */
+bool ehem_json_add_string_array(ehem_json *obj, const char *key,
+                                const char *const *vals, size_t n);
+
+/*
  * Add `list` — one or more words separated by single ASCII spaces — under
  * `key`: one word as a JSON string (byte-identical to ehem_json_add_string),
- * several as a JSON array of strings in the list's order (the only array
- * builder here; an array of objects is not built yet). This is the wire
+ * several as a JSON array of strings in the list's order (with
+ * ehem_json_add_string_array the only array builders here; an array of
+ * objects is not built yet). This is the wire
  * form of a requested scope set (REQ-AUTH-014: the eJWT `scope` claim of
  * POST /api/auth/token and the `scope` member of POST
  * /api/auth/ext/request). An empty word (a leading, trailing or double

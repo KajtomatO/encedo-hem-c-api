@@ -660,6 +660,35 @@ ehem_json *ehem_json_add_object(ehem_json *obj, const char *key)
     return cJSON_AddObjectToObject(obj, key);
 }
 
+/* implements: REQ-AUTH-011 (the cfg.policy array of the init JWT) */
+bool ehem_json_add_string_array(ehem_json *obj, const char *key,
+                                const char *const *vals, size_t n)
+{
+    cJSON *arr;
+    size_t i;
+
+    if (obj == NULL || key == NULL || (vals == NULL && n > 0)) {
+        return false;
+    }
+    arr = cJSON_CreateArray();
+    if (arr == NULL) {
+        return false;
+    }
+    for (i = 0; i < n; i++) {
+        cJSON *item = (vals[i] != NULL) ? cJSON_CreateString(vals[i]) : NULL;
+        if (item == NULL || !cJSON_AddItemToArray(arr, item)) {
+            cJSON_Delete(item);      /* NULL-safe */
+            cJSON_Delete(arr);
+            return false;
+        }
+    }
+    if (!cJSON_AddItemToObject(obj, key, arr)) {
+        cJSON_Delete(arr);           /* `obj` stays as it was */
+        return false;
+    }
+    return true;
+}
+
 /* implements: REQ-AUTH-014 (the wire form of a scope set: one value → a JSON
  *             string, the 1.x bytes; more → a JSON array in the caller's
  *             order) */

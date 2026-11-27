@@ -6,11 +6,30 @@
  *           MASTER-signed init JWT → POST sequence; the posted JWT carries the
  *           full eJWT header the firmware requires (alg + ecdh — what the
  *           Manager really sends), the claims jti / aud / exp = the
- *           challenge's / iat / iss = master public key / cfg with all 13
- *           mandatory fields and the Manager defaults, and an HMAC-SHA256 tag
- *           the test recomputes from ECDH(master, spk); the returned
- *           system:config bearer is cached and the passphrase session is in
- *           place; 403/406/409/400/401 mapped with an explaining detail;
+ *           challenge's / iat / iss = master public key / cfg with the 13
+ *           fields the SDK always sends and the Manager defaults, and an
+ *           HMAC-SHA256 tag the test recomputes from ECDH(master, spk); the
+ *           returned system:config bearer is cached and the passphrase
+ *           session is in place; rev 4 (firmware 1.3.1): cfg.policy from the
+ *           EHEM_POLICY_* bits as an array in bit order, no member for 0, an
+ *           unknown bit → EHEM_ERR_ARG with zero requests; cfg.cc_mode never
+ *           sent; user / email > 63, hostname > 55, origin > 127 bytes and a
+ *           storage_mode outside 80/81/83/160/161/163 → EHEM_ERR_ARG with zero
+ *           requests, the bounds and the six modes accepted and sent as
+ *           given; 403 → EHEM_ERR_DEVICE "device RTC not set", 409 →
+ *           EHEM_ERR_STATE and exactly ONE unauthenticated
+ *           GET /api/system/status naming the cause (already initialised —
+ *           with the running disk format when the status shows one — / busy
+ *           formatting / self-test failure / the three-way text), 406 →
+ *           EHEM_ERR_DEVICE with the retryable-write detail, 500 →
+ *           EHEM_ERR_DEVICE "may already be initialised" (commit) / "could
+ *           not be built" (challenge), 401 → EHEM_ERR_AUTH_FAILED, 400 →
+ *           EHEM_ERR_ARG with http_status 400 — on both legs (the challenge's
+ *           dispatcher 400 / 401 with the table's detail); policy unread for
+ *           a caller whose abi_size predates it; a 200 without token →
+ *           EHEM_OK with no cache entry (the next
+ *           ensure_token runs a login exchange); a reply without instanceid →
+ *           EHEM_ERR_PROTOCOL; a base64 DER csr returned byte-exact;
  *           REQ-AUTH-003 + REQ-API-013: 403 on either init leg →
  *           EHEM_ERR_DEVICE "device RTC not set", 409 → EHEM_ERR_STATE, 400
  *           → EHEM_ERR_ARG — the 2.0 device table;
@@ -27,6 +46,7 @@
 
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
+#include "ehem/system.h"      /* EHEM_POLICY_* */
 #include "proto_auth.h"       /* internal: ensure-token + clock/KDF seams */
 #include "ejwt.h"             /* internal: base64 codecs */
 #include "json.h"             /* internal: inspect the posted body */
@@ -42,6 +62,54 @@
 #define INIT_CHALLENGE_JSON \
     "{\"exp\":2000000000,\"spk\":\"" EJWT_FX_SPK "\",\"jti\":\"" EJWT_FX_JTI "\"," \
     "\"genuine\":\"GENUINE-CHALLENGE\",\"eid\":\"" EJWT_FX_EID "\"}"
+
+/* The login challenge (GET /api/auth/token) for the passphrase session the
+ * init leaves behind. */
+#define LOGIN_CHALLENGE_JSON \
+    "{\"eid\":\"" EJWT_FX_EID "\",\"spk\":\"" EJWT_FX_SPK "\"," \
+    "\"jti\":\"" EJWT_FX_JTI "\",\"exp\":2000000000,\"lbl\":\"alice\"}"
+
+/* A minimal successful init reply (token-less forms are built per test). */
+#define INIT_REPLY_MIN "{\"instanceid\":\"uuid-min\",\"token\":\"hdr.e30.sig\"}"
+
+/* GET /api/system/status replies for the 409 probe (OAS 1.3.1 9998-10090):
+ * an initialised device omits `inited`; an uninitialised one sends
+ * "inited":false. STATUS_INITED is what firmware 1.3.1 shows right after an
+ * init (the PPA formats its disks only once initialised); STATUS_FORMATTING
+ * (`inited:false` with a running format) is REQ-AUTH-011's busy cause, which
+ * 1.3.1 does not produce — kept for the REQ's order. */
+#define STATUS_INITED \
+    "{\"ctx\":0,\"uptime\":100,\"temp\":31,\"fls_state\":0,\"cc_mode\":0," \
+    "\"format\":\"status3\"}"
+#define STATUS_INITED_DONE \
+    "{\"ctx\":0,\"uptime\":100,\"temp\":31,\"fls_state\":0,\"cc_mode\":0," \
+    "\"format\":\"done\"}"
+#define STATUS_INITED_IDLE \
+    "{\"ctx\":0,\"uptime\":100,\"temp\":31,\"fls_state\":0,\"cc_mode\":0}"
+#define STATUS_FORMATTING \
+    "{\"inited\":false,\"ctx\":0,\"uptime\":100,\"temp\":31,\"fls_state\":0," \
+    "\"cc_mode\":0,\"format\":\"status3\"}"
+#define STATUS_FLS \
+    "{\"inited\":false,\"ctx\":0,\"uptime\":100,\"temp\":31,\"fls_state\":4," \
+    "\"cc_mode\":0}"
+#define STATUS_PLAIN \
+    "{\"inited\":false,\"ctx\":0,\"uptime\":100,\"temp\":31,\"fls_state\":0," \
+    "\"cc_mode\":0,\"format\":\"done\"}"
+
+#define THREE_WAY "already initialised, busy, or in a self-test failure state"
+
+/* A base64 DER PKCS#10 (version 0) CSR — the OAS 1.3.1 example of the
+ * AuthInitReply `csr` (OAS 1000): 384 bytes of DER, no PEM armour. */
+#define CSR_B64 \
+    "MIIBfDCCASECAQAwdDELMAkGA1UEBhMCVUsxFzAVBgNVBAoMDkVuY2VkbyBMaW1pdGVkMRIw" \
+    "EAYDVQQLDAlFbmNlZG9LZXkxFzAVBgNVBAMMDmVwYTExNy5lbmNlLmRvMR8wHQYJKoZIhvcN" \
+    "AQkBFhB1c2VyQGV4YW1wbGUuY29tMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEoCxBQJZb" \
+    "aCb/JbazieQvv9+L4la4kj2Gkt5Z/L2qJOHczLVMoyGhRBTuFYiWS6t0dQxrSLcFuX97C0kk" \
+    "AA9586BLMEkGCSqGSIb3DQEJDjE8MDowGQYDVR0RBBIwEIIOZXBhMTE3LmVuY2UuZG8wHQYD" \
+    "VR0OBBYEFAVrffX+4vck1dWPck6mGCBxonnAMAoGCCqGSM49BAMCA0kAMEYCIQDFRMqlP6jv" \
+    "KH895BZJxYyUz0ZY6cJpu7lj0JWog8GqowIhALdVI4Sq96/IA+A4c8t8kSuORlhVs7BilC2U" \
+    "dnLxmJFV"
+#define CSR_DER_LEN 384
 
 static const uint8_t MASTER[EHEM_MASTER_SECRET_SIZE] = {
      1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15, 16,
@@ -109,6 +177,49 @@ static void split_jwt(const char *jwt, char *h, size_t hcap,
     strcpy(s, d2 + 1);
 }
 
+/* The claims of the init JWT posted as request `i` (the caller frees them;
+ * the cfg is ehem_json_get(claims, "cfg")). */
+static ehem_json *posted_claims(ehem_transport *fake, size_t i)
+{
+    static char h[256], pl[4096], sig[128];
+    static uint8_t plbuf[4096];
+    const fake_captured_request *post = fake_transport_request(fake, i);
+    const char *jwt = NULL;
+    ehem_json *body, *claims;
+    size_t pn;
+
+    assert_non_null(post);
+    assert_int_equal(post->method, EHEM_HTTP_POST);
+    assert_string_equal(post->path, "/api/auth/init");
+    body = ehem_json_parse((const char *)post->body, post->body_len);
+    assert_non_null(body);
+    assert_true(ehem_json_get_string(body, "init", &jwt));
+    split_jwt(jwt, h, sizeof h, pl, sizeof pl, sig, sizeof sig);
+    ehem_json_free(body);
+    pn = ehem_b64url_decode(pl, strlen(pl), plbuf, sizeof plbuf);
+    assert_int_not_equal(pn, (size_t)-1);
+    claims = ehem_json_parse((const char *)plbuf, pn);
+    assert_non_null(claims);
+    assert_non_null(ehem_json_get(claims, "cfg"));
+    return claims;
+}
+
+/* Queue a challenge and the commit's reply. */
+static void push_init(ehem_transport *fake, long status, const char *reply)
+{
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  INIT_CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status, reply), 0);
+}
+
+static void expect_detail(const ehem_ctx *ctx, const char *needle)
+{
+    const char *m = ehem_last_error(ctx)->message;
+    if (m == NULL || strstr(m, needle) == NULL) {
+        fail_msg("detail '%s' lacks '%s'", m != NULL ? m : "(null)", needle);
+    }
+}
+
 /* The full happy path: the exact JWT the Manager would have built. */
 static void test_init_full(void **state)
 {
@@ -117,11 +228,11 @@ static void test_init_full(void **state)
 
     char token[256];
     make_token(token, sizeof token, "init");
-    char reply[512];
+    char reply[1200];
     snprintf(reply, sizeof reply,
              "{\"reboot_required\":true,\"instanceid\":\"uuid-init-1\","
-             "\"token\":\"%s\",\"csr\":\"-----BEGIN CERTIFICATE REQUEST-----\\nMIIB\\n"
-             "-----END CERTIFICATE REQUEST-----\",\"genuine\":\"GEN-2\"}", token);
+             "\"token\":\"%s\",\"csr\":\"" CSR_B64 "\",\"genuine\":\"GEN-2\"}",
+             token);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
@@ -136,8 +247,16 @@ static void test_init_full(void **state)
     assert_non_null(info);
     assert_true(info->reboot_required);
     assert_string_equal(info->instanceid, "uuid-init-1");
+    /* The csr is base64 DER, passed through byte-exact (no PEM armour). */
     assert_non_null(info->csr);
-    assert_non_null(strstr(info->csr, "BEGIN CERTIFICATE REQUEST"));
+    assert_string_equal(info->csr, CSR_B64);
+    {
+        uint8_t der[512];
+        size_t dn = ehem_b64_std_decode(info->csr, strlen(info->csr), der, sizeof der);
+        assert_int_equal(dn, CSR_DER_LEN);
+        assert_int_equal(der[0], 0x30);                    /* SEQUENCE */
+        assert_int_equal(4 + (((size_t)der[2] << 8) | der[3]), CSR_DER_LEN);
+    }
     assert_string_equal(info->genuine, "GEN-2");
     assert_int_equal((int)fake_transport_request_count(fake), 2);
 
@@ -219,6 +338,9 @@ static void test_init_full(void **state)
     assert_true(ehem_json_get_string(cfg, "origin", &s));        assert_string_equal(s, "*");
     assert_true(ehem_json_get_int64(cfg, "ctx", &n64));          assert_true(n64 == 0);
     assert_true(ehem_json_get_bool(cfg, "gen_csr", &b));         assert_true(b);
+    /* policy 0 → no member; cc_mode is never sent (D9). */
+    assert_false(ehem_json_has(cfg, "policy"));
+    assert_false(ehem_json_has(cfg, "cc_mode"));
 
     /* Tag: HMAC-SHA256 over "<header>.<payload>" keyed with ECDH(master, spk). */
     uint8_t spk[32], shared[32], mac[32];
@@ -274,15 +396,7 @@ static void test_init_defaults_and_optional(void **state)
     p.ctx_id  = 7;
     assert_int_equal(ehem_device_init(ctx, &p, NULL), EHEM_OK);    /* NULL out */
 
-    const fake_captured_request *post = fake_transport_request(fake, 1);
-    ehem_json *body = ehem_json_parse((const char *)post->body, post->body_len);
-    const char *jwt = NULL;
-    assert_true(ehem_json_get_string(body, "init", &jwt));
-    static char h[256], pl[2048], sig[128];
-    split_jwt(jwt, h, sizeof h, pl, sizeof pl, sig, sizeof sig);
-    uint8_t plbuf[2048];
-    size_t pn = ehem_b64url_decode(pl, strlen(pl), plbuf, sizeof plbuf);
-    ehem_json *claims = ehem_json_parse((const char *)plbuf, pn);
+    ehem_json *claims = posted_claims(fake, 1);
     const ehem_json *cfg = ehem_json_get(claims, "cfg");
     const char *s = NULL; bool b = false; int64_t n64 = 0;
     assert_true(ehem_json_get_string(cfg, "origin", &s));        assert_string_equal(s, "https://app.example");
@@ -292,8 +406,9 @@ static void test_init_defaults_and_optional(void **state)
     assert_true(ehem_json_get_bool(cfg, "allow_keysearch", &b)); assert_false(b);
     assert_true(ehem_json_get_bool(cfg, "gen_csr", &b));         assert_false(b);
     assert_true(ehem_json_get_int64(cfg, "ctx", &n64));          assert_true(n64 == 7);
+    assert_false(ehem_json_has(cfg, "policy"));
+    assert_false(ehem_json_has(cfg, "cc_mode"));
     ehem_json_free(claims);
-    ehem_json_free(body);
 
     /* Second init on the same context (a re-init after a wipe): the minimal
      * reply yields the defaults. */
@@ -311,9 +426,12 @@ static void test_init_defaults_and_optional(void **state)
     fake_transport_free(fake);
 }
 
-/* Device preconditions and rejections — mapped with an explaining detail.
- * verifies: REQ-AUTH-003, REQ-API-013 (both init legs' RTC 403 → DEVICE "device
- * RTC not set"; 409 → STATE; 400 → ARG) */
+/* Device preconditions and rejections other than 409 — mapped with an
+ * explaining detail, no status probe, on both legs (the commit's texts only
+ * where the commit answered).
+ * verifies: REQ-AUTH-011 (rev 4: 403 / 406 / 500 / 401 / 400),
+ *           REQ-AUTH-003, REQ-API-013 (both init legs' RTC 403 → DEVICE
+ *           "device RTC not set"; 400 → ARG) */
 static void test_init_device_errors(void **state)
 {
     (void)state;
@@ -326,65 +444,228 @@ static void test_init_device_errors(void **state)
     fill_params(&p);
     ehem_init_info *info = NULL;
 
+    /* Challenge leg. */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
+    expect_detail(ctx, "challenge");
+    expect_detail(ctx, "device RTC not set - run a check-in first");
     assert_null(info);
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
 
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
+    expect_detail(ctx, "challenge could not be built - retry");
+    assert_null(strstr(ehem_last_error(ctx)->message, "may already be initialised"));
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    /* A 1.2.2-style 406 on the challenge (1.3.1 answers 409): the table's
+     * detail — never the 1.x "already initialised - wipe it first". */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406, NULL), 0);
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 406);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "already initialised"));
+    assert_null(strstr(ehem_last_error(ctx)->message, "already initialised"));
+    assert_null(strstr(ehem_last_error(ctx)->message, "wipe"));
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
 
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
-    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_STATE);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "self-test"));
-
-    /* Commit-leg rejections. */
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
+    /* The challenge's dispatcher 400 / 401 (OAS 897-902): the table's rc and
+     * detail — no cfg or JWT was sent, so not the commit's texts — and no
+     * re-login (the GET carries no bearer). */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400, NULL), 0);
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
     assert_int_equal(ehem_last_error(ctx)->http_status, 400);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "cfg rejected"));
+    expect_detail(ctx, "/api/auth/init: HTTP 400 (rejected input)");
+    assert_null(strstr(ehem_last_error(ctx)->message, "cfg rejected"));
+    assert_null(info);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
 
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
-    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "commit"));
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
-
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_AUTH_FAILED);
     assert_int_equal(ehem_last_error(ctx)->http_status, 401);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "JWT rejected"));
+    expect_detail(ctx, "/api/auth/init: HTTP 401 (authentication)");
+    assert_null(strstr(ehem_last_error(ctx)->message, "init JWT"));
+    assert_null(info);
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
 
-    /* A malformed challenge / reply is PROTOCOL. */
+    /* Commit leg. */
+    push_init(fake, 406, NULL);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+    expect_detail(ctx, "commit");
+    expect_detail(ctx, "writing the configuration failed; the device stays "
+                       "uninitialised - retry");
+    assert_null(strstr(ehem_last_error(ctx)->message, "wipe"));
+    assert_int_equal((int)fake_transport_request_count(fake), 7);
+
+    push_init(fake, 500, NULL);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
+    expect_detail(ctx, "commit");
+    expect_detail(ctx, "the device may already be initialised - check "
+                       "ehem_system_status before retrying");
+    assert_int_equal((int)fake_transport_request_count(fake), 9);
+
+    push_init(fake, 400, NULL);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+    expect_detail(ctx, "cfg rejected - a field is missing or failed validation");
+
+    push_init(fake, 403, NULL);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    expect_detail(ctx, "commit");
+    expect_detail(ctx, "device RTC not set");
+
+    push_init(fake, 401, NULL);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_AUTH_FAILED);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 401);
+    expect_detail(ctx, "init JWT rejected (signature or jti)");
+    assert_int_equal((int)fake_transport_request_count(fake), 15);
+
+    /* A malformed challenge / a reply without instanceid is PROTOCOL. */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
         "{\"spk\":\"" EJWT_FX_SPK "\",\"jti\":\"x\"}"), 0);         /* no eid / exp */
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_PROTOCOL);
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, "{\"instanceid\":\"u\"}"), 0);
+    push_init(fake, 200, "{\"token\":\"hdr.e30.sig\",\"csr\":\"" CSR_B64 "\"}");
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_PROTOCOL);
-    assert_int_equal((int)fake_transport_request_count(fake), 12);
+    expect_detail(ctx, "lacks instanceid");
+    assert_null(info);
+    assert_int_equal((int)fake_transport_request_count(fake), 18);
 
     /* None of the failures left a session behind. */
     const char *tok = NULL;
     assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_ERR_AUTH_EXPIRED);
-    assert_int_equal((int)fake_transport_request_count(fake), 12);
+    assert_int_equal((int)fake_transport_request_count(fake), 18);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Argument validation: zero traffic, EHEM_ERR_ARG with a reason. */
+/* Request `i` is the one status probe: GET /api/system/status with no
+ * Authorization header, and no other status GET since request `from`. */
+static void expect_one_probe(ehem_transport *fake, size_t from, size_t i)
+{
+    size_t k, n = fake_transport_request_count(fake), probes = 0;
+    const fake_captured_request *r = fake_transport_request(fake, i);
+
+    assert_int_equal((int)n, (int)(i + 1));
+    assert_non_null(r);
+    assert_int_equal(r->method, EHEM_HTTP_GET);
+    assert_string_equal(r->path, "/api/system/status");
+    assert_null(r->body);
+    assert_null(fake_transport_request_header(fake, i, "Authorization"));
+    for (k = from; k < n; k++) {
+        if (strcmp(fake_transport_request(fake, k)->path, "/api/system/status") == 0) {
+            probes++;
+        }
+    }
+    assert_int_equal((int)probes, 1);
+}
+
+/* A 409 on either leg → EHEM_ERR_STATE (http_status 409, the probe never
+ * changes the rc) and ONE unauthenticated status GET naming the cause.
+ * verifies: REQ-AUTH-011 (rev 4: the 409 status probe) */
+static void test_init_409_status_probe(void **state)
+{
+    static const struct {
+        const char *status_body;   /* NULL → the probe answers 500 */
+        const char *detail;
+        const char *absent;        /* NULL → nothing more to rule out */
+    } V[] = {
+        /* Initialised and still formatting (1.3.1 after an init): both. */
+        { STATUS_INITED,      "device already initialised; its disks are "
+                              "still being formatted - poll ehem_system_status "
+                              "until format is done", "busy formatting" },
+        { STATUS_INITED_DONE, "HTTP 409 - device already initialised", "format" },
+        { STATUS_INITED_IDLE, "HTTP 409 - device already initialised", "format" },
+        { STATUS_FORMATTING,  "busy formatting the disks - poll "
+                              "ehem_system_status until format is done",
+                              "device already" },
+        { STATUS_FLS,         "self-test failure state (fls_state 0x04)", NULL },
+        { STATUS_PLAIN,       THREE_WAY, NULL },
+        { NULL,               THREE_WAY, NULL },
+    };
+    size_t v;
+    int commit;
+
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    for (commit = 0; commit <= 1; commit++) {
+        for (v = 0; v < sizeof V / sizeof V[0]; v++) {
+            ehem_transport *fake = fake_transport_new();
+            assert_non_null(fake);
+            ehem_ctx *ctx = ctx_with(fake);
+            ehem_init_params p;
+            ehem_init_info *info = (ehem_init_info *)0x1;
+            fill_params(&p);
+
+            if (commit) {
+                push_init(fake, 409, NULL);
+            } else {
+                assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+            }
+            assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+                V[v].status_body != NULL ? 200 : 500, V[v].status_body), 0);
+            /* A further GET would hit this, and the count check below. */
+            assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, STATUS_INITED), 0);
+
+            assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_STATE);
+            assert_null(info);
+            assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+            assert_null(ehem_last_error(ctx)->device_payload);
+            expect_detail(ctx, commit ? "/api/auth/init commit: HTTP 409 - "
+                                      : "/api/auth/init challenge: HTTP 409 - ");
+            expect_detail(ctx, V[v].detail);
+            if (V[v].absent != NULL) {
+                assert_null(strstr(ehem_last_error(ctx)->message, V[v].absent));
+            }
+            if (strcmp(V[v].detail, THREE_WAY) == 0) {
+                assert_null(strstr(ehem_last_error(ctx)->message, "device already"));
+            }
+            expect_one_probe(fake, 0, commit ? 2u : 1u);
+
+            /* No session either. */
+            const char *tok = NULL;
+            assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok),
+                             EHEM_ERR_AUTH_EXPIRED);
+            ehem_ctx_destroy(ctx);
+            fake_transport_free(fake);
+        }
+    }
+
+    /* A probe that cannot reach the device at all keeps the 409's outcome. */
+    {
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        ehem_ctx *ctx = ctx_with(fake);
+        ehem_init_params p;
+        fill_params(&p);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_ERR_NETWORK, 0, NULL), 0);
+        assert_int_equal(ehem_device_init(ctx, &p, NULL), EHEM_ERR_STATE);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+        expect_detail(ctx, THREE_WAY);
+        expect_one_probe(fake, 0, 1);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+}
+
+/* Argument validation: zero traffic, EHEM_ERR_ARG (http_status 0) with a
+ * reason.
+ * verifies: REQ-AUTH-011 (rev 4: the cfg length / storage_mode enum / policy
+ *           bit checks) */
 static void test_init_arg_validation(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
+
+    char s64[65], s56[57], s128[129];
+    memset(s64, 'u', 64);   s64[64] = '\0';
+    memset(s56, 'h', 56);   s56[56] = '\0';
+    memset(s128, 'o', 128); s128[128] = '\0';
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
@@ -398,29 +679,307 @@ static void test_init_arg_validation(void **state)
     assert_null(info);
 
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "ehem_init_params_init"));
+    expect_detail(ctx, "ehem_init_params_init");
 
     fill_params(&p);
     p.hostname = NULL;
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "required"));
+    expect_detail(ctx, "required");
 
     fill_params(&p);
     p.master_secret = NULL;
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
 
-    fill_params(&p);
-    p.storage_mode = 0;
-    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "positive"));
+    /* storage_mode outside the enum (OAS 9626-9633). */
+    {
+        static const int bad[] = { 0, -1, 1, 82, 84, 96, 162, 164, 255 };
+        size_t i;
+        for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            fill_params(&p);
+            p.storage_mode = bad[i];
+            assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+            assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+            expect_detail(ctx, "storage_mode");
+            expect_detail(ctx, "80, 81, 83, 160, 161, 163");
+        }
+    }
 
     fill_params(&p);
     p.storage_disk0size = -1;
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+    expect_detail(ctx, "positive");
+    fill_params(&p);
+    p.storage_disk0size = 0;
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
 
+    /* Strings the device would cut silently (OAS 9576-9605). */
+    fill_params(&p);
+    p.user = s64;
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    expect_detail(ctx, "user is 64 bytes, over the device's 63");
+
+    fill_params(&p);
+    p.email = s64;
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+    expect_detail(ctx, "email is 64 bytes, over the device's 63");
+
+    fill_params(&p);
+    p.hostname = s56;
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+    expect_detail(ctx, "hostname is 56 bytes, over the device's 55");
+
+    fill_params(&p);
+    p.origin = s128;
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+    expect_detail(ctx, "origin is 128 bytes, over the device's 127");
+
+    /* Unknown policy bits (only the three EHEM_POLICY_* ones exist). */
+    {
+        static const unsigned bad[] = { 0x8u, 0x9u, 0xFu, 0x10u, 0x80000000u };
+        size_t i;
+        for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            fill_params(&p);
+            p.policy = bad[i];
+            assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
+            assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+            assert_null(ehem_last_error(ctx)->device_payload);
+            expect_detail(ctx, "policy has unknown bits");
+        }
+    }
+
+    assert_null(info);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
+}
+
+/* The bounds themselves and each of the six storage modes are accepted and
+ * sent as given.
+ * verifies: REQ-AUTH-011 (rev 4: 63 / 63 / 55 / 127 bytes and the six
+ *           storage_mode values accepted) */
+static void test_init_accepted_bounds(void **state)
+{
+    static const int modes[] = { 80, 81, 83, 160, 161, 163 };
+    char u63[64], e63[64], h55[56], o127[128];
+    size_t i;
+
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    memset(u63, 'u', 63);   u63[63] = '\0';
+    memset(e63, 'e', 63);   e63[63] = '\0';
+    memset(h55, 'h', 55);   h55[55] = '\0';
+    memset(o127, 'o', 127); o127[127] = '\0';
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_with(fake);
+    ehem_init_params p;
+    const char *s = NULL;
+    int64_t n64 = 0;
+
+    fill_params(&p);
+    p.user = u63;
+    p.email = e63;
+    p.hostname = h55;
+    p.origin = o127;
+    push_init(fake, 200, INIT_REPLY_MIN);
+    assert_int_equal(ehem_device_init(ctx, &p, NULL), EHEM_OK);
+    {
+        ehem_json *claims = posted_claims(fake, 1);
+        const ehem_json *cfg = ehem_json_get(claims, "cfg");
+        assert_true(ehem_json_get_string(cfg, "user", &s));     assert_string_equal(s, u63);
+        assert_true(ehem_json_get_string(cfg, "email", &s));    assert_string_equal(s, e63);
+        assert_true(ehem_json_get_string(cfg, "hostname", &s)); assert_string_equal(s, h55);
+        assert_true(ehem_json_get_string(cfg, "origin", &s));   assert_string_equal(s, o127);
+        ehem_json_free(claims);
+    }
+
+    for (i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        size_t before = fake_transport_request_count(fake);
+        fill_params(&p);
+        p.storage_mode = modes[i];
+        p.storage_disk0size = 1;
+        push_init(fake, 200, INIT_REPLY_MIN);
+        assert_int_equal(ehem_device_init(ctx, &p, NULL), EHEM_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), (int)(before + 2));
+        ehem_json *claims = posted_claims(fake, before + 1);
+        const ehem_json *cfg = ehem_json_get(claims, "cfg");
+        assert_true(ehem_json_get_int64(cfg, "storage_mode", &n64));
+        assert_true(n64 == modes[i]);
+        assert_true(ehem_json_get_int64(cfg, "storage_disk0size", &n64));
+        assert_true(n64 == 1);
+        ehem_json_free(claims);
+    }
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* cfg.policy: the set names as a JSON array in bit order, none for 0;
+ * cc_mode never sent.
+ * verifies: REQ-AUTH-011 (rev 4: the policy bitmask, D9) */
+static void test_init_policy(void **state)
+{
+    static const struct {
+        unsigned    bits;
+        size_t      n;
+        const char *names[3];
+    } V[] = {
+        { 0x7u, 3, { "raw_ecdh_enabled", "pubkey_in_search", "pubkey_in_list" } },
+        { EHEM_POLICY_PUBKEY_IN_SEARCH, 1, { "pubkey_in_search", NULL, NULL } },
+        { EHEM_POLICY_RAW_ECDH_ENABLED, 1, { "raw_ecdh_enabled", NULL, NULL } },
+        { EHEM_POLICY_PUBKEY_IN_LIST | EHEM_POLICY_RAW_ECDH_ENABLED, 2,
+          { "raw_ecdh_enabled", "pubkey_in_list", NULL } },
+        { 0u, 0, { NULL, NULL, NULL } },
+    };
+    size_t v, i;
+
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    assert_int_equal(EHEM_POLICY_RAW_ECDH_ENABLED | EHEM_POLICY_PUBKEY_IN_SEARCH |
+                     EHEM_POLICY_PUBKEY_IN_LIST, 0x7u);
+
+    for (v = 0; v < sizeof V / sizeof V[0]; v++) {
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        ehem_ctx *ctx = ctx_with(fake);
+        ehem_init_params p;
+        const char *s = NULL;
+
+        fill_params(&p);
+        p.policy = V[v].bits;
+        push_init(fake, 200, INIT_REPLY_MIN);
+        assert_int_equal(ehem_device_init(ctx, &p, NULL), EHEM_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+        ehem_json *claims = posted_claims(fake, 1);
+        const ehem_json *cfg = ehem_json_get(claims, "cfg");
+        assert_false(ehem_json_has(cfg, "cc_mode"));
+        if (V[v].n == 0) {
+            assert_false(ehem_json_has(cfg, "policy"));
+        } else {
+            const ehem_json *arr = ehem_json_get(cfg, "policy");
+            assert_non_null(arr);
+            assert_true(ehem_json_is_array(arr));     /* an array also for one */
+            assert_int_equal((int)ehem_json_array_size(arr), (int)V[v].n);
+            for (i = 0; i < V[v].n; i++) {
+                assert_true(ehem_json_as_string(ehem_json_array_get(arr, i), &s));
+                assert_string_equal(s, V[v].names[i]);
+            }
+            assert_int_equal((int)ehem_json_key_count(cfg, "policy"), 1);
+        }
+        ehem_json_free(claims);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+
+    /* The posted bytes of 0x2: exactly ["pubkey_in_search"]. */
+    {
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        ehem_ctx *ctx = ctx_with(fake);
+        ehem_init_params p;
+        char *printed;
+        fill_params(&p);
+        p.policy = 0x2u;
+        push_init(fake, 200, INIT_REPLY_MIN);
+        assert_int_equal(ehem_device_init(ctx, &p, NULL), EHEM_OK);
+        ehem_json *claims = posted_claims(fake, 1);
+        printed = ehem_json_print(ehem_json_get(claims, "cfg"));
+        assert_non_null(printed);
+        assert_non_null(strstr(printed, "\"policy\":[\"pubkey_in_search\"]"));
+        assert_null(strstr(printed, "cc_mode"));
+        ehem_json_string_free(printed);
+        ehem_json_free(claims);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+
+    /* A caller whose abi_size predates `policy` (a binary built before the
+     * member was appended): the library reads only the bytes that abi_size
+     * covers, so `policy` counts as 0 whatever lies beyond. A known set is
+     * then not sent, and an unknown bit is not refused. */
+    {
+        static const unsigned beyond[] = { 0x7u, 0x8u };
+        size_t b;
+        for (b = 0; b < sizeof beyond / sizeof beyond[0]; b++) {
+            ehem_transport *fake = fake_transport_new();
+            assert_non_null(fake);
+            ehem_ctx *ctx = ctx_with(fake);
+            ehem_init_params p;
+            fill_params(&p);
+            p.policy = beyond[b];
+            p.abi_size = offsetof(ehem_init_params, policy);
+            push_init(fake, 200, INIT_REPLY_MIN);
+            assert_int_equal(ehem_device_init(ctx, &p, NULL), EHEM_OK);
+            assert_int_equal((int)fake_transport_request_count(fake), 2);
+            ehem_json *claims = posted_claims(fake, 1);
+            const ehem_json *cfg = ehem_json_get(claims, "cfg");
+            assert_false(ehem_json_has(cfg, "policy"));
+            assert_false(ehem_json_has(cfg, "cc_mode"));
+            ehem_json_free(claims);
+            ehem_ctx_destroy(ctx);
+            fake_transport_free(fake);
+        }
+    }
+}
+
+/* A 200 without token (the device could not build one; it IS initialised):
+ * EHEM_OK with the instanceid, the passphrase session recorded, NO cache
+ * entry — the next ensure_token("system:config") runs a login exchange. An
+ * empty token is the same.
+ * verifies: REQ-AUTH-011 (rev 4: 200 without token) */
+static void test_init_reply_without_token(void **state)
+{
+    static const char *const REPLIES[] = {
+        "{\"instanceid\":\"u\"}",
+        "{\"instanceid\":\"u\",\"token\":\"\"}",
+    };
+    size_t r;
+
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    for (r = 0; r < sizeof REPLIES / sizeof REPLIES[0]; r++) {
+        char token[256], tok_reply[320];
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        ehem_ctx *ctx = ctx_with(fake);
+        ehem_init_params p;
+        ehem_init_info *info = NULL;
+        const char *tok = NULL;
+
+        fill_params(&p);
+        push_init(fake, 200, REPLIES[r]);
+        assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_OK);
+        assert_non_null(info);
+        assert_string_equal(info->instanceid, "u");
+        assert_false(info->reboot_required);
+        assert_null(info->csr);
+        assert_null(info->genuine);
+        assert_int_equal((int)fake_transport_request_count(fake), 2);
+        assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 0);
+
+        /* No cache entry: the next system:config bearer costs a login. */
+        make_token(token, sizeof token, "login");
+        snprintf(tok_reply, sizeof tok_reply, "{\"token\":\"%s\"}", token);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      LOGIN_CHALLENGE_JSON), 0);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, tok_reply), 0);
+        assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_OK);
+        assert_string_equal(tok, token);
+        assert_int_equal((int)fake_transport_request_count(fake), 4);
+        assert_int_equal(fake_transport_request(fake, 2)->method, EHEM_HTTP_GET);
+        assert_string_equal(fake_transport_request(fake, 2)->path, "/api/auth/token");
+        assert_int_equal(fake_transport_request(fake, 3)->method, EHEM_HTTP_POST);
+        assert_string_equal(fake_transport_request(fake, 3)->path, "/api/auth/token");
+        assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+
+        ehem_init_info_free(info);
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
 }
 
 int main(void)
@@ -429,7 +988,11 @@ int main(void)
         cmocka_unit_test(test_init_full),
         cmocka_unit_test(test_init_defaults_and_optional),
         cmocka_unit_test(test_init_device_errors),
+        cmocka_unit_test(test_init_409_status_probe),
         cmocka_unit_test(test_init_arg_validation),
+        cmocka_unit_test(test_init_accepted_bounds),
+        cmocka_unit_test(test_init_policy),
+        cmocka_unit_test(test_init_reply_without_token),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

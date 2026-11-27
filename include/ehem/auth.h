@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 #include "ehem/ehem.h"
+#include "ehem/system.h"   /* EHEM_POLICY_* (ehem_init_params.policy) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -240,7 +241,8 @@ EHEM_API ehem_rc ehem_master_secret_from_mnemonic(ehem_ctx *ctx, const char *wor
 /*
  * Inputs for ehem_device_init(). Initialise with ehem_init_params_init() (it
  * stamps abi_size and zeroes every field — zero/NULL means "the Manager's
- * default", so the struct can grow append-only like ehem_options), then set:
+ * default", so the struct can grow append-only like ehem_options; 2.0.0
+ * appended `policy`), then set:
  *
  *   passphrase          REQUIRED — the user persona: becomes the device's user
  *                       password (cfg.userkey = X25519 public key of the
@@ -250,20 +252,54 @@ EHEM_API ehem_rc ehem_master_secret_from_mnemonic(ehem_ctx *ctx, const char *wor
  *                       persona (cfg.masterkey); signs the init JWT. From
  *                       ehem_master_secret_from_mnemonic() for Manager
  *                       compatibility, or any 32 bytes the caller keeps;
- *   user, email,        REQUIRED — cfg.user (device user identity), cfg.email,
- *   hostname, ip        cfg.hostname, cfg.ip ("A.B.C.D/prefix");
- *   storage_mode        REQUIRED (> 0) — cfg.storage_mode;
- *   storage_disk0size   REQUIRED (> 0) — cfg.storage_disk0size, bytes;
- *   origin              cfg.origin (CORS); NULL → "*" (Manager default);
+ *   user, email         REQUIRED — cfg.user (the device user label), cfg.email
+ *                       (also the CSR subject e-mail); at most 63 bytes each;
+ *   hostname            REQUIRED — cfg.hostname, the device FQDN (its TLS
+ *                       name); at most 55 bytes;
+ *   ip                  REQUIRED — cfg.ip, "A.B.C.D/prefix";
+ *   storage_mode        REQUIRED — cfg.storage_mode, one of 80, 81, 83, 160,
+ *                       161, 163 (low nibble Disk0: 0x0 hidden, 0x1 read-only,
+ *                       0x3 writable; high nibble Disk1 crypto: 0x5 CTR, 0xA
+ *                       XTS);
+ *   storage_disk0size   REQUIRED (> 0) — cfg.storage_disk0size, the plain
+ *                       Disk0 size in SECTORS, not bytes (above the SD card's
+ *                       size the device takes the card size - 65536 sectors);
+ *   origin              cfg.origin (CORS allow-list, at most 127 bytes); NULL
+ *                       → "*" (Manager default);
  *   dnsd                nonzero → cfg.dnsd true; default false;
  *   no_trusted_ts,      nonzero → the corresponding cfg boolean FALSE; zero
  *   no_trusted_backend, keeps the Manager's default of true;
  *   no_allow_keysearch
  *   gen_csr             nonzero → cfg.gen_csr true (the device generates a TLS
- *                       CSR, returned in ehem_init_info.csr); default false;
- *   ctx_id              cfg.ctx; default 0.
+ *                       key and returns its CSR in ehem_init_info.csr);
+ *                       default false;
+ *   ctx_id              cfg.ctx; default 0;
+ *   policy              the device policy: EHEM_POLICY_* bits (<ehem/system.h>,
+ *                       the bits ehem_config_info.policy reads back). SET ONCE
+ *                       here and read-only afterwards — only a wipe and a new
+ *                       init change it. EHEM_POLICY_RAW_ECDH_ENABLED: ECDH
+ *                       without a hash returns the raw shared secret on every
+ *                       ECDH key (without it only keys with the ECDH_RAW mode
+ *                       do); EHEM_POLICY_PUBKEY_IN_SEARCH /
+ *                       EHEM_POLICY_PUBKEY_IN_LIST: key search / list replies
+ *                       may carry the public keys. Nonzero → cfg.policy, the
+ *                       array of the set names in bit order
+ *                       ("raw_ecdh_enabled", "pubkey_in_search",
+ *                       "pubkey_in_list"); 0 → no cfg.policy, all three off.
  *
- * The 13 fields the firmware's completeness mask demands are always sent.
+ * Refused with EHEM_ERR_ARG (http_status 0) before any I/O: a NULL REQUIRED
+ * field, a user / email over 63, a hostname over 55 or an origin over 127
+ * bytes (the device would cut them silently, and a cut host name is a wrong
+ * TLS name), a storage_mode outside the six values, a storage_disk0size <= 0,
+ * and a policy bit other than the three EHEM_POLICY_* ones.
+ *
+ * The SDK sends the nine cfg fields every firmware 1.3.x build requires,
+ * ip / storage_mode / storage_disk0size / dnsd (required by a PPA; an EPA
+ * ignores them — the SDK requires them from the caller in every build), ctx
+ * and gen_csr. cfg.cc_mode is deliberately NOT sent: absent means 0 = CC
+ * mode, every runtime self-test runs (the Manager's default; skipping
+ * self-tests is an R&D setting the SDK does not offer — the device keeps it
+ * for its lifetime, ehem_status_info.cc_mode reads it).
  */
 typedef struct ehem_init_params {
     size_t         abi_size;            /* set by ehem_init_params_init() */
@@ -274,7 +310,7 @@ typedef struct ehem_init_params {
     const char    *hostname;
     const char    *ip;
     int            storage_mode;
-    int64_t        storage_disk0size;
+    int64_t        storage_disk0size;   /* sectors */
     const char    *origin;
     int            dnsd;
     int            no_trusted_ts;
@@ -282,18 +318,24 @@ typedef struct ehem_init_params {
     int            no_allow_keysearch;
     int            gen_csr;
     int            ctx_id;
+    unsigned       policy;              /* EHEM_POLICY_* bits, 0 = none (2.0) */
 } ehem_init_params;
 
 /* Zero the params and stamp abi_size. Call before setting fields. */
 EHEM_API void ehem_init_params_init(ehem_init_params *params);
 
 /* What the device returned from a successful init. Free with
- * ehem_init_info_free(). The bearer the device also returns (sub "U", scope
- * "system:config") is not exposed: it is placed in the context's token cache. */
+ * ehem_init_info_free(). The bearer the device usually also returns (sub "U",
+ * scope "system:config", 8 h) is not exposed: it is placed in the context's
+ * token cache. */
 typedef struct ehem_init_info {
-    bool  reboot_required;   /* hostname/IP/storage changed from the defaults */
-    char *instanceid;        /* the new device UUID (always present) */
-    char *csr;               /* PEM TLS CSR when gen_csr succeeded, else NULL */
+    bool  reboot_required;   /* the hostname, IP address / netmask, Disk1 mode
+                              * or Disk0 size differs from the configuration
+                              * the device booted with */
+    char *instanceid;        /* the new device instance UUID (always present) */
+    char *csr;               /* with gen_csr: the new TLS key's CSR as base64
+                              * DER PKCS#10 (version 0) — no PEM armour, passed
+                              * through as the device sent it; NULL when absent */
     char *genuine;           /* fresh attestation token, NULL if absent */
 } ehem_init_info;
 
@@ -304,29 +346,64 @@ typedef struct ehem_init_info {
  *   2. user key: PBKDF2-HMAC-SHA256(passphrase, salt = eid, 600 000, 32 B) →
  *      X25519 keypair (REQ-AUTH-001); master key: X25519 keypair from
  *      master_secret;
- *   3. init JWT, SIGNED BY THE MASTER KEY: header {"ecdh":"x25519"}, claims
- *      {jti, aud: spk, exp: the challenge's exp, iat, iss: master public key,
- *      cfg: {...}}, HMAC-SHA256 keyed with ECDH(master, spk);
- *   4. POST {"init": "<jwt>"} → {reboot_required, instanceid, token, csr,
- *      genuine}.
+ *   3. init JWT, SIGNED BY THE MASTER KEY: header
+ *      {"ecdh":"x25519","alg":"HS256","typ":"JWT"}, claims {jti, aud: spk,
+ *      exp: the challenge's exp, iat, iss: master public key, cfg: {...}},
+ *      HMAC-SHA256 keyed with ECDH(master, spk);
+ *   4. POST {"init": "<jwt>"} → {reboot_required?, instanceid, token?, csr?,
+ *      genuine?} — only instanceid is required.
  * On success the context holds a passphrase session for the new user persona
- * (as if ehem_login(passphrase) had been called, same retention rule) with the
- * returned "system:config" bearer already cached — a following config write
- * (e.g. ehem_system_config_install_cert) needs no login round-trip.
+ * (as if ehem_login(passphrase) had been called, same retention rule). The
+ * returned "system:config" bearer is cached. A 200 WITHOUT a token (the
+ * device could not build one — it IS initialised) is still EHEM_OK: nothing
+ * is cached, and the next authenticated call logs in with the passphrase.
  *
- * Preconditions the device enforces, in order — each is reported with a
- * plain-language ehem_last_error() detail: RTC set (else HTTP 403, on either
- * leg → EHEM_ERR_DEVICE "device RTC not set": run ehem_system_checkin()
- * first — this call does NOT check in by itself), not already initialised
- * (406 → EHEM_ERR_DEVICE: wipe it first, ehem_system_wipeout), self-test
- * state 0 (409 → EHEM_ERR_STATE). The POST adds 401 (JWT/jti rejected →
- * EHEM_ERR_AUTH_FAILED) and 400 (a cfg field failed validation →
- * EHEM_ERR_ARG with http_status 400, nothing written). A wiped device has no
- * TLS material: create the context with its http:// URL, then restore HTTPS
- * with ehem_tls_recover() after the init (and a reboot if reboot_required).
- * masterkey cannot be rotated later — only a wipe + re-init changes it. Secret
- * intermediates are zeroized; the master secret is never retained. `out` may be
- * NULL when the reply details are not needed.
+ * After the reply a PPA formats its disks in the background: until that ends
+ * every endpoint except ehem_system_status() and ehem_system_version()
+ * answers 409 (EHEM_ERR_STATE) — the login and the config writes included.
+ * This call does not wait: poll ehem_system_status() until `format` reads
+ * "done" before the next call. The cached bearer stays valid meanwhile, so
+ * after the format a config write (e.g. ehem_system_config_install_cert)
+ * needs no login round-trip — when the reply carried a bearer.
+ *
+ * Device outcomes, each with a plain-language ehem_last_error() detail
+ * (http_status = the device's status, the rc the device table's):
+ *   - 403 on either leg → EHEM_ERR_DEVICE "device RTC not set - run a
+ *     check-in first": run ehem_system_checkin() — this call does NOT check
+ *     in by itself;
+ *   - 409 on either leg (already initialised, busy, or a self-test failure
+ *     state) → EHEM_ERR_STATE. The SDK then sends ONE unauthenticated
+ *     GET /api/system/status and names the cause: "device already
+ *     initialised" (only ehem_system_wipeout() and a new init change it),
+ *     followed by "; its disks are still being formatted - poll
+ *     ehem_system_status until format is done" while the post-init format
+ *     runs (e.g. a retry after an init whose reply was lost); "busy
+ *     formatting the disks" (an uninitialised device reporting a running
+ *     format — firmware 1.3.1 does not: it formats only an initialised
+ *     device); "self-test failure state (fls_state 0x..)"; or — when the
+ *     status shows none of them or cannot be read — "already initialised,
+ *     busy, or in a self-test failure state". The probe never changes the
+ *     rc;
+ *   - 406 on the commit → EHEM_ERR_DEVICE: writing the configuration to flash
+ *     failed and the device stays uninitialised — repeat the call (it fetches
+ *     a new challenge), before any reboot (the device's backup copy may hold
+ *     the refused configuration and be restored at the next boot);
+ *   - 500 on the commit → EHEM_ERR_DEVICE: the device may already be
+ *     initialised — check ehem_system_status() (an initialised device has
+ *     no `inited` member, has_inited false) before retrying; 500 on the
+ *     challenge: it could not be built, retry;
+ *   - 401 on the commit → EHEM_ERR_AUTH_FAILED (the init JWT or its jti was
+ *     rejected);
+ *   - 400 on the commit → EHEM_ERR_ARG, http_status 400 (a cfg field is
+ *     missing or failed validation).
+ * A refused init (400 / 406) writes nothing and the device restores its
+ * running configuration; a reply without instanceid is EHEM_ERR_PROTOCOL.
+ * A wiped device has no TLS material: create the context with its http://
+ * URL, then restore HTTPS with ehem_tls_recover() after the init (and the
+ * format), and reboot if reboot_required. masterkey cannot be rotated later —
+ * only a wipe + re-init changes it. Secret intermediates are zeroized; the
+ * master secret is never retained. `out` may be NULL when the reply details
+ * are not needed.
  */
 EHEM_API ehem_rc ehem_device_init(ehem_ctx *ctx, const ehem_init_params *params,
                                   ehem_init_info **out);

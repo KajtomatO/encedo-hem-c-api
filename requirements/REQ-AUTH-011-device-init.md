@@ -164,33 +164,123 @@ wipe and initialise the virtual HEM attended, with the same passphrase.
       cached for scope `system:config` (next config write sends it
       without a login round-trip). *(STEP-M10-020, 2026-10-08:
       tests/unit/test_init.c test_init_full + _defaults_and_optional.)*
-- [ ] Unit (rev 4, tests/unit/test_init.c): 403 → `EHEM_ERR_DEVICE`
+- [x] Unit (rev 4, tests/unit/test_init.c): 403 → `EHEM_ERR_DEVICE`
       "device RTC not set"; 406 → `EHEM_ERR_DEVICE` with the
       retryable-write detail; 400 → `EHEM_ERR_ARG` (`http_status` 400);
       401 → `EHEM_ERR_AUTH_FAILED`; 500 → `EHEM_ERR_DEVICE` with the
       "may already be initialised" detail — on the challenge and the
       commit leg where the device can answer them; ASan/LSan clean;
-      secret buffers zeroized.
-- [ ] Unit (rev 4): 409 → `EHEM_ERR_STATE` and exactly one
+      secret buffers zeroized. — 2026-11-27 (STEP-M14-140): test_init
+      `test_init_device_errors` — challenge 403 → DEVICE / 403 `/api/auth/init
+      challenge: HTTP 403 - device RTC not set - run a check-in first`, one
+      request; challenge 500 → DEVICE / 500 "the challenge could not be built
+      - retry" (not the commit's "may already be initialised"); a 1.2.2-style
+      challenge 406 → DEVICE / 406 with the table's detail, no "already
+      initialised", no "wipe"; the challenge's dispatcher 400 → ARG / 400
+      and 401 → AUTH_FAILED / 401 (OAS 897-902) with the table's detail
+      (`HTTP 400 (rejected input)`, `HTTP 401 (authentication)` — not the
+      commit's "cfg rejected" / "init JWT" texts, no re-login), one request
+      each; commit 406 → DEVICE / 406 "writing the
+      configuration failed; the device stays uninitialised - retry with a new
+      challenge" (no "wipe"); commit 500 → DEVICE / 500 "the device may
+      already be initialised - check ehem_system_status before retrying";
+      commit 400 → ARG / 400 "cfg rejected - a field is missing or failed
+      validation"; commit 403 → DEVICE / 403 "commit … device RTC not set";
+      commit 401 → AUTH_FAILED / 401 "init JWT rejected (signature or jti)";
+      none of them sends a status probe (18 requests for the whole case) or
+      leaves a session (`ensure_token` → AUTH_EXPIRED, no request). The 400 /
+      401 / 406 texts are commit-only: the GET answers 400 / 401 only from its
+      dispatcher (no cfg, no JWT sent) and 406 not at all. Reading of "on the
+      challenge and the commit leg where the device can answer them" (the
+      Preconditions paragraph's "the POST adds 400 … 500"): the
+      "may already be initialised" 500 is the commit's; a challenge 500
+      (OAS 914-916, after the GET's "already initialised" 409, OAS 863-864)
+      gets "the challenge could not be built - retry" — this per-leg reading
+      awaits the lead's explicit acceptance (STEP-M14-140 review, 2026-11-27;
+      a lead decision or a §6.2 wording clarification). `./dev test asan`
+      47/47, no AddressSanitizer / LeakSanitizer report; test_secret_wire
+      `test_wire_init` (success, malformed, refused, device 409 — now
+      followed by the probe) 21/21 green: no released block holds the init
+      JWT signature or the bearer marker. Mutation (scratchpad
+      step-m14-140/logs/mut.log): the 1.x 406 text, an unexplained commit
+      500, a generic commit 403, the commit's texts on the challenge's 400 /
+      401 / 406 and the commit's 500 text on the challenge are each killed by
+      this case.
+- [x] Unit (rev 4): 409 → `EHEM_ERR_STATE` and exactly one
       `GET /api/system/status` without an Authorization header; the
       detail is "already initialised" for a status without `inited`,
       "busy formatting the disks" for `inited:false` + `format:"status3"`,
       the self-test text for `inited:false` + `fls_state:4`, and the
-      three-way text when the status GET fails.
-- [ ] Unit (rev 4): `policy` 0 → no `policy` member; 0x7 →
+      three-way text when the status GET fails. — 2026-11-27
+      (STEP-M14-140): test_init `test_init_409_status_probe`, on the
+      challenge AND the commit leg: STATE / 409, `device_payload` NULL,
+      `/api/auth/init <leg>: HTTP 409 - …`, the request after the 409 is
+      the only `GET /api/system/status` of the call (no body, no
+      Authorization header, nothing sent after it although a further reply
+      was queued); a status without `inited` → "device already initialised"
+      — with `format:"status3"` (the initialised check comes first) followed
+      by "; its disks are still being formatted - poll ehem_system_status
+      until format is done" and no "busy formatting", with `format:"done"`
+      or no `format` the plain text; `inited:false` + `format:"status3"` →
+      "busy formatting the disks" (this REQ's fixture; firmware 1.3.1 does
+      not produce it — it formats only an initialised device,
+      Firmware/src/api_auth.c:1190, api_system.c:2460, and refuses a wipe
+      while formatting — so the reachable form is the initialised one above;
+      the REQ wording is the lead's to align, STEP-M14-140 review);
+      `inited:false` + `fls_state:4` → "self-test failure state (fls_state
+      0x04)"; `inited:false` + `format:"done"` + `fls_state:0` and a probe
+      500 → "already initialised, busy, or in a self-test failure state";
+      a probe transport failure (NETWORK) → STATE / 409 and the three-way
+      text; no session left. Mutation: no probe, format checked before
+      `inited`, the running format not named for an initialised device or
+      named also when `done`, the fls branch dropped, the probe sent with a
+      scope — each killed.
+- [x] Unit (rev 4): `policy` 0 → no `policy` member; 0x7 →
       `["raw_ecdh_enabled","pubkey_in_search","pubkey_in_list"]`; 0x2 →
       `["pubkey_in_search"]`; 0x8 → `EHEM_ERR_ARG` with zero requests;
-      `cc_mode` never appears in the posted `cfg`.
-- [ ] Unit (rev 4): `user` / `email` of 64 bytes, `hostname` of 56,
+      `cc_mode` never appears in the posted `cfg`. — 2026-11-27
+      (STEP-M14-140): test_init `test_init_policy` — the decoded cfg of 0x7
+      holds the three names in bit order, 0x2 `["pubkey_in_search"]` (a JSON
+      array for one name; the printed cfg contains
+      `"policy":["pubkey_in_search"]`), 0x1, 0x5 →
+      `["raw_ecdh_enabled","pubkey_in_list"]`, 0 → no member; `cc_mode`
+      absent in all of them and in `test_init_full` /
+      `_defaults_and_optional`; `test_init_arg_validation` — 0x8, 0x9, 0xF,
+      0x10, 0x80000000 → ARG / 0 "policy has unknown bits", no payload, zero
+      requests; a caller whose `abi_size` predates the member
+      (`offsetof(ehem_init_params, policy)`) with 0x7 or 0x8 beyond it → OK,
+      2 requests, no `policy` member (read as 0, not refused). Mutation: the
+      policy never sent, reversed, one name as a JSON string, `cc_mode` 0
+      sent, unknown bits accepted, `abi_size` ignored — each killed.
+- [x] Unit (rev 4): `user` / `email` of 64 bytes, `hostname` of 56,
       `origin` of 128, `storage_mode` 82 → `EHEM_ERR_ARG` with zero
       requests; 63 / 63 / 55 / 127 bytes and each of the six
-      `storage_mode` values are accepted.
-- [ ] Unit (rev 4): a reply `{"instanceid":"u"}` without `token` →
+      `storage_mode` values are accepted. — 2026-11-27 (STEP-M14-140):
+      test_init `test_init_arg_validation` — user 64 → ARG / 0 "user is 64
+      bytes, over the device's 63", email 64, hostname 56 ("… over the
+      device's 55"), origin 128 ("… 127"); storage_mode 0, -1, 1, 82, 84, 96,
+      162, 164, 255 → ARG / 0 naming "80, 81, 83, 160, 161, 163";
+      storage_disk0size 0 and -1 → ARG; zero requests over the whole case;
+      `test_init_accepted_bounds` — 63 / 63 / 55 / 127 bytes accepted and
+      sent unchanged in cfg, and 80, 81, 83, 160, 161, 163 each sent as
+      `storage_mode` (two requests per init). Mutation: limits 56 / 62 /
+      128, email unchecked, 82 accepted, 161 refused — each killed.
+- [x] Unit (rev 4): a reply `{"instanceid":"u"}` without `token` →
       `EHEM_OK` with `instanceid` returned and no cache entry; the next
       `ensure_token("system:config")` runs a login exchange; a reply
       without `instanceid` → `EHEM_ERR_PROTOCOL`; a base64 DER `csr` is
       returned byte-exact (the PEM-shaped fixture of test_init.c
-      replaced).
+      replaced). — 2026-11-27 (STEP-M14-140): test_init
+      `test_init_reply_without_token` — `{"instanceid":"u"}` and
+      `{"instanceid":"u","token":""}` → OK, `instanceid` "u", 2 requests, 0
+      acquisitions; the next `ensure_token("system:config")` sends
+      `GET` + `POST /api/auth/token` (4 requests, 1 acquisition) and returns
+      the login's bearer; `test_init_device_errors` — a 200 with token and
+      csr but no `instanceid` → PROTOCOL "init reply lacks instanceid", no
+      session; `test_init_full` — the csr fixture is now the OAS 1.3.1
+      example (OAS 1000), base64 of a 384-byte DER SEQUENCE, returned
+      byte-exact. Mutation: the token required again, an empty token seeded
+      — each killed.
 - [x] RESOLVED (STEP-M10-020, 2026-10-08) — fixture source: SDK
       self-consistency for the init JWT (the test rebuilds both personas
       from the fixture inputs and recomputes ECDH(master, spk) + the
@@ -206,14 +296,30 @@ wipe and initialise the virtual HEM attended, with the same passphrase.
       shared with login); test_init asserts the bytes and the presence of
       `alg` and `ecdh`. *(STEP-M10-068, 2026-10-10, commit 925e831; unit
       47/47 gcc+clang.)*
-- [ ] Docs (rev 4): include/ehem/auth.h documents the `policy` bits and
+- [x] Docs (rev 4): include/ehem/auth.h documents the `policy` bits and
       that they are set once, `cc_mode` not sent, `storage_disk0size` in
       sectors, `csr` base64 DER, the 409 causes and the probe, 406 as
       retryable, 200 without a cached bearer, and the PPA format wait
       (poll `ehem_system_status` until `format` is `done`); besides the
       rev 1 items — run check-in first, the `http://` usage, `masterkey`
       only changes by wipe + re-init, `ehem_tls_recover` (REQ-SYS-013)
-      restores HTTPS afterwards.
+      restores HTTPS afterwards. — 2026-11-27 (STEP-M14-140):
+      include/ehem/auth.h — `ehem_init_params` (the `policy` member and the
+      three `EHEM_POLICY_*` bits, "SET ONCE here and read-only afterwards",
+      the byte limits and the storage_mode enum, `storage_disk0size` "in
+      SECTORS, not bytes", the ARG refusals, "cfg.cc_mode is deliberately
+      NOT sent"; auth.h now includes `<ehem/system.h>` for the bits),
+      `ehem_init_info.csr` "base64 DER PKCS#10 (version 0) — no PEM armour",
+      `ehem_device_init` (the full header, 200 without a token = EHEM_OK and
+      nothing cached, the PPA disk format — "poll ehem_system_status() until
+      `format` reads "done"", no wait inside the call, the no-login promise
+      qualified; the 403 / 409 + probe causes / 406 retry before any reboot
+      / 500 / 401 / 400 outcomes; check-in first, `http://`, masterkey only
+      by wipe + re-init, `ehem_tls_recover()` afterwards); docs/API-GUIDE.md —
+      the `ehem_device_init` remap row, five "Migrating from 1.x" rows
+      (`ehem_init_params` layout and the policy, the outcomes, the local
+      refusals, disk0size / csr, the calls after the init) and the module
+      index row; `docs_coverage` Passed on every leg.
 - [ ] **Attended-only** (REQ-TEST-007), virtual HEM (the M14 session's
       grant, D28 — wiped, then initialised with the same passphrase): no
       live CTest. Recorded here: date, module `fwv`, the `policy` sent,
@@ -223,7 +329,12 @@ wipe and initialise the virtual HEM attended, with the same passphrase.
       module → `EHEM_ERR_STATE` with the "already initialised" detail. A
       session implementing STEP-M14-140 without the user's wipe grant
       defers this criterion to STEP-M14-310 and records that in the step's
-      evidence (lead decision L14 of the M14 decomposition).
+      evidence (lead decision L14 of the M14 decomposition). — Open
+      2026-11-27 (STEP-M14-140): the implementing run had no user grant to
+      wipe or initialise the virtual HEM (L14) and ran no live init (unit
+      tests only); the attended run is the lead's — the attended wipe /
+      init script (scratchpad step-m14-250/attended_wipe.sh) after this
+      step, with the user's consent — otherwise STEP-M14-310 carries it.
 - [ ] **Attended-only** (REQ-TEST-007), physical validation
       (STEP-M14-310): the physical HEM upgraded to 1.3.1, wiped over
       `http://` and initialised with `ehem_device_init`; recorded as
