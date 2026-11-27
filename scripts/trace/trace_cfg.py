@@ -8,18 +8,19 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-210 DONE — crypto/kdf and hmac/otp. ehem_kdf(ctx, kid, alg, salt, info, okm, "
-    "okm_len) runs HKDF or SP 800-108 on a stored HMAC-SHA2 key into the caller's buffer (16..128 B; zeroized on "
-    "every failure; salt / info may overlap okm); ehem_otp_generate / ehem_otp_verify with ehem_otp_params (HOTP "
-    "/ TOTP, digits, period, explicit time or the device clock, an explicit verify window) — match → EHEM_OK, "
-    "mismatch → EHEM_ERR_VERIFY_FAILED, the reply step checked against the request; both on the secret request "
-    "path; the JSON layer writes 53-bit integers exactly (cJSON printed 2^53-1 as a 15-digit double). Proof: "
-    "./dev ci gcc + clang 47/47 on both backends, ASan 47/47, the gates, MinGW -fsyntax-only, 23 mutants killed, "
-    "RFC 4226 / 6238 / 2202 / 4231 vectors; the virtual HEM: test_kdf_live and test_otp_live byte-exact on both "
-    "backends. Status changes: REQ-OPS-011 and REQ-OPS-012 → implemented (physical criteria carried by "
-    "STEP-M14-310); REQ-API-014 stays approved until STEP-M14-200 and 230 are done. STEP-M14-200 is in doing (its "
-    "own worktree). Same day, earlier: STEP-M14-195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, "
-    "080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-200 DONE — ehem_random(ctx, buf, len): the kid parameter and the IV harvest "
+    "are gone; device DRBG output from GET /api/crypto/random/<n>, at most EHEM_RANDOM_MAX_PER_REQUEST (8192) "
+    "bytes per request, each reply exactly n bytes, the whole buffer zeroized on any failure, on the secret "
+    "request path. The any-token posture lives in the auth/request layer (EHEM_PROTO_SCOPE_ANY): the newest "
+    "unexpired cached bearer, else one keymgmt:search acquisition, else no Authorization header (a "
+    "never-logged-in context on an initialised device → 401 → EHEM_ERR_AUTH_FAILED 'log in first'); a 401 retry "
+    "acquires keymgmt:search. Proof: ./dev ci gcc + clang 47/47 on both backends, ASan 47/47, the gates, MinGW "
+    "-fsyntax-only, 19 mutants killed; the virtual HEM: test_random_live 3/3 on both backends, and the lead's "
+    "attended run drew 32 bytes twice from a never-logged-in context between the classic wipe and the re-init. "
+    "Status change: REQ-OPS-010 → implemented (physical criterion carried by STEP-M14-310); REQ-OPS-002 stays "
+    "superseded; REQ-API-014 stays approved until STEP-M14-230. STEP-M14-140 is in doing (its attended init done "
+    "828e297; the live suite after the re-init is running). Same day, earlier: STEP-M14-210, 195, 110, 190, 250, "
+    "120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
