@@ -167,6 +167,17 @@ OAS lines are of `requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`.
 - An MSVC-ABI Windows library package — kept out of M12 (user decision
   2026-10-12); ARCHITECTURE.md §1 adds MSVC when a consumer needs
   MSVC-ABI artifacts.
+- `ehem_error.tls_expired` on CLOUD requests — found in the STEP-M14-090
+  review (2026-11-27, pre-existing since 1.x). The flag means "the DEVICE's
+  certificate is expired; ehem_tls_recover / the automatic recovery can
+  help". The shared request path (src/proto_common.c, the `if (rc !=
+  EHEM_OK)` block after the transport call) sets it for an expired
+  certificate on ANY connection, so a cloud request through
+  `ehem_proto_request_raw` with `EHEM_TLS_REQ_VERIFY` (e.g. inside
+  `ehem_tls_recover`) can report `tls_expired` 1 for api.encedo.com's
+  certificate. STEP-M14-090 fixed the one public path the review hit
+  (`ehem_system_checkin` leg 2 now stores 0). A general fix sets the flag
+  only for the device's origin.
 
 ## Provenance
 
