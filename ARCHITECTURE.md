@@ -1318,9 +1318,9 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
         (check-in + init + format 8 s), then the suites: policy 0x0
         integration 26 / 26 and disruptive 4 / 4; policy 0x7 25 / 26 and
         4 / 4 — the one failure is a test defect (`test_ext_login_live`'s
-        "tampered" signature flips only padding bits of the last base64url
-        character one run in four; fixed by its own chore step), not the
-        module. About 10 min per policy; no passphrase in the ctest logs.
+        "tampered" HS256 tag changes only the padding bits of its last
+        base64url character about one run in 16; fixed by STEP-M14-285),
+        not the module. About 10 min per policy; no passphrase in the ctest logs.
       - **Init / wipe automatable:** through the attended driver on the
         local module: check-in + init + verify 10 s; classic or factory
         wipe → check-in → init → verify 14 s; no human step — only
