@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#9-testing-policy", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-010"]
 evidence:
-  commits: []
+  commits: ["8b576aa", "e102abd", "7056f70", "56f298e"]   # start; the experiment's findings, difference-log notes and the draft recommendation; the re-scope (the CI prototype moves to STEP-M14-290); the local replay's results; the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, preconditions: docker usable through `sg docker -c \"docker ...\"` (user grant 2026-11-27; the account is in the docker group, compose v2.40.3). hem-playground cloned to ~/repo/hem-playground at f475f49f0d85c915977a7e0544720f994b75ea17 (= the hosted module's commit of 2026-11-26), submodules over HTTPS (the .gitmodules name SSH URLs; both repositories public): manager 171dde8 (2.0.4) with its nested sdk 612d14c, sdk 612d14c. Read before anything ran: README, compose.yaml, Dockerfile, .env.example, .gitmodules, .dockerignore, deploy/Caddyfile.local, docs/ARCHITECTURE.md, server/index.mjs, registry.mjs, lib/store.mjs, lib/mail.mjs, web/auth.mjs (OIDC), sim/index.mjs, http.mjs, device.mjs, system.mjs, auth.mjs, tls.mjs, attkey.mjs. Summary: one built image `hem-playground:latest` (node:24-alpine + `apk add openssl` 3.5 + server/ + the Manager's static files), redis:7.4-alpine (AOF on a volume; one hash per module), caddy:2.10-alpine (local CA, on-demand leaf per registered name, the module chosen by the TLS server name; ports 127.0.0.1:80/443 only in compose.yaml); downloads only from Docker Hub and the Alpine mirror; at run time the server contacts nothing (OIDC and SMTP only when configured - left unset, mail goes to the app log); the check-in and broker calls are made by the client (the SDK) to api.encedo.com; `SEED_HEM=test` seeds `test.localhost` approved and in its box. `.env`: required by compose; minimal = two random values (SESSION_SECRET, PG_DATA_KEY), no Encedo secret; PG_ATT_KEY / PG_ATT_CERT optional. Local untracked files only: .env (0600), .local/Caddyfile + compose.override.yaml (one extra loopback door https://localhost -> module test for the guarded attended driver; ports unchanged, 127.0.0.1 only). Nothing committed in the clone."
     - "2026-11-27, measurements on the dev host (step-m14-280/logs/cold.log, warm.log): cold (no image, no build cache) app build 5.8 s (node:24-alpine metadata 1.2 s, base 2.0 s, apk openssl 1.0 s, copies, ML-KEM self-check 0.3 s, export 0.7 s), pull of redis + caddy 2.6 s, `compose up -d` 0.9 s, the first 200 from GET /api/system/version 0.2 s later (19:06Z); warm start on fresh volumes (`down -v` + `up -d`) 1.0 / 1.1 / 1.1 s to the first answer; `compose restart` 10.4 s twice (the Node server, PID 1, ignores SIGTERM - Docker's 10 s stop timeout); app recreate with a changed .env 10.5 s. Images: hem-playground:latest 256 MB on disk / 66 MB content, redis:7.4-alpine 58.5 / 16.9 MB, caddy:2.10-alpine 83.2 / 22.9 MB (398 MB / 106 MB). Kept at the end; the module stopped (`compose down -t 1`, 20:13Z), its volumes kept; started once more for the review fix's helper re-run and stopped again (20:36:57-20:37:06Z, evidence.tests[6])."
@@ -113,12 +113,15 @@ tests (expected: no).
       *(2026-11-27: local 23 / 3 then 24 / 2, hosted 24 / 2 at the same commit;
       per-binary in the difference log's STEP-M14-280 run section and its
       `local hem-playground` notes - evidence.tests[4-5].)*
-- [ ] Findings and a recommendation written in this step's evidence and the
+- [x] Findings and a recommendation written in this step's evidence and the
       ARCHITECTURE §11 M14 phase-6 record, with the proposed scope of
       STEP-M14-290 and the REQ-TEST-002 / REQ-BUILD-002 (and, if relevant,
       REQ-TEST-007) revision proposals — presented to the user; stop.
       *(Written as a DRAFT on 2026-11-27 - ARCHITECTURE §11 M14 phase 6
       'Experiment record' and evidence.notes; to be presented by the lead. The
       CI-prototype box was removed on 2026-11-27 — the CI work moves to
-      STEP-M14-290, see the Notes.)*
-- [ ] No REQ edited by this step; TRACE regenerated (the step listed as done).
+      STEP-M14-290, see the Notes.)* *(Presented to the user by the lead on 2026-11-27,
+      with the local replay's results (a fresh module per run, both
+      policies — ARCHITECTURE §11 M14 phase 6); the decisions for
+      STEP-M14-290 are the user's; stop.)*
+- [x] No REQ edited by this step; TRACE regenerated (the step listed as done).
