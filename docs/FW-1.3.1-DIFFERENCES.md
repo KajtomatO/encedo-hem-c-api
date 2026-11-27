@@ -38,6 +38,10 @@ that acts on it.
 | 2026-11-27 | `GET /api/system/version` `fwc` / `blc` and the bootloader group | 1644-1647, 10156-10177 | release CIDs (`fwc`, `blc`) only on release builds; `blv` / `blk` / `bls` / `blc` only when the bootloader footer's Publisher equals the firmware's | `v1.3.1-sim`: no `fwc` and no `blc` (a simulator build carries no CID); `blv` `Encedo Secure Bootloader v2.0.2` with `blk` / `bls` present | pending (whether the release image reports `fwc` / `blc` — REQ-SYS-002) | Matches the OAS. `fwc` / `blc` are optional (NULL) and only printed by `test_system_live` (REQ-TEST-009); `fw_major` / `fw_minor` / `fw_patch` parse 1 / 3 / 1 from the `-sim` name and `ehem_system_check_firmware` answers `EHEM_OK` (STEP-M14-080, REQ-SYS-002, REQ-SYS-015). |
 | 2026-11-27 | `GET /api/system/config` `devid`, `policy`, `eid_sign`, `http_option_dosprot_mode`, `instanceid` | 437, 2061-2063, 10325-10399 | `devid` removed in 1.3.0; the required list has `policy` (`[]` = none), `eid_sign`, `http_option_dosprot_mode` (0..4); `instanceid` only on an initialised device | `v1.3.1-sim`: no `devid`; `policy` `[]` — no device policy, so raw ECDH works only on keys with mode `ECDH_RAW` and list / search replies carry no public keys; `eid_sign` present; `http_option_dosprot_mode` 0; `instanceid` present | pending (the policy the re-initialisation sets — REQ-SYS-004) | Matches the OAS. `ehem_config_info` has no `devid` and requires only `hostname` + `user`; `has_policy` true / `policy` 0 on this module — STEP-M14-170 (raw ECDH) and STEP-M14-240 (public keys in list / search) branch on it; `test_config_live` asserts `has_policy` and prints the value (STEP-M14-080, REQ-SYS-004). |
 | 2026-11-27 | 403 / 409 of the auth endpoints (`auth/token`, `auth/init`, `ext/request`, `ext/token`) | 345, 643-646, 692-693, 863-864 | 403 when the RTC is not set (on `auth/token` only with `trusted_ts` on), then 409 when not initialised / busy (install, post-init disk format) | not provokable on this module: its RTC is set and it is initialised and idle; provoking either needs a fresh module before its first check-in, or an init / wipe — not allowed in this run (lead decision L14) | pending | Unit-tested only (`test_auth`, `test_ext`, `test_init`, `test_status_map`, `test_checkin`): the four RTC endpoints' 403 → `EHEM_ERR_DEVICE` "device RTC not set" (after the one check-in recovery on the challenge `GET`, `ext/request` and `ext/token`; at once on the token `POST` and `auth/init`), a login 409 (challenge or token `POST`) → `EHEM_ERR_STATE` with no check-in, a recovery check-in refused with 409 (busy) → `EHEM_ERR_STATE` (REQ-AUTH-003, REQ-API-013). The phase-6 self-hosted module or STEP-M14-310 can observe them. |
+| 2026-11-27 | verify result: `POST /api/crypto/exdsa/verify`, `hmac/verify`, `pqc/mldsa/verify` | 339, 5870-5874, 5443-5447, 7722-7728 | every completed check is 200 with `{"verified": true\|false}` — "clients must read the field" (firmware `verify_reply`, api_crypto.c:169-173) | `v1.3.1-sim`, through the 2.0 SDK (`test_verify_live`, `test_hmac_live`, `test_pqc_live`): as the OAS — `true` for the device's own Ed25519 signature, SHA2-256 MAC, derived-mode (X25519 pubkey) MAC, ML-DSA-65 / -44 signatures and the ML-DSA-65 ctx round trip; `false` for a flipped Ed25519 bit, a truncated message, a 63-byte Ed25519 signature (a wrong EdDSA length is `false`, not 400 — OAS 11984-11985), a flipped SHA2-256 MAC bit, a flipped derived-mode MAC bit, a flipped ML-DSA-65 bit, an ML-DSA-65 ctx signature verified with another ctx and with none | pending | Root cause 1 closed (STEP-M14-040): the three bindings return `EHEM_OK` only for `true`, `EHEM_ERR_VERIFY_FAILED` (`http_status` 200) for `false`, `EHEM_ERR_PROTOCOL` for any other 200 (REQ-OPS-003, REQ-OPS-005, REQ-OPS-008). |
+| 2026-11-27 | `POST /api/crypto/pqc/mldsa/verify`, a signature of another set's size | 7724-7728, 12771-12777 | `false` also when `sign` does not have the key's signature size (and for an internal failure of the check) | `v1.3.1-sim`: an ML-DSA-44 signature (2420 B) verified against an ML-DSA-65 key (3309-B signatures) → 200 `{"verified": false}` — as the OAS, not a 400 | pending | Matches the OAS: `EHEM_ERR_VERIFY_FAILED`, whose detail names all three causes ("signature not valid (or not the key's signature size, or the device could not run the check)", REQ-OPS-008). |
+| 2026-11-27 | key lookups of `exdsa/verify`, `hmac/hash`, `hmac/verify` mode 0 | 5960-5963, 5348-5351, 5491-5494 | exdsa/verify: kid not found → 404; hmac/hash: every failure → 406, "not found" included; hmac/verify mode 0: kid not found or a symmetric non-HMAC key (AES, `SHA1`) → 404 | `v1.3.1-sim`: a just-deleted `EHEMTEST` kid → exdsa/verify 404, hmac/hash 406, hmac/verify 404; an `EHEMTEST` AES256 key → hmac/verify 404 and hmac/hash 406 — as the OAS | pending | Matches the OAS: 404 → `EHEM_ERR_NOT_FOUND`, the hash 406 → `EHEM_ERR_DEVICE` without a remap (the header says "not found" is a 406 there). The `SHA1` key leg waits for `ehem_key_create` type `SHA1` (STEP-M14-100). |
+| 2026-11-27 | `POST /api/crypto/hmac/verify` mode 0 on an **asymmetric** key | 5491-5494, 11803-11806 | mode 0 with an asymmetric `kid` → 200 `{"verified": false}`; the firmware source at `1.3.1` agrees: `CRYPTO_HashVerify` skips an asymmetric key and keeps `ret` 1 (Firmware/src/crypto.c:1416-1419), and the handler sends `verify_reply(false)` for every `ret` other than -1 / -30 / `MEMORY_E` (api_crypto.c:632-644) | `v1.3.1-sim`: an `EHEMTEST` ED25519 key in mode 0 → **404** (empty body), the same answer as for an unknown kid or an AES key — **differs** from the OAS and the source | pending | No SDK dependency: 404 → `EHEM_ERR_NOT_FOUND`, `false` → `EHEM_ERR_VERIFY_FAILED`, neither is `EHEM_OK`. The header and REQ-OPS-005 follow the OAS / source (`false`); `test_hmac_live` `test_direct_mode0_refusals` accepts either outcome (never `EHEM_OK`) and prints which; the physical validation (STEP-M14-310) settles the row. |
 
 ## Baseline 2026-11-26
 
@@ -201,6 +205,37 @@ and the canonical install-cert chain: `EHEM_TEST_REPEAT=1 ./dev test it
   module's configured host name (both green; a wrong name fails the
   comparison), `test_checkin_live` unset and set (green; no `newcrt` chain
   delivered either time, so the wrapped-chain inspection stays unit-proven).
+
+## Run 2026-11-27 (STEP-M14-040, the verify calls read `verified`)
+
+The same module and harness, with `ehem_verify`, `ehem_hmac_verify` and
+`ehem_mldsa_verify` reading the boolean `verified` (fail closed):
+`EHEM_TEST_REPEAT=1 ./dev test it --virtual` (gcc, wolfSSL 5.6.6, pace
+150 ms, one run at a time), 280.8 s.
+
+- **Result: 11 pass, 10 fail.** `test_verify_live`, `test_hmac_live` and
+  `test_pqc_live` now pass with their negative legs (root cause 1 closed:
+  the rows above); every binary that passed in the STEP-M14-030 run passes,
+  and the ten failing binaries fail at exactly the lines they failed at
+  there (`test_config_live:48`, `test_keymgmt_get_live:116`,
+  `test_update_import_live:151/164/193/268`, `test_wrap_live:129/153/246`,
+  `test_ext_pair_live:157`, `test_ext_login_live:270`,
+  `test_logger_live:52`, `test_sign_live:187`,
+  `test_ecdh_live:124/161/195`, `test_cipher_live:105/189/281`).
+- `test_pqc_live`'s ML-KEM truncated-ciphertext pin now expects the
+  device's 400 → `EHEM_ERR_ARG` (status reform, OAS 7147-7149; N6) and
+  passes; the decaps probe printed `alg = "MLKEM768"` (N7).
+- **One difference found:** `hmac/verify` mode 0 on an ED25519 key is 404
+  on the virtual HEM, `verified: false` in the OAS and the 1.3.1 source
+  (the row above); the live test accepts both and the physical validation
+  settles it.
+- **Re-run after the review fix** (the verify result now parsed strictly:
+  exactly one JSON object, one `verified` member; 06:15-06:17Z, the three
+  verify binaries alone): `test_verify_live` 1/1, `test_hmac_live` 4/4,
+  `test_pqc_live` 3/3 with the same outcomes — every verify reply of the
+  virtual HEM is a single JSON object with one `verified` (the strict parse
+  took all of them, as the OAS literals `{"verified":true|false}` suggest);
+  the ED25519 mode-0 leg answered 404 again.
 
 ## Open probes
 

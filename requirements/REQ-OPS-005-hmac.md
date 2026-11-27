@@ -93,43 +93,101 @@ difference instead of remapping. The hash half is unchanged in behaviour:
 The 1.2.2 records stay below (fw 1.2.2, history).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-040): the hash body carries exactly
+- [x] Unit (fake transport, STEP-M14-040): the hash body carries exactly
       `{kid, msg(b64)}` + `alg` / `ext_kid` / `pubkey(b64)` only when given
       and the verify body adds `mac(b64)` (byte-exact, unchanged from 1.x);
       `mac` is decoded into a caller-owned buffer, `_free` NULL-safe;
       verify `{"verified":true}` → `EHEM_OK`, `{"verified":false}` →
       `EHEM_ERR_VERIFY_FAILED` with http_status 200.
-- [ ] Unit: verify `{}`, `{"verified":"true"}`, `{"verified":1}` and an
+      — 2026-11-27 (STEP-M14-040): tests/unit/test_hmac.c
+      `test_hmac_direct_body_no_alg`, `test_hmac_derived_bodies` (bodies,
+      decode, `_free(NULL)`), `test_hmac_verify_ok_and_token_share` (verify
+      body byte-exact, `{"verified":true}` → OK, http_status 0),
+      `test_hmac_verify_false_is_verify_failed` (mode 0 and the pubkey
+      flow: VERIFY_FAILED, 200, message exactly
+      `/api/crypto/hmac/verify: MAC does not match`; derived `true` → OK).
+- [x] Unit: verify `{}`, `{"verified":"true"}`, `{"verified":1}` and an
       empty 200 body → `EHEM_ERR_PROTOCOL`; none returns `EHEM_OK`.
-- [ ] Unit: hash 406 → `EHEM_ERR_DEVICE` (no remap); verify 404 →
+      — 2026-11-27 (STEP-M14-040): `test_hmac_verify_no_boolean_is_protocol`
+      — those four plus `{"verified":null}`, a hash-shaped `{"mac":…}`, an
+      empty 200 in the derived flow and a non-JSON body, each → PROTOCOL
+      (message asserted); against the pre-change binding they return
+      `EHEM_OK`. Review fix (strict body): trailing data (mode 0) and a
+      second document (derived) → PROTOCOL / 0, a duplicated `verified` in
+      either order → PROTOCOL / 200 "response has more than one
+      'verified'", trailing `\n` still OK; the earlier helper returned
+      `EHEM_OK` for them.
+- [x] Unit: hash 406 → `EHEM_ERR_DEVICE` (no remap); verify 404 →
       `EHEM_ERR_NOT_FOUND`; 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
       `EHEM_ERR_SCOPE_DENIED`, 409 → `EHEM_ERR_STATE` on both; the
       pre-validation list above (incl. a derived verify without `alg`) →
       `EHEM_ERR_ARG` with zero transport calls.
-- [ ] After a get/sign on the same kid, hmac ops perform no second token
+      — 2026-11-27 (STEP-M14-040): `test_hmac_device_errors` (hash 403 /
+      400 / 409 / 406 / 500 → SCOPE_DENIED / ARG / STATE / DEVICE /
+      DEVICE; verify 403 / 400 / 404 / 409 / 500 → SCOPE_DENIED / ARG /
+      NOT_FOUND / STATE / DEVICE; each status in http_status),
+      `test_hmac_arg_guards` — on BOTH calls: NULL ctx / kid / msg, a bad
+      kid, msg_len 0 and 2049, ext_kid or pubkey without `alg`, an empty
+      `alg`, both peers, a 68-byte pubkey (> `EHEM_ECDH_PUBKEY_MAX`), a
+      NULL pubkey with a length, an ext_kid that is not 32 hex; on hash a
+      NULL `out`; on verify a NULL / 0-byte / 65-byte mac — 0 requests
+      (the NULL ctx / kid / msg, 2049-byte msg and pubkey cases on verify
+      and the pubkey cases on hash added after review).
+- [x] After a get/sign on the same kid, hmac ops perform no second token
       acquisition (unit test asserting request counts).
-- [ ] Rev 3: include/ehem/crypto.h documents the `verified` contract, the
+      — 2026-11-27 (STEP-M14-040): new `test_hmac_after_sign_no_second_token`
+      (sign → hash → verify on one kid: 5 requests, one token);
+      `test_hmac_verify_ok_and_token_share` (hash → verify: 4).
+- [x] Rev 3: include/ehem/crypto.h documents the `verified` contract, the
       mode-0 `alg` validation, the SHA1 / AES refusals, the hash-406 /
       verify-404 difference and that a derived-mode
       `EHEM_ERR_VERIFY_FAILED` also covers an ECDH failure — no
       "empty-body 200" or "a mismatch is the device's 406" text is left.
-- [ ] Live direct mode on the virtual HEM: an `EHEMTEST` SHA2-256 HMAC key
+      — 2026-11-27 (STEP-M14-040): the `ehem_hmac` doc (mode 0: `alg`
+      validated then ignored, SHA1 / AES refused — 406 there, 404 on
+      verify; modes 1 / 2: raw ECDH secret, fw 1.3.1; statuses 400 / 403 /
+      409 / 500 and "every failure of the operation is the device's 406,
+      not found included", not remapped) and the `ehem_hmac_verify` doc
+      (the three outcomes, a mode-0 asymmetric kid and every derived-mode
+      key / ECDH failure are `false`, the mode-0 404, 400 / 403 / 409 /
+      500); `grep` finds neither phrase in the header.
+- [x] Live direct mode on the virtual HEM: an `EHEMTEST` SHA2-256 HMAC key
       — `ehem_hmac` returns a 32-byte MAC, `ehem_hmac_verify` of it →
       `EHEM_OK`, one flipped mac bit → `EHEM_ERR_VERIFY_FAILED` with
       http_status 200; a SHA3-384 key round-trips with a 48-byte MAC (key
       type decides); cleanup per REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-040), `v1.3.1-sim`: test_hmac_live
+      `test_direct_sha2_roundtrip_and_tamper` (32 B, `EHEM_OK` http 0,
+      flipped bit `EHEM_ERR_VERIFY_FAILED` http 200 "MAC does not match",
+      the intact MAC with `alg` SHA2-256 `EHEM_OK`) and
+      `test_direct_sha3_family_length` (48 B, `EHEM_OK`); tracked cleanup.
 - [ ] Live mode-0 refusals: `ehem_hmac_verify` against an `EHEMTEST`
       AES256 key → `EHEM_ERR_NOT_FOUND` (http_status 404) and against an
       `EHEMTEST` ED25519 key → `EHEM_ERR_VERIFY_FAILED`; `ehem_hmac` with an
       unknown kid → `EHEM_ERR_DEVICE` (http_status 406); `ehem_hmac` on an
       `EHEMTEST` SHA1 key → `EHEM_ERR_DEVICE` (406) — this last case once
       `ehem_key_create` accepts type `SHA1` (REQ-KEY-005, STEP-M14-100).
-- [ ] Live derived mode: the device MAC in the derived flow (pubkey mode,
+      *(2026-11-27, STEP-M14-040, `v1.3.1-sim` — partly: test_hmac_live
+      `test_direct_mode0_refusals` — verify on the AES256 key
+      `EHEM_ERR_NOT_FOUND` http 404, hash on it `EHEM_ERR_DEVICE` http 406,
+      `ehem_hmac` with a just-deleted kid `EHEM_ERR_DEVICE` http 406 (verify
+      with it 404). Open: the ED25519 leg — the virtual HEM answers 404
+      (`EHEM_ERR_NOT_FOUND`) where OAS 5491-5494 and the 1.3.1 source
+      (crypto.c:1416-1419, api_crypto.c:632-644) say `verified: false`;
+      the test accepts either, never `EHEM_OK` (docs/FW-1.3.1-DIFFERENCES.md),
+      and the physical validation (STEP-M14-310) settles it; the SHA1 leg
+      is STEP-M14-100's.)*
+- [x] Live derived mode: the device MAC in the derived flow (pubkey mode,
       `SHA2-256`, an `EHEMTEST` CURVE25519 key and a local X25519 peer)
       byte-matches a local HMAC-SHA256 keyed with the raw ECDH secret, and
       `ehem_hmac_verify` of it in the same flow → `EHEM_OK` (re-prove on fw
       1.3.1, virtual HEM; the 2026-11-26 baseline run already saw the probe
       pass, N10).
+      — 2026-11-27 (STEP-M14-040), `v1.3.1-sim`: test_hmac_live
+      `test_derived_hkdf_conflict_probe` — byte-equal to the local
+      raw-secret HMAC-SHA256; the derived verify `EHEM_OK` (now a real
+      `{"verified": true}`, not "any 200"), and with one flipped bit
+      `EHEM_ERR_VERIFY_FAILED` http 200.
 - [ ] Physical validation (STEP-M14-310): the direct round trip with the
       flipped-bit `EHEM_ERR_VERIFY_FAILED` and the derived-mode cross-check
       repeat on the physical 1.3.1 device.

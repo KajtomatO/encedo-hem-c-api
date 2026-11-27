@@ -75,6 +75,78 @@ static ehem_rc check_peer_args(ehem_ctx *ctx, const char *what,
     return EHEM_OK;
 }
 
+/*
+ * The result of the three verify endpoints (exdsa, hmac, pqc/mldsa), read
+ * the same way by each binding. Firmware 1.3.1 answers every completed
+ * verification with 200 and {"verified": true|false} — "clients must read
+ * the field" (OAS 339; firmware verify_reply, api_crypto.c:169-173). Fail
+ * closed: only a JSON boolean `true` is EHEM_OK; `false` is
+ * EHEM_ERR_VERIFY_FAILED with http_status 200 and "<path>: <detail>"; a
+ * missing, null or non-boolean `verified` (ehem_json_get_bool is strict:
+ * 1 and "true" are refused), a `verified` that occurs more than once, a
+ * body that is not exactly one JSON object (trailing data included — the
+ * strict parse, unlike ehem_proto_request_json's) and an empty 200 are
+ * EHEM_ERR_PROTOCOL. A non-2xx status arrives already mapped by the device
+ * table (REQ-API-013: 400 ARG, 403 SCOPE_DENIED, 404 NOT_FOUND, 409 STATE,
+ * …), never remapped here. Takes ownership of `body`.
+ *
+ * implements: REQ-OPS-003, REQ-OPS-005, REQ-OPS-008 (the `verified` contract)
+ */
+static ehem_rc verify_result(ehem_ctx *ctx, const char *path,
+                             const char *scope, char *body,
+                             const char *detail)
+{
+    char *resp = NULL;
+    ehem_json *root;
+    bool verified = false;
+    ehem_rc rc;
+
+    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST, path, body, scope,
+                                EHEM_TLS_REQ_DEFAULT, &resp);
+    ehem_json_string_free(body);
+    if (rc != EHEM_OK) {
+        return rc;   /* empty 200 → PROTOCOL / 200; non-2xx → the table */
+    }
+
+    /* Exactly one JSON object: `{"verified":true}garbage` or two documents
+     * must not read as the first one. Same detail and http_status 0 as the
+     * shared JSON path. */
+    root = ehem_json_parse_strict(resp, strlen(resp));
+    if (root == NULL || !ehem_json_is_object(root)) {
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, resp, "%s: %s", path,
+                           (root == NULL) ? "malformed JSON response"
+                                          : "response is not a JSON object");
+        ehem_json_free(root);   /* NULL-safe */
+        free(resp);
+        return rc;
+    }
+
+    /* The getter reads the FIRST of duplicate members — two `verified`
+     * members are no answer (fail closed, whatever their order). */
+    if (ehem_json_key_count(root, "verified") > 1) {
+        ehem_json_free(root);
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, resp,
+                           "%s: response has more than one 'verified'", path);
+        free(resp);
+        return rc;
+    }
+    if (!ehem_json_get_bool(root, "verified", &verified)) {
+        ehem_json_free(root);
+        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, resp,
+                           "%s: response has no boolean 'verified'", path);
+        free(resp);
+        return rc;
+    }
+    ehem_json_free(root);
+    free(resp);
+
+    if (!verified) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_VERIFY_FAILED, 200, NULL,
+                             "%s: %s", path, detail);
+    }
+    return EHEM_OK;
+}
+
 /* Add the optional peer fields to a request body (NULLs skip cleanly). */
 static bool add_peer_fields(ehem_json *body_obj, const char *ext_kid,
                             const uint8_t *pubkey, size_t pubkey_len)
@@ -225,6 +297,11 @@ void ehem_signature_free(ehem_signature *sig)
     free(sig);
 }
 
+/*
+ * implements: REQ-OPS-003 — exdsa/verify: EHEM_OK only for
+ * {"verified": true}, EHEM_ERR_VERIFY_FAILED for false, EHEM_ERR_PROTOCOL
+ * for any other 200 reply (verify_result above).
+ */
 ehem_rc ehem_verify(ehem_ctx *ctx, const char *kid, const char *alg,
                     const uint8_t *msg, size_t msg_len,
                     const uint8_t *sig_ctx, size_t sig_ctx_len,
@@ -233,10 +310,7 @@ ehem_rc ehem_verify(ehem_ctx *ctx, const char *kid, const char *alg,
     char scope[64];
     char *field = NULL;
     char *body;
-    char *resp = NULL;
     ehem_json *body_obj;
-    long status;
-    ehem_rc rc;
 
     if (ctx == NULL || kid == NULL || alg == NULL || msg == NULL ||
         sig == NULL) {
@@ -309,26 +383,11 @@ ehem_rc ehem_verify(ehem_ctx *ctx, const char *kid, const char *alg,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST, "/api/crypto/exdsa/verify",
-                                body, scope, EHEM_TLS_REQ_DEFAULT, &resp);
-    ehem_json_string_free(body);
-    if (rc == EHEM_OK) {
-        free(resp);             /* valid: empty 200; tolerate a body anyway */
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-
-    /* The device reports "signature valid" as an EMPTY 200, which the shared
-     * path surfaces as EHEM_ERR_PROTOCOL with http_status 200 — the same
-     * success shape as delete/reboot. Anything else (406 = invalid signature /
-     * wrong key type / kid not found, indistinguishable — REQ-OPS-003) passes
-     * through already mapped and recorded. */
-    status = ehem_last_error(ctx)->http_status;
-    if (rc == EHEM_ERR_PROTOCOL && status == 200) {
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-    return rc;
+    /* Same exact per-KID scope as ehem_sign (shared cached token). A wrong
+     * EdDSA length is the device's verified:false; 400 / 404 / 409 come
+     * from the device table (REQ-OPS-003, REQ-API-013). */
+    return verify_result(ctx, "/api/crypto/exdsa/verify", scope, body,
+                         "signature not valid");
 
 oom_obj:
     free(field);
@@ -483,8 +542,10 @@ static char *hmac_build(ehem_ctx *ctx, const char *what,
         return NULL;
     }
     if (alg == NULL && derived) {
-        /* Firmware falls through to a bare 406 without an alg in the
-         * ECDH-derived flow — catch it client-side (REQ-OPS-005). */
+        /* The ECDH-derived flow needs `alg` (it selects the hash): without
+         * it hmac/hash answers 406 and hmac/verify {"verified": false}
+         * (OAS 5348-5351, 5491-5494) — a missing argument must not read as
+         * a MAC mismatch, so catch it client-side (REQ-OPS-005). */
         ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                       "%s: alg is required in the ECDH-derived flow", what);
         return NULL;
@@ -615,6 +676,13 @@ void ehem_mac_free(ehem_mac *m)
     free(m);
 }
 
+/*
+ * implements: REQ-OPS-005 — hmac/verify: EHEM_OK only for
+ * {"verified": true}, EHEM_ERR_VERIFY_FAILED for false (in modes 1 / 2 also
+ * every key or ECDH failure; in mode 0 an asymmetric key), EHEM_ERR_PROTOCOL
+ * for any other 200 reply; the mode-0 404 (kid not found, AES or SHA1 key)
+ * → EHEM_ERR_NOT_FOUND through the device table.
+ */
 ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid, const char *alg,
                          const uint8_t *msg, size_t msg_len,
                          const uint8_t *mac, size_t mac_len,
@@ -623,8 +691,6 @@ ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid, const char *alg,
 {
     char scope[64];
     char *body;
-    char *resp = NULL;
-    long status;
     ehem_rc rc;
 
     if (ctx == NULL || kid == NULL || msg == NULL || mac == NULL) {
@@ -640,23 +706,8 @@ ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid, const char *alg,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST, "/api/crypto/hmac/verify",
-                                body, scope, EHEM_TLS_REQ_DEFAULT, &resp);
-    ehem_json_string_free(body);
-    if (rc == EHEM_OK) {
-        free(resp);             /* valid: empty 200; tolerate a body anyway */
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-
-    /* Valid MAC = EMPTY 200 (same success shape as exdsa/verify). 406 = MAC
-     * mismatch / wrong key type / ECDH failure, indistinguishable. */
-    status = ehem_last_error(ctx)->http_status;
-    if (rc == EHEM_ERR_PROTOCOL && status == 200) {
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-    return rc;
+    return verify_result(ctx, "/api/crypto/hmac/verify", scope, body,
+                         "MAC does not match");
 }
 
 /*
@@ -1639,6 +1690,14 @@ void ehem_mldsa_signature_free(ehem_mldsa_signature *sig)
     free(sig);
 }
 
+/*
+ * implements: REQ-OPS-008 — pqc/mldsa/verify: EHEM_OK only for
+ * {"verified": true}, EHEM_ERR_VERIFY_FAILED for false (also a signature of
+ * another size than the key's, or a check the device could not run),
+ * EHEM_ERR_PROTOCOL for any other 200 reply; 400 / 404 / 409 (incl. the
+ * ML-DSA lock) / 500 through the device table — the fw-1.2.2 raw-status
+ * branch is gone (1.3.1 sends real statuses, OAS 7773-7795).
+ */
 ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
                           const uint8_t *msg, size_t msg_len,
                           const uint8_t *sig_ctx, size_t sig_ctx_len,
@@ -1646,8 +1705,6 @@ ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
 {
     char scope[64];
     char *body;
-    char *resp = NULL;
-    long status;
     ehem_rc rc;
 
     if (ctx == NULL || kid == NULL || msg == NULL || sig == NULL) {
@@ -1663,33 +1720,9 @@ ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
 
     snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
 
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST,
-                                "/api/crypto/pqc/mldsa/verify",
-                                body, scope, EHEM_TLS_REQ_DEFAULT, &resp);
-    ehem_json_string_free(body);
-    if (rc == EHEM_OK) {
-        free(resp);             /* valid: empty 200; tolerate a body anyway */
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-
-    status = ehem_last_error(ctx)->http_status;
-    if (rc == EHEM_ERR_PROTOCOL && status == 200) {
-        /* Valid signature = EMPTY 200 (shared-path empty-body detour). */
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-    if (rc == EHEM_ERR_PROTOCOL && status != 0) {
-        /* FW QUIRK (REQ-OPS-008): a failed verify puts the crypto layer's
-         * raw error code in the status line, which can land outside
-         * 100..599 and map to PROTOCOL above. The device DID answer — this
-         * is its (buggy) failure report, not a protocol breakdown. */
-        return ehem_ctx_fail(ctx, EHEM_ERR_DEVICE, status, NULL,
-                             "crypto/mldsa/verify: device reported failure "
-                             "(raw status %ld - fw v1.2.2 emits its crypto "
-                             "error code here)", status);
-    }
-    return rc;
+    return verify_result(ctx, "/api/crypto/pqc/mldsa/verify", scope, body,
+                         "signature not valid (or not the key's signature "
+                         "size, or the device could not run the check)");
 }
 
 /*

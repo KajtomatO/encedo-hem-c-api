@@ -8,10 +8,15 @@
  *           with zero I/O; 400/403/406 mapping; encaps+decaps share ONE
  *           per-KID token),
  *           REQ-OPS-008 (sign body carries {kid,msg(b64)} + ctx only when
- *           given; verify adds sign(b64); sig decoded caller-owned; an
- *           out-of-range verify status [65307, -229] → EHEM_ERR_DEVICE, not
- *           PROTOCOL/crash; EHEM_ERR_ARG guards [sig > 4627, ctx > 255, msg
- *           bounds] with zero I/O; empty-200 verify → EHEM_OK)
+ *           given; verify adds sign(b64); sig decoded caller-owned; verify
+ *           {"verified":true} → EHEM_OK, {"verified":false} →
+ *           EHEM_ERR_VERIFY_FAILED with http_status 200 and the REQ detail;
+ *           fail closed — {}, "true", 1, null, an empty or non-JSON 200,
+ *           trailing data and a duplicated `verified` → EHEM_ERR_PROTOCOL;
+ *           the fw-1.2.2 raw-status remap is gone: verify
+ *           400 / 403 / 404 / 409 / 500 and sign 400 / 403 / 404 / 406 / 409
+ *           / 500 follow the device table; EHEM_ERR_ARG guards [sig > 4627,
+ *           ctx > 255, msg bounds] with zero I/O)
  *
  * Helpers mirror test_sign.c / test_cipher.c.
  */
@@ -174,8 +179,13 @@ static void test_mlkem_bad_ss_is_protocol(void **state)
 }
 
 /* -------------------------------------------------------------------------- */
-/* ML-DSA: bodies, decode, empty-200, out-of-range status                      */
+/* ML-DSA: bodies, decode, the verified field, device statuses                 */
 /* -------------------------------------------------------------------------- */
+
+static const char VERIFIED_TRUE[] = "{\"verified\":true}";
+#define MLDSA_FALSE_MSG \
+    "/api/crypto/pqc/mldsa/verify: signature not valid (or not the key's " \
+    "signature size, or the device could not run the check)"
 
 static void test_mldsa_sign_and_verify_bodies(void **state)
 {
@@ -187,7 +197,9 @@ static void test_mldsa_sign_and_verify_bodies(void **state)
     push_login(fake, "d1");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
                                                   MLDSA_SIGN_RESP), 0);
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    /* fw 1.3.x: a valid signature is 200 {"verified":true} (OAS 7722-7728). */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  VERIFIED_TRUE), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_mldsa_signature *sig = NULL;
@@ -226,39 +238,128 @@ static void test_mldsa_sign_and_verify_bodies(void **state)
     fake_transport_free(fake);
 }
 
-/* The fw v1.2.2 failed-verify quirk: raw crypto codes in the status line. */
-static void expect_verify_status(long status, ehem_rc want_rc)
+/* One ML-DSA verify against a single queued reply (`body` NULL = empty):
+ * asserts rc, http_status, the whole message when `want_msg` is non-NULL,
+ * and that exactly one verify request was sent. */
+static void expect_verify(long status, const char *body, ehem_rc want_rc,
+                          long want_status, const char *want_msg)
 {
     set_now(EJWT_FX_NOW);
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "dv");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status, body),
+                     0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_rc rc = ehem_mldsa_verify(ctx, TEST_KID, MSG3, 3, NULL, 0, SIG4, 4);
+    if (rc != want_rc) {
+        print_error("status %ld body %s: rc=%s, wanted %s\n", status,
+                    body != NULL ? body : "(empty)", ehem_rc_str(rc),
+                    ehem_rc_str(want_rc));
+    }
+    assert_int_equal(rc, want_rc);
+    assert_int_equal(ehem_last_error(ctx)->http_status, want_status);
+    if (want_msg != NULL) {
+        assert_string_equal(ehem_last_error(ctx)->message, want_msg);
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+static void test_mldsa_verify_result_field(void **state)
+{
+    (void)state;
+    static const char *const no_boolean[] = {
+        "{}",
+        "{\"verified\":\"true\"}",
+        "{\"verified\":1}",
+        "{\"verified\":null}",
+        "{\"alg\":\"MLDSA65\"}",
+    };
+    size_t i;
+
+    expect_verify(200, VERIFIED_TRUE, EHEM_OK, 0, "");
+    /* Invalid, wrong size or a check the device could not run — one
+     * `false` (OAS 7724-7728). */
+    expect_verify(200, "{\"verified\":false}", EHEM_ERR_VERIFY_FAILED, 200,
+                  MLDSA_FALSE_MSG);
+    /* Fail closed. */
+    for (i = 0; i < sizeof no_boolean / sizeof no_boolean[0]; i++) {
+        expect_verify(200, no_boolean[i], EHEM_ERR_PROTOCOL, 200,
+                      "/api/crypto/pqc/mldsa/verify: response has no "
+                      "boolean 'verified'");
+    }
+    expect_verify(200, NULL, EHEM_ERR_PROTOCOL, 200,
+                  "/api/crypto/pqc/mldsa/verify: empty response body");
+    expect_verify(200, "<html>", EHEM_ERR_PROTOCOL, 0,
+                  "/api/crypto/pqc/mldsa/verify: malformed JSON response");
+    /* Exactly one JSON object (the strict parse) with one `verified`. */
+    expect_verify(200, "{\"verified\":true}garbage", EHEM_ERR_PROTOCOL, 0,
+                  "/api/crypto/pqc/mldsa/verify: malformed JSON response");
+    expect_verify(200, "{\"verified\":true}{\"verified\":false}",
+                  EHEM_ERR_PROTOCOL, 0,
+                  "/api/crypto/pqc/mldsa/verify: malformed JSON response");
+    expect_verify(200, "{\"verified\":true,\"verified\":false}",
+                  EHEM_ERR_PROTOCOL, 200,
+                  "/api/crypto/pqc/mldsa/verify: response has more than one "
+                  "'verified'");
+    expect_verify(200, "{\"verified\":false,\"verified\":true}",
+                  EHEM_ERR_PROTOCOL, 200,
+                  "/api/crypto/pqc/mldsa/verify: response has more than one "
+                  "'verified'");
+    expect_verify(200, "{\"verified\":true}\r\n", EHEM_OK, 0, "");
+}
+
+/* verifies: REQ-API-013, REQ-OPS-008 (verify OAS 7773-7795) */
+static void test_mldsa_verify_device_statuses(void **state)
+{
+    (void)state;
+    /* 400: a malformed field, a key that is not ML-DSA with a public part. */
+    expect_verify(400, NULL, EHEM_ERR_ARG, 400, NULL);
+    expect_verify(403, NULL, EHEM_ERR_SCOPE_DENIED, 403, NULL);
+    expect_verify(404, NULL, EHEM_ERR_NOT_FOUND, 404, NULL);
+    /* 409: FLS / not initialised / busy / repository / the ML-DSA lock. */
+    expect_verify(409, NULL, EHEM_ERR_STATE, 409, NULL);
+    expect_verify(500, NULL, EHEM_ERR_DEVICE, 500, NULL);
+    /* No raw-status remap any more: a 1xx is the table's PROTOCOL (the fw
+     * 1.2.2 branch turned it into DEVICE). */
+    expect_verify(100, NULL, EHEM_ERR_PROTOCOL, 100, NULL);
+}
+
+static void expect_sign_status(ehem_rc want_rc, long status)
+{
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "ds");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status, NULL),
                      0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_mldsa_signature *sig = NULL;
 
-    assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, MSG3, 3, NULL, 0,
-                                       SIG4, 4), want_rc);
+    assert_int_equal(ehem_mldsa_sign(ctx, TEST_KID, MSG3, 3, NULL, 0, &sig),
+                     want_rc);
+    assert_null(sig);
     assert_int_equal(ehem_last_error(ctx)->http_status, status);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-static void test_mldsa_verify_out_of_range_status(void **state)
+/* verifies: REQ-API-013, REQ-OPS-008 (sign OAS 7673-7703) */
+static void test_mldsa_sign_device_statuses(void **state)
 {
     (void)state;
-    /* 65307 = SIG_VERIFY_E (-229) printed as unsigned 16-bit; ≥ 400 maps
-     * to DEVICE in the shared path already. */
-    expect_verify_status(65307, EHEM_ERR_DEVICE);
-    /* A raw negative (or sub-200) status must ALSO surface as DEVICE, not
-     * PROTOCOL — the device answered, buggily (REQ-OPS-008). */
-    expect_verify_status(-229, EHEM_ERR_DEVICE);
-    expect_verify_status(100, EHEM_ERR_DEVICE);
-    /* The documented mapping still holds. */
-    expect_verify_status(406, EHEM_ERR_DEVICE);
-    expect_verify_status(403, EHEM_ERR_SCOPE_DENIED);
+    expect_sign_status(EHEM_ERR_ARG, 400);          /* not an ML-DSA key, … */
+    expect_sign_status(EHEM_ERR_SCOPE_DENIED, 403);
+    expect_sign_status(EHEM_ERR_NOT_FOUND, 404);    /* incl. the seed lock */
+    expect_sign_status(EHEM_ERR_DEVICE, 406);       /* the signing call */
+    expect_sign_status(EHEM_ERR_STATE, 409);        /* incl. the ML-DSA lock */
+    expect_sign_status(EHEM_ERR_DEVICE, 500);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -355,7 +456,9 @@ int main(void)
         cmocka_unit_test(test_mlkem_encaps_decaps_roundtrip),
         cmocka_unit_test(test_mlkem_bad_ss_is_protocol),
         cmocka_unit_test(test_mldsa_sign_and_verify_bodies),
-        cmocka_unit_test(test_mldsa_verify_out_of_range_status),
+        cmocka_unit_test(test_mldsa_verify_result_field),
+        cmocka_unit_test(test_mldsa_verify_device_statuses),
+        cmocka_unit_test(test_mldsa_sign_device_statuses),
         cmocka_unit_test(test_pqc_arg_guards),
         cmocka_unit_test(test_pqc_device_errors),
     };

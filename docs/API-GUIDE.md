@@ -75,11 +75,18 @@ Signing with a device key and verifying the result on the device:
 
 ```c
     ehem_signature *sig = NULL;
-    rc = ehem_sign(ctx, kid_hex, msg, msg_len,
-                   EHEM_SIGN_ALG_ED25519, NULL, 0, &sig);
+    rc = ehem_sign(ctx, kid_hex, EHEM_SIGN_ALG_ED25519, msg, msg_len,
+                   NULL, 0, &sig);
     if (rc == EHEM_OK) {
-        rc = ehem_verify(ctx, kid_hex, msg, msg_len, sig->sig, sig->len,
-                         EHEM_SIGN_ALG_ED25519, NULL, 0);   /* EHEM_OK = valid */
+        rc = ehem_verify(ctx, kid_hex, EHEM_SIGN_ALG_ED25519, msg, msg_len,
+                         NULL, 0, sig->sig, sig->sig_len);
+        if (rc == EHEM_OK) {
+            /* valid: the device answered {"verified": true} */
+        } else if (rc == EHEM_ERR_VERIFY_FAILED) {
+            /* checked by the device and NOT valid */
+        } else {
+            /* no verdict: transport, auth, device or protocol error */
+        }
     }
     ehem_signature_free(sig);
 ```
@@ -173,9 +180,17 @@ Binding remaps that stay (each documented in its header):
 | the login challenge (`GET /api/auth/token`) | 409 → `EHEM_ERR_STATE` with the detail "device not initialised, or busy (software install / disk format after init)" | REQ-AUTH-003 |
 | `ehem_device_init` | each precondition status explained in the detail; the rc is the table's | REQ-AUTH-011 |
 | `ehem_ext_validate` | 406 → `EHEM_ERR_DEVICE` naming "slots full or already paired" | REQ-AUTH-006 |
-| `ehem_mldsa_verify` | a completed non-200 whose status maps to `EHEM_ERR_PROTOCOL` (fw 1.2.2's raw crypto error code in the status line) → `EHEM_ERR_DEVICE` | REQ-OPS-008 (a fw 1.2.2 quirk; the 2.0 verify rework replaces it) |
 | `ehem_key_search` / `_search_all` | 404 → an empty page | REQ-KEY-002 (goes in 2.0: on 1.3.1 no match is an empty 200, a 404 a route mismatch) |
-| `ehem_key_delete`, `ehem_key_update`, `ehem_system_reboot` / `_shutdown` / `_wipeout`, the storage calls, `ehem_verify`, `ehem_hmac_verify` | an empty 200 → `EHEM_OK` (not a status remap — the shared path reads an empty 2xx body as `EHEM_ERR_PROTOCOL` / 200) | each binding's REQ |
+| `ehem_key_delete`, `ehem_key_update`, `ehem_system_reboot` / `_shutdown` / `_wipeout`, the storage calls | an empty 200 → `EHEM_OK` (not a status remap — the shared path reads an empty 2xx body as `EHEM_ERR_PROTOCOL` / 200) | each binding's REQ |
+
+The **verify calls** read the 200 body instead (REQ-OPS-003, REQ-OPS-005,
+REQ-OPS-008): `ehem_verify`, `ehem_hmac_verify` and `ehem_mldsa_verify`
+return `EHEM_OK` only for `{"verified": true}`,
+`EHEM_ERR_VERIFY_FAILED` (`http_status` 200) for `{"verified": false}`
+and `EHEM_ERR_PROTOCOL` for any other 200 — a missing, `null`,
+non-boolean or repeated `verified`, an empty body, or a body that is not
+exactly one JSON object (trailing data included) — fail closed. Their
+non-2xx statuses follow the table above without a remap.
 
 A binding may add detail text to a row (in 2.0 the raw-ECDH policy 403,
 the `auth/init` 409 cause, the `defrag/check` / `start` 503) without
@@ -447,6 +462,7 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_system_config_install_cert()` input | `crt_b64` sent as given — firmware 1.3.x demands strict base64 for `crt`, so a line-wrapped chain (the check-in's `newcrt` may be one) would be its 400 | every CR, LF and space removed, then strict standard base64 required (padded, canonical) — otherwise `EHEM_ERR_ARG`, `http_status` 0, nothing sent | Pass the harvested `newcrt_chain` unchanged; other input must be padded standard base64 |
 | `ehem_system_config_install_cert()` refusals | a 400 carried the validator's payload in `device_payload`; 409 = an install in progress | a 400 arrives with an EMPTY body (`device_payload` NULL): not a certificate, issued for another host name, not matching the stored key, or no stored TLS key; 409 = busy (software install, PPA disk format) or a concurrent configuration save (`{"updated":false}`, the certificate stays imported) → `EHEM_ERR_STATE`; 500 → `EHEM_ERR_DEVICE` | Report the cause from the call's documentation, not from the payload; repeat after a 409 |
 | `ehem_cert_inspect()` input | lenient base64 (unpadded or non-canonical accepted; a line break refused) | CR, LF and space removed, then strict base64 — the same reading as the install: an unpadded or non-canonical string is `EHEM_ERR_PROTOCOL` | Pass chains in the form the device accepts |
+| Verify result: `ehem_verify`, `ehem_hmac_verify`, `ehem_mldsa_verify` | `EHEM_OK` for an empty 200 (firmware 1.2.2's "valid"); an invalid signature or MAC was the device's 406 → `EHEM_ERR_DEVICE` (ML-DSA: a raw crypto code in the status line → `EHEM_ERR_DEVICE`); against firmware 1.3.x the 1.x binding returns `EHEM_OK` for **every** 200, `{"verified": false}` included — it accepts forged signatures there | `EHEM_OK` only for `{"verified": true}`; `{"verified": false}` → `EHEM_ERR_VERIFY_FAILED`, `http_status` 200 ("signature not valid", "MAC does not match"; ML-DSA: "… or not the key's signature size, or the device could not run the check"); any other 200 → `EHEM_ERR_PROTOCOL`; a malformed request → `EHEM_ERR_ARG` (400). `ehem_verify`, `ehem_mldsa_verify`: a kid the device does not hold → `EHEM_ERR_NOT_FOUND` (404; was one 406 with "invalid"), a key (or, for `ehem_verify`, an `alg`) that does not fit → `EHEM_ERR_ARG` (400). `ehem_hmac_verify`, mode 0: a kid the device does not hold or an AES / `SHA1` key → `EHEM_ERR_NOT_FOUND` (404), an asymmetric key → `false` → `EHEM_ERR_VERIFY_FAILED`; modes 1 / 2: every key or ECDH failure, an unknown `kid` / `ext_kid` included → `false` → `EHEM_ERR_VERIFY_FAILED` | Treat `EHEM_ERR_VERIFY_FAILED` as "signature / MAC invalid" (PKCS#11 `CKR_SIGNATURE_INVALID`) and stop reading `EHEM_ERR_DEVICE` as "invalid"; keep accepting only `EHEM_OK`. A 1.x consumer that maps only `EHEM_OK` to "valid" stays fail closed, but reports a rejected signature as an error. For `ehem_hmac_verify` in the ECDH-derived modes (and for an asymmetric kid in mode 0) `EHEM_ERR_VERIFY_FAILED` also covers "no MAC could be computed" |
 
 ## Module index
 
@@ -512,9 +528,9 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | Symbol | What it is |
 |---|---|
 | `ehem_sign`, `ehem_signature`, `ehem_signature_free` | ECDSA (DER) / EdDSA (raw) signatures |
-| `ehem_verify` | device-side verification (`EHEM_OK` = valid) |
+| `ehem_verify` | device-side ECDSA / EdDSA verification: `EHEM_OK` = `{"verified": true}`, `EHEM_ERR_VERIFY_FAILED` = checked and not valid, `EHEM_ERR_PROTOCOL` = no boolean result (fail closed); 400 → ARG, 404 → NOT_FOUND, 409 → STATE |
 | `ehem_ecdh`, `ehem_ecdh_secret`, `ehem_ecdh_secret_free` | ECDH shared secret (raw mode truncates to 32 B on fw v1.2.2 — use hashed algs for >256-bit curves) |
-| `ehem_hmac`, `ehem_mac`, `ehem_mac_free`, `ehem_hmac_verify` | HMAC by stored or ECDH-derived key |
+| `ehem_hmac`, `ehem_mac`, `ehem_mac_free`, `ehem_hmac_verify` | HMAC by a stored HMAC key (mode 0) or the raw ECDH secret (modes 1 / 2); `ehem_hmac_verify` reads `verified` like `ehem_verify` (in modes 1 / 2 `EHEM_ERR_VERIFY_FAILED` also covers a key or ECDH failure); hash: every failure, "not found" included, is the device's 406 → `EHEM_ERR_DEVICE`; verify, mode 0: kid not found or an AES / SHA1 key → 404 → `EHEM_ERR_NOT_FOUND` |
 | `ehem_encrypt`, `ehem_ciphertext`, `ehem_ciphertext_free` | AES encrypt (IV always device-generated) |
 | `ehem_decrypt`, `ehem_plaintext`, `ehem_plaintext_free` | AES decrypt (plaintext zeroized on free) |
 | `ehem_wrap`, `ehem_wrapped`, `ehem_wrapped_free` | AES key wrap (RFC 3394/5649 style) |
@@ -522,7 +538,7 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | `ehem_mlkem_encaps`, `ehem_mlkem_encaps_result`, `ehem_mlkem_encaps_result_free` | ML-KEM encapsulate (ss zeroized) |
 | `ehem_mlkem_decaps`, `ehem_mlkem_secret`, `ehem_mlkem_secret_free` | ML-KEM decapsulate |
 | `ehem_mldsa_sign`, `ehem_mldsa_signature`, `ehem_mldsa_signature_free` | ML-DSA signatures |
-| `ehem_mldsa_verify` | ML-DSA verification |
+| `ehem_mldsa_verify` | ML-DSA verification: reads `verified` like `ehem_verify` (`false` also = not the key's signature size, or a check the device could not run); 400 → ARG, 404 → NOT_FOUND, 409 (incl. the ML-DSA lock) → STATE |
 | `ehem_random` | device hardware RNG (harvested from AES-CBC IVs; needs a caller-designated AES key) |
 | `EHEM_SIGN_ALG_ED25519`, `EHEM_SIGN_ALG_ED25519CTX`, `EHEM_SIGN_ALG_ED25519PH`, `EHEM_SIGN_ALG_ED448`, `EHEM_SIGN_ALG_ED448PH`, `EHEM_SIGN_ALG_SHA256_ECDSA`, `EHEM_SIGN_ALG_SHA384_ECDSA`, `EHEM_SIGN_ALG_SHA512_ECDSA` | ExDSA selectors |
 | `EHEM_HASH_ALG_SHA2_256`, `EHEM_HASH_ALG_SHA2_384`, `EHEM_HASH_ALG_SHA2_512`, `EHEM_HASH_ALG_SHA3_256`, `EHEM_HASH_ALG_SHA3_384`, `EHEM_HASH_ALG_SHA3_512` | hash selectors (ecdh/hmac) |

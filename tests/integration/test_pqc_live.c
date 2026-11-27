@@ -1,17 +1,20 @@
 /*
  * test_pqc_live.c — live ML-KEM and ML-DSA: KEM round-trip (encaps → decaps
  * same ss), ML-DSA sign → device verify ± ctx, size checks per parameter
- * set, and the two REQ-OPS-007/008 firmware-quirk probes (decaps `alg`
- * value; failed-verify raw HTTP status).
+ * set, the fail-closed verify negatives of firmware 1.3.x and the decaps
+ * `alg` probe.
  *
  * verifies: REQ-OPS-007 (live: MLKEM768 encaps → 32B ss + 1088B ct + alg
- *           "MLKEM768"; decaps(ct) → identical ss; truncated ct → 406;
- *           MLKEM512 round-trip with 768B ct; PROBE: the decaps `alg`
- *           value is recorded),
+ *           "MLKEM768"; decaps(ct) → identical ss; truncated ct → the
+ *           device's 400 → EHEM_ERR_ARG [status reform, OAS 7147-7149];
+ *           MLKEM512 round-trip with 768B ct; PROBE: the decaps `alg` value
+ *           is recorded),
  *           REQ-OPS-008 (live: MLDSA65 sign → 3309B sig + alg "MLDSA65" →
- *           device verify EHEM_OK; ctx round-trip + cross-ctx verify
- *           fails; MLDSA44 round-trip with 2420B sig; PROBE: the HTTP
- *           status of an invalid-signature verify is recorded),
+ *           device verify EHEM_OK; one flipped bit → {"verified": false} →
+ *           EHEM_ERR_VERIFY_FAILED, http_status 200; ctx round-trip OK and
+ *           the cross-ctx verify → EHEM_ERR_VERIFY_FAILED, 200; MLDSA44
+ *           round-trip with 2420B sig, and that signature against the
+ *           MLDSA65 key [wrong size] → EHEM_ERR_VERIFY_FAILED, 200),
  *           REQ-NET-007 (live: an ML-DSA-87 EHEMTEST key signs a 2048-B
  *           message; verifying that valid signature over that message is a
  *           ~8.9 KB JSON body → EHEM_ERR_ARG with http_status 0 — refused by
@@ -115,11 +118,14 @@ static void test_mlkem_roundtrips_and_alg_probe(void **state)
     ehem_mlkem_secret_free(ds);
     ds = NULL;
 
-    /* Truncated ct → 406. */
+    /* Truncated ct → its length does not match the key's set → the device's
+     * 400 → EHEM_ERR_ARG (fw 1.3.x status reform, OAS 7147-7149; 1.2.2
+     * said 406). The rest of the ML-KEM 1.3.1 work is STEP-M14-220's. */
     assert_int_equal(ehem_mlkem_decaps(s->ctx, kid768, er->ct,
                                        er->ct_len - 16, &ds),
-                     EHEM_ERR_DEVICE);
-    assert_int_equal(ehem_last_error(s->ctx)->http_status, 406);
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 400);
+    assert_null(ds);
     ehem_mlkem_encaps_result_free(er);
     er = NULL;
 
@@ -140,15 +146,27 @@ static void test_mlkem_roundtrips_and_alg_probe(void **state)
 /* ML-DSA                                                                      */
 /* -------------------------------------------------------------------------- */
 
-static void test_mldsa_roundtrips_ctx_and_status_probe(void **state)
+/* One ML-DSA verify, the outcome printed for the record. */
+static ehem_rc mldsa_verify_logged(pqc_state *s, const char *what,
+                                   const char *kid,
+                                   const uint8_t *sctx, size_t sctx_len,
+                                   const ehem_mldsa_signature *sig)
+{
+    ehem_rc rc = ehem_mldsa_verify(s->ctx, kid, MSG, MSG_LEN, sctx, sctx_len,
+                                   sig->sig, sig->sig_len);
+    printf("[test_pqc_live] %s: rc=%s http=%ld (%s)\n", what,
+           ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status,
+           ehem_last_error(s->ctx)->message);
+    return rc;
+}
+
+static void test_mldsa_roundtrips_ctx_and_negatives(void **state)
 {
     pqc_state *s = *state;
     char kid65[EHEM_KID_HEX_SIZE], kid44[EHEM_KID_HEX_SIZE];
     ehem_mldsa_signature *sig = NULL;
     static const uint8_t sctx[5] = { 'p', 'q', 'c', '-', '1' };
     static const uint8_t sctx2[5] = { 'p', 'q', 'c', '-', '2' };
-    ehem_rc rc;
-    long status;
 
     /* MLDSA65: sign → device verify. */
     create_key(s, "MLDSA65", kid65);
@@ -156,20 +174,20 @@ static void test_mldsa_roundtrips_ctx_and_status_probe(void **state)
                                      &sig), EHEM_OK);
     assert_string_equal(sig->alg, "MLDSA65");
     assert_int_equal((int)sig->sig_len, 3309);
-    assert_int_equal(ehem_mldsa_verify(s->ctx, kid65, MSG, MSG_LEN, NULL, 0,
-                                       sig->sig, sig->sig_len), EHEM_OK);
+    assert_int_equal(mldsa_verify_logged(s, "MLDSA65 own signature", kid65,
+                                         NULL, 0, sig), EHEM_OK);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 0);
 
-    /* REQ-OPS-008 PROBE: flip one bit — what status does a FAILED verify
-     * really produce on fw v1.2.2? (Doc says 406; the code path emits the
-     * raw crypto error.) The SDK must report EHEM_ERR_DEVICE either way. */
+    /* One flipped bit → {"verified": false} → VERIFY_FAILED, 200 (fw 1.2.2
+     * put a raw crypto code in the status line; under 1.x this read EHEM_OK
+     * on fw 1.3.1 — baseline root cause 1). */
     sig->sig[100] ^= 0x01;
-    rc = ehem_mldsa_verify(s->ctx, kid65, MSG, MSG_LEN, NULL, 0,
-                           sig->sig, sig->sig_len);
-    status = ehem_last_error(s->ctx)->http_status;
-    printf("REQ-OPS-008 PROBE: invalid-signature verify → rc=%d, "
-           "HTTP status %ld (doc claimed 406)\n", (int)rc, status);
-    assert_int_equal(rc, EHEM_ERR_DEVICE);
-    assert_int_not_equal(status, 200);
+    assert_int_equal(mldsa_verify_logged(s, "MLDSA65 one flipped bit", kid65,
+                                         NULL, 0, sig),
+                     EHEM_ERR_VERIFY_FAILED);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 200);
+    assert_non_null(strstr(ehem_last_error(s->ctx)->message,
+                           "signature not valid"));
     sig->sig[100] ^= 0x01;
     ehem_mldsa_signature_free(sig);
     sig = NULL;
@@ -177,13 +195,16 @@ static void test_mldsa_roundtrips_ctx_and_status_probe(void **state)
     /* ctx round-trip + cross-ctx failure. */
     assert_int_equal(ehem_mldsa_sign(s->ctx, kid65, MSG, MSG_LEN,
                                      sctx, sizeof sctx, &sig), EHEM_OK);
-    assert_int_equal(ehem_mldsa_verify(s->ctx, kid65, MSG, MSG_LEN,
-                                       sctx, sizeof sctx,
-                                       sig->sig, sig->sig_len), EHEM_OK);
-    assert_int_equal(ehem_mldsa_verify(s->ctx, kid65, MSG, MSG_LEN,
-                                       sctx2, sizeof sctx2,
-                                       sig->sig, sig->sig_len),
-                     EHEM_ERR_DEVICE);
+    assert_int_equal(mldsa_verify_logged(s, "MLDSA65 ctx round trip", kid65,
+                                         sctx, sizeof sctx, sig), EHEM_OK);
+    assert_int_equal(mldsa_verify_logged(s, "MLDSA65 other ctx", kid65,
+                                         sctx2, sizeof sctx2, sig),
+                     EHEM_ERR_VERIFY_FAILED);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 200);
+    /* No ctx at all for a ctx signature: false as well. */
+    assert_int_equal(mldsa_verify_logged(s, "MLDSA65 ctx signature, no ctx",
+                                         kid65, NULL, 0, sig),
+                     EHEM_ERR_VERIFY_FAILED);
     ehem_mldsa_signature_free(sig);
     sig = NULL;
 
@@ -193,8 +214,15 @@ static void test_mldsa_roundtrips_ctx_and_status_probe(void **state)
                                      &sig), EHEM_OK);
     assert_string_equal(sig->alg, "MLDSA44");
     assert_int_equal((int)sig->sig_len, 2420);
-    assert_int_equal(ehem_mldsa_verify(s->ctx, kid44, MSG, MSG_LEN, NULL, 0,
-                                       sig->sig, sig->sig_len), EHEM_OK);
+    assert_int_equal(mldsa_verify_logged(s, "MLDSA44 own signature", kid44,
+                                         NULL, 0, sig), EHEM_OK);
+
+    /* That ML-DSA-44 signature against the ML-DSA-65 key: not the key's
+     * signature size → {"verified": false} (OAS 7724-7728), not a 400. */
+    assert_int_equal(mldsa_verify_logged(s, "MLDSA44 signature, MLDSA65 key",
+                                         kid65, NULL, 0, sig),
+                     EHEM_ERR_VERIFY_FAILED);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 200);
 
     ehem_mldsa_signature_free(sig);
 }
@@ -252,7 +280,7 @@ int main(void)
 
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_mlkem_roundtrips_and_alg_probe),
-        cmocka_unit_test(test_mldsa_roundtrips_ctx_and_status_probe),
+        cmocka_unit_test(test_mldsa_roundtrips_ctx_and_negatives),
         cmocka_unit_test(test_mldsa87_long_verify_refused_locally),
     };
     if (ehem_global_init() != EHEM_OK) {

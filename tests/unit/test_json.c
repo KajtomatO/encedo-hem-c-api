@@ -2,7 +2,10 @@
  * test_json.c — internal JSON helper layer (src/json.h).
  *
  * verifies: REQ-BUILD-003 (a document round-trips through the helper layer;
- *           tolerant getters honor the present/absent/wrong-type contract)
+ *           tolerant getters honor the present/absent/wrong-type contract;
+ *           the strict parse refuses trailing data, key_count sees
+ *           duplicate members — the two helpers the verify result of
+ *           REQ-OPS-003 / REQ-OPS-005 / REQ-OPS-008 rests on)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -128,12 +131,85 @@ static void test_parse_failure(void **state)
     ehem_json_string_free(NULL);
 }
 
+/* The strict parse takes exactly one JSON value (trailing JSON whitespace
+ * allowed); the tolerant one ignores what follows the value. */
+static void test_parse_strict(void **state)
+{
+    (void)state;
+    static const char *const refused[] = {
+        "{\"verified\":true}garbage",
+        "{\"verified\":true}{\"verified\":false}",
+        "{\"verified\":true} x",
+        "{\"verified\":true},",
+        "{ not valid json",
+        "",
+        "   ",
+    };
+    static const char *const accepted[] = {
+        "{\"verified\":true}",
+        "  {\"verified\":true}",
+        "{\"verified\":true} \t\r\n",
+        "true",
+    };
+    ehem_json *root;
+    size_t i;
+
+    for (i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        assert_null(ehem_json_parse_strict(refused[i], strlen(refused[i])));
+    }
+    for (i = 0; i < sizeof accepted / sizeof accepted[0]; i++) {
+        root = ehem_json_parse_strict(accepted[i], strlen(accepted[i]));
+        assert_non_null(root);
+        ehem_json_free(root);
+    }
+    assert_null(ehem_json_parse_strict(NULL, 0));
+
+    /* `len` bounds the document: bytes past it are not read. */
+    root = ehem_json_parse_strict("{\"a\":1}garbage", 7);
+    assert_non_null(root);
+    ehem_json_free(root);
+
+    /* The tolerant parse keeps its contract (trailing bytes ignored). */
+    root = ehem_json_parse("{\"verified\":true}garbage", 24);
+    assert_non_null(root);
+    ehem_json_free(root);
+}
+
+/* key_count counts duplicate members (the getters read the first one). */
+static void test_key_count(void **state)
+{
+    (void)state;
+    static const char DUP[] =
+        "{\"verified\":true,\"x\":1,\"verified\":false,\"Verified\":1}";
+    ehem_json *root = ehem_json_parse(DUP, strlen(DUP));
+    bool b = false;
+
+    assert_non_null(root);
+    assert_int_equal((int)ehem_json_key_count(root, "verified"), 2);
+    assert_int_equal((int)ehem_json_key_count(root, "x"), 1);
+    assert_int_equal((int)ehem_json_key_count(root, "Verified"), 1);
+    assert_int_equal((int)ehem_json_key_count(root, "absent"), 0);
+    assert_int_equal((int)ehem_json_key_count(root, NULL), 0);
+    assert_int_equal((int)ehem_json_key_count(NULL, "verified"), 0);
+    /* The getter sees only the first of the two. */
+    assert_true(ehem_json_get_bool(root, "verified", &b));
+    assert_true(b);
+    ehem_json_free(root);
+
+    root = ehem_json_parse("[1,2]", 5);
+    assert_non_null(root);
+    assert_int_equal((int)ehem_json_key_count(root, "verified"), 0);
+    ehem_json_free(root);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_roundtrip),
         cmocka_unit_test(test_absent_and_wrongtype),
         cmocka_unit_test(test_parse_failure),
+        cmocka_unit_test(test_parse_strict),
+        cmocka_unit_test(test_key_count),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

@@ -91,34 +91,70 @@ without a binding remap. The 1.2.2 criteria stay below (fw 1.2.2,
 history).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-040): the body carries exactly
+- [x] Unit (fake transport, STEP-M14-040): the body carries exactly
       `{kid, msg(b64), sign(b64), alg}` plus `ctx(b64)` only when given
       (byte-exact); `{"verified":true}` → `EHEM_OK`; `{"verified":false}` →
       `EHEM_ERR_VERIFY_FAILED` with http_status 200 and the detail
       "signature not valid".
-- [ ] Unit: `{}`, `{"verified":"true"}`, `{"verified":1}`,
+      — 2026-11-27 (STEP-M14-040): tests/unit/test_verify.c
+      `test_verify_body_and_ok` (body byte-exact without `ctx`,
+      `{"verified":true}` → OK, http_status 0),
+      `test_verify_with_sig_ctx_verified_true` (with `ctx`, an extra member
+      ignored), `test_verify_false_is_verify_failed` (VERIFY_FAILED, 200,
+      message exactly `/api/crypto/exdsa/verify: signature not valid`).
+- [x] Unit: `{}`, `{"verified":"true"}`, `{"verified":1}`,
       `{"verified":null}`, an empty 200 body and a non-JSON 200 body →
       `EHEM_ERR_PROTOCOL`; none of them returns `EHEM_OK` (the 1.x
       `test_verify_with_sig_ctx_and_body_200` acceptance of `{"ok":1}` is
       replaced).
-- [ ] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
+      — 2026-11-27 (STEP-M14-040): `test_verify_no_boolean_is_protocol`
+      — those six plus `{"ok":1}`, `[true]` / `{}` values, `"Verified"`,
+      `true` and an array body, each → PROTOCOL with the whole message
+      asserted; linked against the pre-change binding the same cases
+      return `EHEM_OK` (`reply {"verified":false}: rc=EHEM_OK`). Strict
+      body (review fix): `test_verify_one_json_document` — trailing data,
+      a second document and a trailing comma → PROTOCOL / 0 "malformed
+      JSON response"; a duplicated `verified` (true/false, false/true,
+      true/true) → PROTOCOL / 200 "response has more than one
+      'verified'"; trailing JSON whitespace still OK / VERIFY_FAILED;
+      with the earlier request_json-based helper these returned
+      `EHEM_OK`.
+- [x] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
       `EHEM_ERR_SCOPE_DENIED`, 404 → `EHEM_ERR_NOT_FOUND`, 409 →
       `EHEM_ERR_STATE`; the pre-validation list above → `EHEM_ERR_ARG` with
       zero transport calls.
-- [ ] After `ehem_sign` of the same kid, `ehem_verify` performs no second
+      — 2026-11-27 (STEP-M14-040): `test_verify_device_errors` (400 / 403
+      / 404 / 409 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / STATE / DEVICE,
+      each status in http_status; the "406 = invalid" case dropped),
+      `test_verify_arg_guards` (13 guards, 0 requests).
+- [x] After `ehem_sign` of the same kid, `ehem_verify` performs no second
       token acquisition (shared per-KID cache entry — unit test asserting
       request counts).
+      — 2026-11-27 (STEP-M14-040): `test_verify_shares_sign_token` (the
+      verify reply now `{"verified":true}`; 4 requests, one token).
 - [ ] Rev 2: include/ehem/crypto.h documents the `verified` contract, raw
       `r ‖ s` input with the per-curve sizes, `ECDSA` prehash and the
       1.3.1 statuses — no "empty-body 200", "406" or "DER" text is left for
       `ehem_verify`; the `EHEM_VERIFY_SIG_MAX` comment names the device cap
       instead of "DER-encoded P-521"; docs/API-GUIDE.md "Migrating from
       1.x" records the new return-value meaning.
-- [ ] Live on the virtual HEM: an `EHEMTEST` ED25519 key signs via
+      *(2026-11-27, STEP-M14-040 — partly: the `verified` contract and the
+      1.3.1 statuses are in the `ehem_verify` doc, no "empty-body 200" or
+      "406" text is left in it, and the "Migrating from 1.x" verify row is
+      written; the raw `r ‖ s` input with the per-curve sizes, the `ECDSA`
+      prehash, the remaining "DER" text and the `EHEM_VERIFY_SIG_MAX`
+      comment are STEP-M14-050's.)*
+- [x] Live on the virtual HEM: an `EHEMTEST` ED25519 key signs via
       `ehem_sign` and `ehem_verify` of that signature → `EHEM_OK`; the same
       signature with one flipped bit, and separately a truncated `msg`, →
       `EHEM_ERR_VERIFY_FAILED` with http_status 200; a 63-byte Ed25519
       signature → `EHEM_ERR_VERIFY_FAILED`; cleanup per REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-040), `v1.3.1-sim`: test_verify_live
+      `test_sign_then_device_verify` — own signature `EHEM_OK` (http 0),
+      one flipped bit / truncated message / 63-byte signature each
+      `EHEM_ERR_VERIFY_FAILED` http 200 "signature not valid", the intact
+      signature `EHEM_OK` again; the key deleted in the test, the rest by
+      the tracked cleanup.
 - [ ] Live: an `EHEMTEST` SECP256R1 key with mode `ExDSA`: a
       `SHA256WithECDSA` signature (64 bytes raw) verifies → `EHEM_OK`; one
       flipped bit → `EHEM_ERR_VERIFY_FAILED`; the signature cut to 63 bytes
@@ -126,7 +162,11 @@ history).
 - [ ] Live (prehash): the P-256 key signs with `ECDSA` over SHA-256(msg);
       `ehem_verify` with `ECDSA` and the digest → `EHEM_OK`, and the same
       signature verified with `SHA256WithECDSA` over `msg` → `EHEM_OK`.
-- [ ] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404.
+- [x] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404.
+      — 2026-11-27 (STEP-M14-040), `v1.3.1-sim`: test_verify_live — the
+      Ed25519 key deleted, then its signature verified by the same kid →
+      `EHEM_ERR_NOT_FOUND` http 404 (`/api/crypto/exdsa/verify: HTTP 404
+      (not found)`).
 - [ ] Physical validation (STEP-M14-310): the Ed25519 and P-256 verify
       round trips and the flipped-bit `EHEM_ERR_VERIFY_FAILED` repeat on the
       physical 1.3.1 device.

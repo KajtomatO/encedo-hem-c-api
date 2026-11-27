@@ -10,6 +10,7 @@
 #include "json.h"
 
 #include <limits.h>
+#include <string.h>
 
 #include "vendor/cjson/cJSON.h"
 
@@ -25,6 +26,31 @@ ehem_json *ehem_json_parse(const char *data, size_t len)
      * require_null_terminated = 0 so trailing bytes past the value are tolerated
      * as long as the value itself is well-formed. */
     return cJSON_ParseWithLengthOpts(data, len, NULL, 0);
+}
+
+ehem_json *ehem_json_parse_strict(const char *data, size_t len)
+{
+    const char *end = NULL;
+    const char *stop;
+    ehem_json *root;
+
+    if (data == NULL) {
+        return NULL;
+    }
+    /* cJSON's own require_null_terminated wants the NUL INSIDE `len`, so read
+     * the parse end instead: it points just past the value. */
+    root = cJSON_ParseWithLengthOpts(data, len, &end, 0);
+    if (root == NULL || end == NULL) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    for (stop = data + len; end < stop; end++) {
+        if (*end != ' ' && *end != '\t' && *end != '\n' && *end != '\r') {
+            cJSON_Delete(root);      /* trailing data: not one JSON document */
+            return NULL;
+        }
+    }
+    return root;
 }
 
 void ehem_json_free(ehem_json *root)
@@ -87,6 +113,22 @@ bool ehem_json_has(const ehem_json *obj, const char *key)
         return false;
     }
     return cJSON_GetObjectItemCaseSensitive(obj, key) != NULL;
+}
+
+size_t ehem_json_key_count(const ehem_json *obj, const char *key)
+{
+    const cJSON *item;
+    size_t n = 0;
+
+    if (!cJSON_IsObject(obj) || key == NULL) {
+        return 0;
+    }
+    for (item = obj->child; item != NULL; item = item->next) {
+        if (item->string != NULL && strcmp(item->string, key) == 0) {
+            n++;
+        }
+    }
+    return n;
 }
 
 const ehem_json *ehem_json_get(const ehem_json *obj, const char *key)

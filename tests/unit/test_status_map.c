@@ -534,7 +534,9 @@ static void test_mldsa87_verify_refused_before_login(void **state)
     assert_non_null(strstr(ehem_last_error(ctx)->message,
                            "request body 7301 B exceeds the device limit"));
     push_login(fake, "mldsa");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    /* fw 1.3.x verify reply (REQ-OPS-008; an empty 200 is PROTOCOL now). */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"verified\":true}"), 0);
     assert_int_equal(ehem_mldsa_verify(ctx, TEST_KID, msg, 798, NULL, 0,
                                        sig, EHEM_MLDSA_SIG_MAX), EHEM_OK);
     assert_int_equal((int)fake_transport_request_count(fake), 3);

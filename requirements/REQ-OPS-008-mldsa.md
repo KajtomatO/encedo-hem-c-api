@@ -172,13 +172,22 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       caller-owned buffer; `_free` NULL-safe. — tests/unit/test_pqc.c
       `test_mldsa_sign_and_verify_bodies` (the verify reply it feeds
       becomes `{"verified":true}` in STEP-M14-040).
-- [ ] Rev 3 (unit, STEP-M14-040): `{"verified":true}` → `EHEM_OK`;
+- [x] Rev 3 (unit, STEP-M14-040): `{"verified":true}` → `EHEM_OK`;
       `{"verified":false}` → `EHEM_ERR_VERIFY_FAILED` with http_status 200
       and the detail above; `{}`, `{"verified":"true"}`, `{"verified":1}`,
       `{"verified":null}`, an empty 200 body and a non-JSON 200 body →
       `EHEM_ERR_PROTOCOL`; none of them returns `EHEM_OK`
       (`test_mldsa_verify_out_of_range_status` and the empty-200 → OK pin
       are replaced).
+      — 2026-11-27 (STEP-M14-040): tests/unit/test_pqc.c new
+      `test_mldsa_verify_result_field` (true → OK, http 0; false →
+      VERIFY_FAILED, 200, the whole detail; those six plus a sign-shaped
+      `{"alg":…}` → PROTOCOL, message asserted; review fix: trailing data
+      and a second document → PROTOCOL / 0, a duplicated `verified` in
+      either order → PROTOCOL / 200, trailing `\r\n` still OK);
+      `test_mldsa_sign_and_verify_bodies` feeds `{"verified":true}`;
+      `test_mldsa_verify_out_of_range_status` removed; against the
+      pre-change binding `{"verified":false}` returns `EHEM_OK`.
 - [ ] Rev 3 (unit, STEP-M14-220): with `mode` NULL both bodies are
       byte-identical to the rev-2 ones, and a NULL `sig_ctx` leaves `ctx`
       out of both; with `EHEM_MLDSA_MODE_HASH_SHA256` and a 32-byte digest
@@ -190,12 +199,17 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       transport calls; `ML-DSA-mu` with 64 bytes and no context is sent;
       the rev-2 guards (malformed `kid`, `msg_len` 0 / 2049, `sig_ctx_len`
       256, `sig_len` 0 / 4628) still hold.
-- [ ] Rev 3 (unit): sign 400 / 403 / 404 / 406 / 409 / 500 →
+- [x] Rev 3 (unit): sign 400 / 403 / 404 / 406 / 409 / 500 →
       `EHEM_ERR_ARG` / `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` /
       `EHEM_ERR_DEVICE` / `EHEM_ERR_STATE` / `EHEM_ERR_DEVICE`, and verify
       400 / 403 / 404 / 409 / 500 → `EHEM_ERR_ARG` /
       `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` / `EHEM_ERR_STATE` /
       `EHEM_ERR_DEVICE`, each with the device status in http_status.
+      — 2026-11-27 (STEP-M14-040): test_pqc.c new
+      `test_mldsa_sign_device_statuses` and
+      `test_mldsa_verify_device_statuses` (each row, http_status asserted;
+      plus verify 100 → the table's PROTOCOL / 100 — the fw-1.2.2
+      raw-status branch that made it DEVICE is gone).
 - [ ] Rev 3 (unit, with REQ-NET-007): a verify with a 4627-byte signature
       and a 1000-byte message → `EHEM_ERR_ARG` with zero transport calls
       (no token request either); a 4627-byte signature with a 790-byte
@@ -207,9 +221,18 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       QUIRK" or "406" text is left for ML-DSA; docs/API-GUIDE.md has the
       five `EHEM_MLDSA_MODE_*` entries and the "Migrating from 1.x" lines
       for both signatures and the new verify meaning.
+      *(2026-11-27, STEP-M14-040 — partly: the `ehem_mldsa_verify` doc
+      states the `verified` contract with the detail and the verify
+      statuses (400 / 403 / 404 / 409 incl. the lock / 500), and its
+      "empty-body 200", "FIRMWARE QUIRK" and "406" texts are gone; the
+      API-GUIDE "Migrating from 1.x" verify row and the module row are
+      written. Open for STEP-M14-220: the modes, imported-key verify, the
+      sign statuses (the `ehem_mldsa_sign` doc still points to
+      ehem_mlkem_encaps's 406 text), the per-set maxima, the 65 s advice,
+      the five macros and the two signature rows.)*
 - [ ] Rev 3 (docs sweep, STEP-M14-270): KNOWN-ISSUES.md entry 2 of "PQC
       endpoint response bugs" is closed as fixed in 1.3.1.
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM): an
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM): an
       `EHEMTEST` MLDSA65 key signs (pure, `mode` NULL) → `alg` "MLDSA65",
       3309-byte signature; device verify → `EHEM_OK`; with one flipped bit
       → `EHEM_ERR_VERIFY_FAILED`, http_status 200; a ctx round trip →
@@ -218,6 +241,14 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       2420-byte signature, and that signature verified against the MLDSA65
       key → `EHEM_ERR_VERIFY_FAILED` (wrong size); cleanup per
       REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-040), `v1.3.1-sim`: test_pqc_live
+      `test_mldsa_roundtrips_ctx_and_negatives` — "MLDSA65" / 3309 B,
+      `EHEM_OK` (http 0); flipped bit `EHEM_ERR_VERIFY_FAILED` http 200 with
+      the REQ detail; ctx round trip `EHEM_OK`, another ctx and no ctx
+      `EHEM_ERR_VERIFY_FAILED` http 200; "MLDSA44" / 2420 B `EHEM_OK`, that
+      signature against the MLDSA65 key `EHEM_ERR_VERIFY_FAILED` http 200;
+      tracked cleanup. (Pure = today's call without a `mode` argument —
+      the NULL-mode body STEP-M14-220 keeps byte-identical.)
 - [ ] Live (rev 3): `HashML-DSA-SHA256` over SHA-256(msg) on the MLDSA65
       key: sign → verify in the same mode `EHEM_OK`; the same signature
       verified in pure mode over the digest → `EHEM_ERR_VERIFY_FAILED`.

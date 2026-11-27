@@ -35,6 +35,15 @@ typedef struct cJSON ehem_json;
  */
 ehem_json *ehem_json_parse(const char *data, size_t len);
 
+/*
+ * Strict variant of ehem_json_parse, for a reply whose meaning rests on one
+ * field (the verify results, REQ-OPS-003): the `len` bytes must hold exactly
+ * ONE JSON value, and only JSON whitespace (space, tab, LF, CR) may follow
+ * it. ehem_json_parse ignores trailing bytes; this returns NULL for them, as
+ * for malformed input. Ownership as ehem_json_parse.
+ */
+ehem_json *ehem_json_parse_strict(const char *data, size_t len);
+
 /* Free a document returned by ehem_json_parse. NULL-safe. */
 void ehem_json_free(ehem_json *root);
 
@@ -67,6 +76,14 @@ bool ehem_json_as_string(const ehem_json *node, const char **out);
 
 /* True iff `obj` is an object that contains `key` (any value type, incl null). */
 bool ehem_json_has(const ehem_json *obj, const char *key);
+
+/*
+ * Number of members of object `obj` named `key` (case-sensitive; 0 if `obj`
+ * is NULL or not an object). The parser keeps duplicate keys and the getters
+ * read the FIRST one, so a reply whose meaning rests on one field checks
+ * that the field occurs once.
+ */
+size_t ehem_json_key_count(const ehem_json *obj, const char *key);
 
 /*
  * Fetch a child value by (case-sensitive) key. Returns NULL if `obj` is NULL,

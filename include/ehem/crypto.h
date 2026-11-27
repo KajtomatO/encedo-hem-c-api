@@ -105,12 +105,26 @@ EHEM_API void ehem_signature_free(ehem_signature *sig);
  * optional RFC 8032 `sig_ctx`. `sig`/`sig_len` is the signature exactly as
  * ehem_sign() produced it (DER for ECDSA, raw for EdDSA).
  *
- * Returns EHEM_OK exactly when the device reports the signature VALID (an
- * empty-body 200). There is no boolean output: any other outcome is "not
- * verified", with detail in ehem_last_error(). The device's 406 covers
- * invalid signature, wrong key type for `alg`, and kid-not-found
- * indistinguishably (firmware CRYPTO_SignVerify: any failure → 406) →
- * EHEM_ERR_DEVICE; 400 → EHEM_ERR_DEVICE; 403 → EHEM_ERR_SCOPE_DENIED.
+ * The result (firmware 1.3.x answers every completed verification with 200
+ * and a boolean `verified`; the SDK reads it and fails closed):
+ *   - EHEM_OK — the device checked the signature and it is VALID
+ *     ({"verified": true}); the only reply that yields EHEM_OK;
+ *   - EHEM_ERR_VERIFY_FAILED — the device checked it and it is NOT valid
+ *     ({"verified": false}): http_status 200, detail "signature not valid".
+ *     A wrong EdDSA signature length and every library failure inside the
+ *     check are a `false` too;
+ *   - EHEM_ERR_PROTOCOL — the 200 reply carries no JSON boolean `verified`
+ *     (missing, null, "true", 1) or has it more than once, or is empty or
+ *     not exactly one JSON object (trailing data after it included).
+ * There is no boolean output: a caller that tests only `rc == EHEM_OK`
+ * never takes a rejected signature for a valid one.
+ *
+ * Device statuses (the 2.0 table, REQ-API-013): 400 (a malformed field; a
+ * key without a public part or without the ExDSA mode; an `alg` that does
+ * not fit the key) → EHEM_ERR_ARG, http_status 400; 403 →
+ * EHEM_ERR_SCOPE_DENIED; 404 (kid not found, repository read error) →
+ * EHEM_ERR_NOT_FOUND; 409 (self-test failure, not initialised, busy,
+ * repository not ready) → EHEM_ERR_STATE.
  *
  * EHEM_ERR_ARG with no network I/O on: NULL ctx/kid/alg/msg/sig, kid not 32
  * hex chars, empty alg, msg_len outside 1..EHEM_SIGN_MSG_MAX, sig_len outside
@@ -206,24 +220,33 @@ typedef struct ehem_mac {
  * MAC a message with a device key: POST /api/crypto/hmac/hash (REQ-OPS-005).
  * Two key flows, selected by the peer arguments:
  *
- *   - DIRECT (ext_kid NULL, pubkey NULL/0): `kid` names an HMAC key. The
- *     hash is IMPLIED BY THE KEY'S TYPE and the firmware IGNORES a request
- *     `alg` in this flow (fw v1.2.2 crypto.c:526 overwrites it) — pass
- *     alg=NULL; a given alg is still sent verbatim but has no effect.
+ *   - DIRECT, mode 0 (ext_kid NULL, pubkey NULL/0): `kid` names a stored
+ *     HMAC key (type SHA2-256 … SHA3-512). The hash is IMPLIED BY THE KEY'S
+ *     TYPE: the device validates a given `alg` (one of the six
+ *     EHEM_HASH_ALG_* names, else its 400) and then ignores it — pass
+ *     alg=NULL. A SHA1 key (an OTP seed) and an AES key are refused (406
+ *     here; 404 on ehem_hmac_verify).
  *
- *   - ECDH-DERIVED (exactly one of ext_kid / pubkey, same peer rules and
- *     formats as ehem_ecdh()): `kid` is an ECDH-capable private key; the
- *     RAW ECDH shared secret becomes the HMAC key (fw v1.2.2 applies NO
- *     HKDF here, unlike the cipher endpoints — the API doc's "ECDH + HKDF"
- *     is wrong; see REQ-OPS-005). `alg` (an EHEM_HASH_ALG_* literal) is
- *     REQUIRED in this flow — the SDK pre-validates that (EHEM_ERR_ARG).
+ *   - ECDH-DERIVED, modes 1 / 2 (exactly one of ext_kid / pubkey, same peer
+ *     rules and formats as ehem_ecdh(); Ed25519 with ECDH works as
+ *     X25519): `kid` is an ECDH-capable private key; the RAW ECDH shared
+ *     secret becomes the HMAC key (firmware 1.3.1 applies NO HKDF here,
+ *     unlike the cipher endpoints — crypto.c CRYPTO_Hash; see REQ-OPS-005).
+ *     `alg` (an EHEM_HASH_ALG_* literal) is REQUIRED in this flow — the SDK
+ *     pre-validates that (EHEM_ERR_ARG).
  *
  * The MAC length follows the effective hash (32/48/64). Scope: exact
- * "keymgmt:use:<kid>" (shared cached token). Errors: 403 →
- * EHEM_ERR_SCOPE_DENIED; 400/406 (wrong key type, ECDH failure, ...) →
- * EHEM_ERR_DEVICE with detail. EHEM_ERR_ARG with no I/O on: NULL
- * ctx/kid/msg/out, malformed kid/peer args (see ehem_ecdh), msg_len outside
- * 1..EHEM_SIGN_MSG_MAX, an empty alg string, or a derived flow without alg.
+ * "keymgmt:use:<kid>" (shared cached token). Device statuses (REQ-API-013):
+ * 400 → EHEM_ERR_ARG (http_status 400); 403 → EHEM_ERR_SCOPE_DENIED; 409
+ * (self-test failure, not initialised, busy) → EHEM_ERR_STATE; 500 →
+ * EHEM_ERR_DEVICE. UNLIKE the other crypto endpoints, EVERY failure of the
+ * operation is the device's 406 here — also "kid not found", repository
+ * not ready, a key that is not an HMAC key, a bad peer and an ECDH failure
+ * — → EHEM_ERR_DEVICE; the SDK cannot tell these apart and does not remap
+ * them (ehem_hmac_verify answers 404 for a missing kid instead).
+ * EHEM_ERR_ARG with no I/O on: NULL ctx/kid/msg/out, malformed kid/peer
+ * args (see ehem_ecdh), msg_len outside 1..EHEM_SIGN_MSG_MAX, an empty alg
+ * string, or a derived flow without alg.
  *
  * On success writes *out (caller frees with ehem_mac_free()).
  */
@@ -239,10 +262,27 @@ EHEM_API void ehem_mac_free(ehem_mac *m);
 /*
  * Verify a MAC: POST /api/crypto/hmac/verify (REQ-OPS-005). Mirror of
  * ehem_hmac() — same key flows, same alg rules — plus the MAC to check
- * (`mac`/`mac_len`, 1..EHEM_HMAC_MAC_MAX bytes). Returns EHEM_OK exactly
- * when the device reports the MAC valid (empty-body 200); a mismatch is the
- * device's 406 → EHEM_ERR_DEVICE (indistinguishable from wrong-key-type and
- * ECDH failure, like the other crypto endpoints).
+ * (`mac`/`mac_len`, 1..EHEM_HMAC_MAC_MAX bytes; any length other than the
+ * digest size is a mismatch). The device compares in constant time and
+ * answers every completed check with 200 and a boolean `verified`; the SDK
+ * reads it and fails closed:
+ *   - EHEM_OK — {"verified": true}, the MAC matches; the only reply that
+ *     yields EHEM_OK;
+ *   - EHEM_ERR_VERIFY_FAILED — {"verified": false}: http_status 200, detail
+ *     "MAC does not match". In mode 0 an asymmetric `kid` is a `false` too;
+ *     in the ECDH-DERIVED modes EVERY key or ECDH failure (also a kid or
+ *     ext_kid that does not exist) is a `false` — there VERIFY_FAILED also
+ *     means "no MAC could be computed";
+ *   - EHEM_ERR_PROTOCOL — the 200 reply carries no JSON boolean `verified`
+ *     (missing, null, "true", 1) or has it more than once, or is empty or
+ *     not exactly one JSON object (trailing data after it included).
+ * Device statuses (REQ-API-013): mode 0 only — kid not found, repository
+ * not ready or read error, or a symmetric key that is not an HMAC key (AES,
+ * SHA1) → 404 → EHEM_ERR_NOT_FOUND (the hash endpoint says 406 for these);
+ * 400 → EHEM_ERR_ARG (http_status 400); 403 → EHEM_ERR_SCOPE_DENIED; 409 →
+ * EHEM_ERR_STATE; 500 → EHEM_ERR_DEVICE. EHEM_ERR_ARG with no I/O: as
+ * ehem_hmac(), plus a NULL mac or mac_len outside 1..EHEM_HMAC_MAC_MAX
+ * (no valid MAC is longer than 64 bytes).
  */
 EHEM_API ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid,
                                   const char *alg,
@@ -527,22 +567,31 @@ EHEM_API ehem_rc ehem_mldsa_sign(ehem_ctx *ctx, const char *kid,
 EHEM_API void ehem_mldsa_signature_free(ehem_mldsa_signature *sig);
 
 /*
- * ML-DSA verify: POST /api/crypto/pqc/mldsa/verify (REQ-OPS-008). EHEM_OK
- * exactly when the device reports the signature valid (empty-body 200).
+ * ML-DSA verify: POST /api/crypto/pqc/mldsa/verify (REQ-OPS-008). The
+ * device answers every request it could check with 200 and a boolean
+ * `verified`; the SDK reads it and fails closed:
+ *   - EHEM_OK — {"verified": true}, the signature is valid; the only reply
+ *     that yields EHEM_OK;
+ *   - EHEM_ERR_VERIFY_FAILED — {"verified": false}: http_status 200, detail
+ *     "signature not valid (or not the key's signature size, or the device
+ *     could not run the check)" — the device folds all three into `false`.
+ *     A signature made with a sig_ctx verifies only with the same sig_ctx;
+ *   - EHEM_ERR_PROTOCOL — the 200 reply carries no JSON boolean `verified`
+ *     (missing, null, "true", 1) or has it more than once, or is empty or
+ *     not exactly one JSON object (trailing data after it included).
+ * Device statuses (REQ-API-013, no remap): 400 (a malformed field, a key
+ * that is not an ML-DSA key with a public part) → EHEM_ERR_ARG,
+ * http_status 400; 403 → EHEM_ERR_SCOPE_DENIED; 404 (kid not found, record
+ * unreadable) → EHEM_ERR_NOT_FOUND; 409 (self-test failure, not
+ * initialised, busy, repository not ready, or the device-wide ML-DSA lock
+ * not obtained within 30 s) → EHEM_ERR_STATE; 500 (only from the request
+ * dispatcher) → EHEM_ERR_DEVICE.
  *
  * Body limit (REQ-NET-007): the device accepts at most 7300 B of JSON per
  * request, and the SDK's maxima add up to more — with an ML-DSA-87
  * signature (4627 B) at most 798 B of message fit (fewer with a sig_ctx). A
  * longer request is refused locally: EHEM_ERR_ARG, http_status 0, nothing
  * sent and no login.
- *
- * FIRMWARE QUIRK (fw v1.2.2): a FAILED verification does not produce the
- * documented 406 — the handler passes the crypto layer's raw failure code
- * into the HTTP status line (api_crypto.c:2545), yielding an out-of-range
- * status. The SDK therefore maps ANY completed non-200 response that is not
- * an auth failure (401/403) to EHEM_ERR_DEVICE with the raw status
- * retrievable via ehem_last_error() — including statuses outside 100..599.
- * Genuine transport failures keep their EHEM_ERR_NETWORK/UNREACHABLE codes.
  */
 EHEM_API ehem_rc ehem_mldsa_verify(ehem_ctx *ctx, const char *kid,
                                    const uint8_t *msg, size_t msg_len,
