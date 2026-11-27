@@ -478,9 +478,9 @@ EHEM_API ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid,
                                   const uint8_t *pubkey, size_t pubkey_len);
 
 /* ==========================================================================
- * ECDH-derived key inputs, shared by the cipher calls (REQ-OPS-006) and —
- * from their 2.0 forms on — wrap / unwrap (REQ-OPS-009), plus the HKDF
- * limits the ECDH HKDF and KDF bindings reuse (REQ-OPS-013, REQ-OPS-011).
+ * ECDH-derived key inputs, shared by the cipher calls (REQ-OPS-006) and
+ * wrap / unwrap (REQ-OPS-009), plus the HKDF limits the ECDH HKDF and KDF
+ * bindings reuse (REQ-OPS-013, REQ-OPS-011).
  * ========================================================================== */
 
 /* Largest decoded `hkdf_ctx` (the caller's part of the HKDF info, appended
@@ -514,7 +514,8 @@ EHEM_API ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid,
  *   hkdf_salt / _len    — the HKDF salt, 1..EHEM_HKDF_SALT_MAX bytes, or
  *                         NULL / 0 for no salt.
  * A NULL pointer with a nonzero length is EHEM_ERR_ARG. The inverse call
- * (decrypt for encrypt) needs the same peer, hkdf_ctx and hkdf_salt.
+ * (decrypt for encrypt, unwrap for wrap) needs the same peer, hkdf_ctx and
+ * hkdf_salt.
  *
  * Caller-allocated and read only during the call. It has no `abi_size`
  * member: its layout is fixed for the whole 2.x line (REQ-API-012) —
@@ -709,29 +710,63 @@ EHEM_API void ehem_plaintext_free(ehem_plaintext *p);
  * implements: REQ-OPS-009
  *
  * RFC 3394 AES Key Wrap under a device-held KEK: POST /api/crypto/cipher/
- * wrap and /unwrap. Two KEK flows:
- *   - DIRECT (no peer): `kid` names an AES key; the requested width must be
- *     ≤ the stored key's width (an AES-256 key serves AES128/192/256 by
- *     truncation; a narrower key with a wider alg → 406).
- *   - ECDH-DERIVED (exactly one of ext_kid / pubkey): KEK =
- *     HKDF-SHA256(ECDH secret, salt=∅, info = "encedo-kek" ‖ ctx-bytes,
- *     L = width). NOTE the info prefix (firmware crypto.c:57
- *     CRYPTO_HKDF_CONTEXT_KEK): it is "encedo-kek" — NOT the doc/handler
- *     comment's "encedo". Unlike keymgmt
- *     derive, this HKDF uses the ECDH secret's REAL length, so the KEK is
- *     externally reproducible.
+ * wrap and /unwrap. The KEK flows, selected by `derive` (the
+ * ehem_derive_args of the cipher calls):
+ *   - derive NULL — STORED KEK (mode 0): `kid` names an AES key whose size
+ *     EQUALS the KEK size of `alg`. `alg` NULL means AES256 (the device's
+ *     default), so an AES128 or AES192 key needs `alg` sent. A mismatch —
+ *     `alg` NULL on a smaller key included — is the device's 400 after its
+ *     key lookup → EHEM_ERR_ARG with http_status 400: firmware 1.3.x no
+ *     longer cuts a smaller KEK out of a larger stored key. The SDK does not
+ *     know the stored key's size and leaves this check to the device.
+ *   - derive non-NULL — ECDH-DERIVED KEK (modes 1 / 2): `kid` is an ECDH
+ *     private key (P-256, P-384, P-521, secp256k1, X25519, X448, or Ed25519
+ *     with mode ECDH), the peer is derive->ext_kid or derive->pubkey (see
+ *     ehem_derive_args). The device derives
+ *         KEK = HKDF-SHA512(IKM  = the full ECDH shared secret,
+ *                           salt = hkdf_salt (none when absent),
+ *                           info = "encedo-wrap:v1:aes<bits>:" ‖ hkdf_ctx,
+ *                           L    = 16 / 24 / 32 bytes)
+ *     with <bits> = 128 / 192 / 256, the KEK size of `alg` (256 when
+ *     NULL) — the KEK is reproducible outside the device from the same
+ *     inputs. The size in the label is new in firmware 1.3.1: blobs wrapped
+ *     in modes 1 / 2 by firmware 1.3.0 (one label for every size) or 1.2.2
+ *     (another KDF) do not unwrap. Wrap and unwrap derive the same KEK from
+ *     the same alg, peer, hkdf_ctx and hkdf_salt.
  *
- * `alg` selects the KEK width: exact literals "AES128" / "AES192" /
- * "AES256"; NULL omits the field and the DEVICE defaults to AES256
- * (api_crypto.c:820 — a real default, unlike encrypt's unreachable one).
- * `msg` is the secret to wrap: 1..2048 bytes and (device-enforced, RFC
- * 3394) a multiple of 8, at least 16. `iv` optionally overrides the RFC
- * 3394 initial value (exactly 8 bytes; omitted → A6A6A6A6A6A6A6A6).
- * The wrapped blob is msg_len + 8 bytes; unwrap returns the original.
+ * `alg` selects the KEK size: exactly "AES128", "AES192" or "AES256"
+ * (case-sensitive); NULL omits the field (AES256). `iv` optionally replaces
+ * the RFC 3394 initial value: exactly EHEM_WRAP_IV_LEN (8) bytes, or
+ * NULL / 0 for the default A6A6A6A6A6A6A6A6; unwrap needs the IV of the
+ * wrap.
+ *
+ * RFC 3394 alignment is the device's check — the SDK sends every length in
+ * range: a wrap `msg` must be whole 8-byte blocks (else the device's 400
+ * after its key lookup → EHEM_ERR_ARG, http_status 400) and at least 16
+ * bytes (8 bytes → 406 → EHEM_ERR_DEVICE); an unwrap `msg` whole 8-byte
+ * blocks (else 400, before the lookup) and at least 24 bytes (shorter →
+ * 406). The wrapped blob is msg_len + 8 bytes, so the 2056-byte blob of a
+ * 2048-byte wrap unwraps (unwrap takes up to EHEM_UNWRAP_MSG_MAX).
+ *
+ * Scope: exact "keymgmt:use:<kid>" (the shared per-KID cached token — one
+ * token serves every use of the key; role M refused). Device statuses
+ * (REQ-API-013; the device picks the status by looking `kid` up a second
+ * time): 400 (a field error, a mode-0 key that is not AES or not of the KEK
+ * size, a modes-1/2 `kid` that is not an ECDH private key, a `msg` that is
+ * not whole 8-byte blocks) → EHEM_ERR_ARG, http_status 400; 403 →
+ * EHEM_ERR_SCOPE_DENIED; 404 (kid not found) → EHEM_ERR_NOT_FOUND; 406 (a
+ * wrap of 8 bytes, an unwrap under 24 bytes, the RFC 3394 integrity check —
+ * a wrong KEK, alg, iv, peer, hkdf_ctx or hkdf_salt, or a modified blob —,
+ * an HKDF or ECDH failure; in modes 1/2 an ext_kid that is missing, without
+ * ECDH or on another curve, or a bad peer point) → EHEM_ERR_DEVICE; 409
+ * (self-test failure, not initialised, busy, repository not ready, record
+ * CRC failure) → EHEM_ERR_STATE; 500 → EHEM_ERR_DEVICE.
  * ========================================================================== */
 
-#define EHEM_WRAP_IV_LEN  8     /* RFC 3394 initial-value length */
-#define EHEM_WRAP_MSG_MAX 2048  /* device cap on the decoded msg */
+#define EHEM_WRAP_IV_LEN    8     /* RFC 3394 initial-value length */
+#define EHEM_WRAP_MSG_MAX   2048  /* wrap input, decoded */
+#define EHEM_UNWRAP_MSG_MAX 2064  /* unwrap input, decoded: the 2056-byte
+                                     blob of a 2048-byte wrap fits */
 
 /* A wrapped blob from ehem_wrap(). Caller-owned; ehem_wrapped_free(). */
 typedef struct ehem_wrapped {
@@ -742,24 +777,32 @@ typedef struct ehem_wrapped {
 /* An unwrapped secret from ehem_unwrap(). Caller-owned; zeroized on free. */
 typedef struct ehem_unwrapped {
     uint8_t *data;
-    size_t   data_len;
+    size_t   data_len;   /* the wrapped blob's length - 8 */
 } ehem_unwrapped;
 
 /*
- * Wrap `msg` under the KEK selected by kid/alg/peer: returns {"wrapped"} as
- * a caller-owned blob. EHEM_ERR_ARG (no I/O) on: kid not 32 hex; NULL/empty
- * msg or msg_len > EHEM_WRAP_MSG_MAX; an alg that is not one of the three
- * literals; both ext_kid and pubkey; pubkey_len > EHEM_ECDH_PUBKEY_MAX;
- * hkdf_ctx_len > EHEM_HKDF_CTX_MAX; iv given but not exactly 8
- * bytes. Alignment (multiple-of-8, ≥ 16) is enforced by the device: 406 →
- * EHEM_ERR_DEVICE. 403 → EHEM_ERR_SCOPE_DENIED (exact per-KID scope, as
- * sign/encrypt — one cached token serves all uses of the key).
+ * Wrap `msg` (typically key material) under the KEK selected by kid, alg
+ * and derive: POST /api/crypto/cipher/wrap. Returns {"wrapped"} (msg_len + 8
+ * bytes) as a caller-owned blob.
+ *
+ * EHEM_ERR_ARG with no network I/O on: NULL ctx/kid/msg/out; kid not 32
+ * hex chars; msg_len outside 1..EHEM_WRAP_MSG_MAX; an alg that is not one of
+ * the three literals; an iv with iv_len other than EHEM_WRAP_IV_LEN, or a
+ * NULL iv with a nonzero length; a `derive` that breaks the
+ * ehem_derive_args rules (both or neither peer, ext_kid not 32 hex,
+ * pubkey_len 0 or above EHEM_ECDH_PUBKEY_MAX, hkdf_ctx_len above
+ * EHEM_HKDF_CTX_MAX, hkdf_salt_len above EHEM_HKDF_SALT_MAX, a NULL pointer
+ * with a nonzero length, an hkdf_ctx starting "encedo-"); an http://
+ * context (REQ-NET-007). The alignment and the stored key's size are the
+ * device's checks (the block above).
+ *
+ * On success writes *out (caller frees with ehem_wrapped_free()).
+ *
+ * implements: REQ-OPS-009
  */
 EHEM_API ehem_rc ehem_wrap(ehem_ctx *ctx, const char *kid, const char *alg,
                            const uint8_t *msg, size_t msg_len,
-                           const char *ext_kid,
-                           const uint8_t *pubkey, size_t pubkey_len,
-                           const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                           const ehem_derive_args *derive /* NULL = stored KEK */,
                            const uint8_t *iv, size_t iv_len,
                            ehem_wrapped **out);
 
@@ -767,17 +810,24 @@ EHEM_API ehem_rc ehem_wrap(ehem_ctx *ctx, const char *kid, const char *alg,
 EHEM_API void ehem_wrapped_free(ehem_wrapped *w);
 
 /*
- * Unwrap a wrapped blob (same KEK selection as ehem_wrap): returns
- * {"unwrapped"} as a caller-owned buffer, ZEROIZED on free. `msg` here is
- * the wrapped blob (its 8-byte integrity register is checked device-side: a
- * tampered blob or wrong KEK is 406 → EHEM_ERR_DEVICE). Same argument
- * contract as ehem_wrap.
+ * Unwrap a blob from ehem_wrap() (or any RFC 3394 implementation) under the
+ * same KEK selection: POST /api/crypto/cipher/unwrap. `msg` is the wrapped
+ * blob, 1..EHEM_UNWRAP_MSG_MAX bytes. Returns {"unwrapped"} (msg_len - 8
+ * bytes) as a caller-owned buffer, ZEROIZED on free. The device checks the
+ * RFC 3394 integrity register: a wrong KEK (alg, peer, hkdf_ctx,
+ * hkdf_salt), a wrong iv or a modified blob is its 406 → EHEM_ERR_DEVICE,
+ * and the device wipes its output.
+ *
+ * EHEM_ERR_ARG with no network I/O on ehem_wrap's list, with msg_len
+ * outside 1..EHEM_UNWRAP_MSG_MAX.
+ *
+ * On success writes *out (caller frees with ehem_unwrapped_free()).
+ *
+ * implements: REQ-OPS-009
  */
 EHEM_API ehem_rc ehem_unwrap(ehem_ctx *ctx, const char *kid, const char *alg,
                              const uint8_t *msg, size_t msg_len,
-                             const char *ext_kid,
-                             const uint8_t *pubkey, size_t pubkey_len,
-                             const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                             const ehem_derive_args *derive /* NULL = stored KEK */,
                              const uint8_t *iv, size_t iv_len,
                              ehem_unwrapped **out);
 

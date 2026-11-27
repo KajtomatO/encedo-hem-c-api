@@ -15,7 +15,10 @@
  * queued replies are freed after the window (out of scope: test support).
  *
  * verifies: REQ-API-014 (for one request of each secret-bearing binding in
- *           the tree — ehem_encrypt, ehem_decrypt, ehem_wrap, ehem_unwrap,
+ *           the tree — ehem_encrypt, ehem_decrypt, ehem_wrap, ehem_unwrap
+ *           (also in mode 2 at their caps: a 2048-byte wrap with pubkey +
+ *           hkdf_ctx + hkdf_salt + iv, a 2064-byte unwrap whose 2056-byte
+ *           reply is the secret),
  *           ehem_ecdh, ehem_ecdh_hkdf (the info sent and the okm outputs;
  *           a refused second output after the first was decoded — the
  *           partial outputs wiped), ehem_hmac, ehem_hmac_verify,
@@ -515,7 +518,7 @@ static outcome run_wrap(ehem_transport *fake, ehem_ctx *ctx, variant v,
     }
     window_open();
     rc = ehem_wrap(ctx, KID, "AES256", mk->req, sizeof mk->req, NULL, NULL, 0,
-                   NULL, 0, NULL, 0, &out);
+                   &out);
     window_close();
     o = finish(ctx, rc);
     o.out = out;
@@ -554,10 +557,131 @@ static outcome run_unwrap(ehem_transport *fake, ehem_ctx *ctx, variant v,
         break;
     }
     window_open();
-    rc = ehem_unwrap(ctx, KID, "AES256", w, sizeof w, NULL, NULL, 0, NULL, 0,
-                     NULL, 0, &out);
+    rc = ehem_unwrap(ctx, KID, "AES256", w, sizeof w, NULL, NULL, 0, &out);
     window_close();
     o = finish(ctx, rc);
+    o.out = out;
+    o.free_out = fr_unwrapped;
+    return o;
+}
+
+/* The derive of the two derived wrap cases: a raw X25519-sized peer, an
+ * hkdf_ctx and an hkdf_salt (all sent; none of them is the secret). */
+static void wrap_derive(ehem_derive_args *d, uint8_t pub[32],
+                        uint8_t hctx[16], uint8_t salt[16])
+{
+    make_marker(pub, 32);
+    make_marker(hctx, 16);
+    hctx[0] = 'h';   /* never the reserved prefix "encedo-" */
+    make_marker(salt, 16);
+    memset(d, 0, sizeof *d);
+    d->pubkey = pub;
+    d->pubkey_len = 32;
+    d->hkdf_ctx = hctx;
+    d->hkdf_ctx_len = 16;
+    d->hkdf_salt = salt;
+    d->hkdf_salt_len = 16;
+}
+
+/* ehem_wrap, mode 2 at the cap: 2048 bytes of key material (the marker
+ * first) with pubkey + hkdf_ctx + hkdf_salt + iv — a body of about 2.9 KB,
+ * every copy of which (the base64, the tree, the printed body) is wiped. */
+static outcome run_wrap_derived(ehem_transport *fake, ehem_ctx *ctx,
+                                variant v, const marks *mk)
+{
+    static uint8_t msg[EHEM_WRAP_MSG_MAX];
+    char r[512], wb[64];
+    uint8_t w[40], pub[32], hctx[16], salt[16], iv[EHEM_WRAP_IV_LEN];
+    ehem_derive_args d;
+    ehem_wrapped *out = NULL;
+    ehem_rc rc;
+    outcome o;
+
+    make_marker(msg, sizeof msg);
+    memcpy(msg, mk->req, sizeof mk->req);
+    make_marker(w, sizeof w);
+    make_marker(iv, sizeof iv);
+    b64(w, sizeof w, wb, sizeof wb);
+    wrap_derive(&d, pub, hctx, salt);
+    switch (v) {
+    case V_OK:
+        snprintf(r, sizeof r, "{\"wrapped\":\"%s\"}", wb);
+        push(fake, 200, r);
+        break;
+    case V_MALFORMED:
+        snprintf(r, sizeof r, "{\"wrapped\":\"%s\"", wb);
+        push(fake, 200, r);
+        break;
+    case V_REFUSED:
+        push(fake, 200, "{\"wrapped\":\"\"}");
+        break;
+    default:
+        push(fake, 409, "{}");
+        break;
+    }
+    window_open();
+    rc = ehem_wrap(ctx, KID, "AES128", msg, sizeof msg, &d, iv, sizeof iv,
+                   &out);
+    window_close();
+    o = finish(ctx, rc);
+    o.out = out;
+    o.free_out = fr_wrapped;
+    return o;
+}
+
+/* ehem_unwrap, mode 2 at the 2.0 cap: a 2064-byte blob (EHEM_UNWRAP_MSG_MAX)
+ * with pubkey + hkdf_ctx + hkdf_salt; the reply is 2056 bytes of key
+ * material with the marker first — the large secret reply wiped on every
+ * path and by ehem_unwrapped_free. */
+static outcome run_unwrap_derived(ehem_transport *fake, ehem_ctx *ctx,
+                                  variant v, const marks *mk)
+{
+    static uint8_t blob[EHEM_UNWRAP_MSG_MAX];
+    static uint8_t plain[EHEM_UNWRAP_MSG_MAX - 8];
+    static char pb[2800];
+    static char r[2900];
+    uint8_t pub[32], hctx[16], salt[16];
+    ehem_derive_args d;
+    ehem_unwrapped *out = NULL;
+    ehem_rc rc;
+    size_t n;
+    outcome o;
+
+    make_marker(blob, sizeof blob);
+    make_marker(plain, sizeof plain);
+    memcpy(plain, mk->rsp, sizeof mk->rsp);
+    b64(plain, sizeof plain, pb, sizeof pb);
+    wrap_derive(&d, pub, hctx, salt);
+    switch (v) {
+    case V_OK:
+        snprintf(r, sizeof r, "{\"unwrapped\":\"%s\"}", pb);
+        push(fake, 200, r);
+        break;
+    case V_MALFORMED:
+        snprintf(r, sizeof r, "{\"unwrapped\":\"%s\"", pb);
+        push(fake, 200, r);
+        break;
+    case V_REFUSED:
+        /* As refused_b64: the whole value decoded before the '!' fails. */
+        n = strlen(pb);
+        while (n > 0 && pb[n - 1] == '=') {
+            n--;
+        }
+        snprintf(r, sizeof r, "{\"unwrapped\":\"%.*s!\"}", (int)n, pb);
+        push(fake, 200, r);
+        break;
+    default:
+        device_body(mk, r, sizeof r);
+        push(fake, 409, r);
+        break;
+    }
+    window_open();
+    rc = ehem_unwrap(ctx, KID, NULL, blob, sizeof blob, &d, NULL, 0, &out);
+    window_close();
+    o = finish(ctx, rc);
+    if (rc == EHEM_OK) {
+        assert_int_equal((int)out->data_len, (int)sizeof plain);
+    }
     o.out = out;
     o.free_out = fr_unwrapped;
     return o;
@@ -1304,6 +1428,12 @@ static const wire_case CASES[] = {
     { "ehem_ecdh_hkdf", SCOPE_KID, NULL, SECRET_REQ | SECRET_RSP,
       run_ecdh_hkdf,
       { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_wrap (mode 2, 2048 B)", SCOPE_KID, NULL, SECRET_REQ | PLAIN_REPLY,
+      run_wrap_derived,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_unwrap (mode 2, 2064 B)", SCOPE_KID, NULL, SECRET_RSP,
+      run_unwrap_derived,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
 };
 
 #define CASE_TEST(fn, idx) \
@@ -1329,6 +1459,8 @@ CASE_TEST(test_wire_login, 15)
 CASE_TEST(test_wire_init, 16)
 CASE_TEST(test_wire_ext_token, 17)
 CASE_TEST(test_wire_ecdh_hkdf, 18)
+CASE_TEST(test_wire_wrap_derived, 19)
+CASE_TEST(test_wire_unwrap_derived, 20)
 
 /* -------------------------------------------------------------------------- */
 /* device_payload: a secret reply vs a normal one                             */
@@ -1538,6 +1670,8 @@ int main(void)
         cmocka_unit_test(test_wire_decrypt),
         cmocka_unit_test(test_wire_wrap),
         cmocka_unit_test(test_wire_unwrap),
+        cmocka_unit_test(test_wire_wrap_derived),
+        cmocka_unit_test(test_wire_unwrap_derived),
         cmocka_unit_test(test_wire_ecdh),
         cmocka_unit_test(test_wire_ecdh_hkdf),
         cmocka_unit_test(test_wire_hmac),

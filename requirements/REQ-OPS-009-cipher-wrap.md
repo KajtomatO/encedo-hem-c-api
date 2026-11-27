@@ -130,39 +130,100 @@ baseline) without changing the decision to leave alignment to the device
 stay below (fw 1.2.2, history).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-070): the wrap body carries exactly
+- [x] Unit (fake transport, STEP-M14-070): the wrap body carries exactly
       `{kid, msg(b64)}` + `alg` / `iv(b64)` only when given; with `derive`
       exactly one of `ext_kid` / `pubkey(b64)` and `hkdf_ctx(b64)` /
       `hkdf_salt(b64)` only when given; never a field named `ctx`; unwrap
       mirrors it — body bytes asserted for mode 0 and mode 2 with
       `hkdf_ctx` and `hkdf_salt`; `{"wrapped"}` and `{"unwrapped"}` decode
       into caller-owned buffers, the unwrapped one zeroized on free.
-- [ ] Unit: unwrap accepts a 2064-byte `msg` and refuses 2065; wrap
+      — 2026-11-27 (STEP-M14-070): tests/unit/test_cipher.c
+      `test_wrap_direct_body` (mode 0 `{kid, msg, alg}` byte-exact — the
+      1.x body unchanged —, `alg` NULL → no member with an 8-byte `iv`
+      sent, mode 1 `ext_kid` + `hkdf_ctx` with a non-NULL salt of length 0
+      omitted; the 24-byte `wrapped` decoded and compared),
+      `test_unwrap_derived_body` (unwrap mode 0 with `AES192`, mode 2
+      `pubkey` + `hkdf_ctx` + `hkdf_salt` + `iv` with `alg` omitted; the
+      mode-2 wrap with both inputs and with the salt alone — byte-exact;
+      `unwrapped` decoded), every body searched for `"ctx"` (absent);
+      tests/unit/test_secret_wire.c `test_wire_unwrap` and
+      `test_wire_unwrap_derived` (a 2064-byte mode-2 unwrap whose
+      2056-byte reply is the secret): `ehem_unwrapped_free` leaves no
+      released block holding it. Mutations of the binding (scratch copy)
+      caught: the derive's `hkdf_ctx` / `hkdf_salt` not sent, `hkdf_ctx`
+      sent as `ctx`.
+- [x] Unit: unwrap accepts a 2064-byte `msg` and refuses 2065; wrap
       accepts 2048 and refuses 2049; `alg` "AES512", `iv_len` 7, `derive`
       with both and with neither peer, `pubkey_len` 68, `hkdf_ctx` /
       `hkdf_salt` of 129 bytes, `hkdf_ctx` "encedo-x" (while "encedo"
       passes) → `EHEM_ERR_ARG` with zero transport calls; a 20-byte wrap
       `msg` is sent (alignment stays device-side).
-- [ ] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
+      — 2026-11-27 (STEP-M14-070): `test_wrap_guards_and_406` — on both
+      calls, each `EHEM_ERR_ARG` with http_status 0 and zero requests: NULL
+      ctx / kid / msg / out, a bad kid, `msg_len` 0, wrap 2049 and unwrap
+      2065, seven `alg` strings (`AES512`, `AES-256`, `aes256`,
+      `AES256-GCM`, `""`, `AES256 `, `AES`), `iv` 7 / 9 / a pointer with
+      length 0 / NULL with 8, thirteen `derive` cases (both peers,
+      neither, neither with HKDF inputs, `ext_kid` not hex, `pubkey` 68, a
+      NULL pubkey with 32, pubkey length 0, `hkdf_ctx` / `hkdf_salt` 129,
+      a NULL `hkdf_ctx` / `hkdf_salt` with 3, `encedo-x`, `encedo-`); then
+      sent: wrap 2048 and unwrap 2064 (bodies byte-exact), `hkdf_ctx` +
+      `hkdf_salt` of 128, `hkdf_ctx` `encedo` (body asserted), a 20-byte
+      wrap, a 20-byte and a 16-byte unwrap. Mutations caught: the unwrap
+      cap at 2048, the wrap cap at 2064, the derive checks, the alg
+      allowlist and the iv length check removed; the unwrap NULL-kid guard
+      removed (also by `test_arg_refusal`, which refuses an unwrap with a
+      NULL kid).
+- [x] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 403 →
       `EHEM_ERR_SCOPE_DENIED`, 404 → `EHEM_ERR_NOT_FOUND`, 406 →
       `EHEM_ERR_DEVICE`, 409 → `EHEM_ERR_STATE`; a wrap and an unwrap of
       one kid use one token (request count asserted).
-- [ ] Rev 3: include/ehem/crypto.h documents the derive struct, the
+      — 2026-11-27 (STEP-M14-070): `test_wrap_guards_and_406` — wrap and
+      unwrap each, every reply with a non-empty error body: 400 / 403 / 404
+      / 406 / 409 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / DEVICE / STATE /
+      DEVICE, http_status kept, no output; the body in device_payload for
+      wrap and no device_payload for unwrap (the secret path, REQ-API-014;
+      mutations caught: unwrap taken off the secret path, wrap put on it);
+      a wrap and the unwrap of its blob of one kid = 4 requests (one token
+      acquisition), the same `Authorization` on both.
+- [x] Rev 3: include/ehem/crypto.h documents the derive struct, the
       HKDF-SHA512 `"encedo-wrap:v1:aes<bits>:"` label, `hkdf_salt`, the
       exact mode-0 KEK size with the `AES256` default, the 2064-byte unwrap
       cap and the 1.3.1 alignment statuses — no "encedo-kek",
       "HKDF-SHA256" or "≤ the stored key's width" text is left.
-- [ ] Live on the virtual HEM: an `EHEMTEST` AES256 key with `alg` NULL —
+      — 2026-11-27 (STEP-M14-070): the wrap block of include/ehem/crypto.h
+      rewritten (the two KEK flows over `derive`, HKDF-SHA512 with
+      `"encedo-wrap:v1:aes<bits>:"` ‖ `hkdf_ctx` and `hkdf_salt`, L 16 / 24
+      / 32, the exact stored-KEK size with alg NULL = AES256, the iv, the
+      device-side alignment 400 / 406 split, `EHEM_UNWRAP_MSG_MAX` 2064,
+      the statuses) and both function docs; the shared derive block names
+      wrap / unwrap. `grep` of crypto.h: no "encedo-kek", "HKDF-SHA256" or
+      "stored key's width" left (the one "truncation" is HOTP's).
+- [x] Live on the virtual HEM: an `EHEMTEST` AES256 key with `alg` NULL —
       wrap 32 bytes → 40 → unwrap returns the original; one flipped byte →
       `EHEM_ERR_DEVICE`, http_status 406; a 2048-byte `msg` wraps to 2056
       bytes and unwraps to the original; cleanup per REQ-TEST-003.
-- [ ] Live exact KEK size: `alg` `AES128` on the AES256 key and `alg` NULL
+      — 2026-11-27 (STEP-M14-070): `test_wrap_live`
+      `test_direct_roundtrip_tamper_width` and `test_alignment_probes` on
+      `v1.3.1-sim`, gcc / wolfSSL 5.6.6 and OpenSSL 3.0.13 builds: 32 → 40
+      → the original, the flipped byte → DEVICE / 406, 2048 → 2056 → the
+      original; the keys tracked and deleted in teardown, the EHEMTEST
+      sweep in setup (REQ-TEST-003).
+- [x] Live exact KEK size: `alg` `AES128` on the AES256 key and `alg` NULL
       on an `EHEMTEST` AES128 key → `EHEM_ERR_ARG`, http_status 400; the
       AES128 key with `alg` `AES128` round-trips.
-- [ ] Live alignment (device-side): a 20-byte wrap → `EHEM_ERR_ARG`,
+      — 2026-11-27 (STEP-M14-070): `test_direct_roundtrip_tamper_width`,
+      both builds: both → ARG / 400; the AES128 key with `AES128` 16 → 24
+      → the original.
+- [x] Live alignment (device-side): a 20-byte wrap → `EHEM_ERR_ARG`,
       http_status 400; an 8-byte wrap → `EHEM_ERR_DEVICE`, 406; a 16-byte
       unwrap → `EHEM_ERR_DEVICE`, 406.
-- [ ] Live derived-KEK cross-check (mode 2): an `EHEMTEST` CURVE25519 key
+      — 2026-11-27 (STEP-M14-070): `test_alignment_probes`, both builds:
+      as stated, plus a 20-byte unwrap → ARG / 400 (before the lookup) and
+      a 2064-byte unwrap that is no wrap under the key → DEVICE / 406 (the
+      device takes the `EHEM_UNWRAP_MSG_MAX` length; the integrity check
+      fails).
+- [x] Live derived-KEK cross-check (mode 2): an `EHEMTEST` CURVE25519 key
       and a local X25519 peer; the device's wrap with `alg` `AES128` equals
       a local RFC 3394 wrap under HKDF-SHA512(Z, `hkdf_salt`,
       `"encedo-wrap:v1:aes128:"` ‖ `hkdf_ctx`, 16) — with `hkdf_ctx` only,
@@ -170,10 +231,24 @@ stay below (fw 1.2.2, history).
       `aes256` label and a 32-byte KEK; skipped with a message where the
       tests/support crypto_ref backend answers `CRYPTO_REF_UNSUPPORTED` (no
       key wrap in the MSYS2 wolfSSL).
-- [ ] Live (regression for the silent drop): a mode-2 blob unwraps with
+      — 2026-11-27 (STEP-M14-070): `test_ecdh_kek_local_crosscheck`, 5 of
+      5 BYTE-EXACT on wolfSSL and on OpenSSL (AES128 × hkdf_ctx only /
+      hkdf_salt only / both; AES192 under `aes192` with a 24-byte KEK and
+      `alg` NULL under `aes256` with a 32-byte KEK, both inputs); the
+      negative controls (HKDF-SHA256 `"encedo-kek"` ‖ ctx, the 1.3.0 label
+      `"encedo-wrap:v1:"` without the size) differ; no
+      `CRYPTO_REF_UNSUPPORTED` skip on either Linux backend (MSYS2
+      unverified — the test prints `REQ-OPS-009 SKIP` there).
+- [x] Live (regression for the silent drop): a mode-2 blob unwraps with
       its own `hkdf_ctx` and fails with another one → `EHEM_ERR_DEVICE`,
       http_status 406.
-- [ ] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404.
+      — 2026-11-27 (STEP-M14-070): `test_ecdh_kek_local_crosscheck`, both
+      builds: every mode-2 blob unwraps with its own inputs; another
+      `hkdf_ctx` and a left-out `hkdf_salt` → DEVICE / 406.
+- [x] Live: an unknown kid → `EHEM_ERR_NOT_FOUND`, http_status 404.
+      — 2026-11-27 (STEP-M14-070): `test_direct_roundtrip_tamper_width`,
+      both builds: a just-deleted kid → NOT_FOUND / 404 for wrap and for
+      unwrap.
 - [ ] Physical validation (STEP-M14-310): the direct round trip and the
       mode-2 `AES128` cross-check repeat on the physical 1.3.1 device.
 

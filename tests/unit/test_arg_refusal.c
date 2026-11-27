@@ -128,6 +128,8 @@ static void test_crypto_refusals(void **state)
     ehem_ciphertext *ct = NULL;
     ehem_plaintext *pt = NULL;
     ehem_wrapped *w = NULL;
+    ehem_unwrapped *uw = NULL;
+    ehem_derive_args dv;
     ehem_mlkem_encaps_result *er = NULL;
     ehem_mlkem_secret *ms = NULL;
     ehem_mldsa_signature *ds = NULL;
@@ -169,10 +171,21 @@ static void test_crypto_refusals(void **state)
     REFUSED(ehem_decrypt(ctx, KID, EHEM_CIPHER_ALG_AES256_CBC, NULL, 16, b,
                          sizeof b, NULL, 0, NULL, 0, NULL, &pt),
             "crypto/cipher/decrypt");
-    REFUSED(ehem_wrap(ctx, NULL, NULL, b, sizeof b, NULL, NULL, 0, NULL, 0,
-                      NULL, 0, &w), "crypto/cipher/wrap");
-    REFUSED(ehem_unwrap(ctx, KID, NULL, b, sizeof b, NULL, NULL, 0, NULL, 0,
-                        NULL, 0, NULL), "crypto/cipher/unwrap");
+    REFUSED(ehem_wrap(ctx, NULL, NULL, b, sizeof b, NULL, NULL, 0, &w),
+            "crypto/cipher/wrap");
+    REFUSED(ehem_unwrap(ctx, KID, NULL, b, sizeof b, NULL, NULL, 0, NULL),
+            "crypto/cipher/unwrap");
+    /* The 2.0 guards (STEP-M14-070): a derive with neither peer, the unwrap
+     * cap, a NULL msg, a NULL unwrap kid — each refusal names the call. */
+    memset(&dv, 0, sizeof dv);
+    REFUSED(ehem_wrap(ctx, KID, NULL, b, sizeof b, &dv, NULL, 0, &w),
+            "crypto/cipher/wrap");
+    REFUSED(ehem_unwrap(ctx, KID, NULL, b, EHEM_UNWRAP_MSG_MAX + 1, NULL,
+                        NULL, 0, &uw), "crypto/cipher/unwrap");
+    REFUSED(ehem_unwrap(ctx, KID, NULL, NULL, sizeof b, NULL, NULL, 0, &uw),
+            "crypto/cipher/unwrap");
+    REFUSED(ehem_unwrap(ctx, NULL, NULL, b, sizeof b, NULL, NULL, 0, &uw),
+            "crypto/cipher/unwrap");
     REFUSED(ehem_mlkem_encaps(ctx, NULL, &er), "crypto/mlkem/encaps");
     REFUSED(ehem_mlkem_decaps(ctx, KID, NULL, 1088, &ms),
             "crypto/mlkem/decaps");
@@ -201,6 +214,7 @@ static void test_crypto_refusals(void **state)
     assert_null(ct);
     assert_null(pt);
     assert_null(w);
+    assert_null(uw);
     assert_null(er);
     assert_null(ms);
     assert_null(ds);

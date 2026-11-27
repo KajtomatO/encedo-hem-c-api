@@ -843,7 +843,7 @@ ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid, const char *alg,
 }
 
 /* -------------------------------------------------------------------------- */
-/* ECDH-derived key inputs (ehem_derive_args) — REQ-OPS-006 (D13)             */
+/* ECDH-derived key inputs (ehem_derive_args) — REQ-OPS-006, REQ-OPS-009     */
 /* -------------------------------------------------------------------------- */
 
 /* The device's reserved HKDF-context prefix (OAS 385-387, 11667-11670;
@@ -859,8 +859,8 @@ ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid, const char *alg,
  * HKDF inputs the device validates and ignores, OAS 6004), hkdf_ctx /
  * hkdf_salt of at most 128 bytes with no NULL pointer behind a length, and
  * an hkdf_ctx outside the reserved prefix. Returns EHEM_OK or fails the
- * context with EHEM_ERR_ARG. Shared by the cipher calls and (STEP-M14-070)
- * wrap / unwrap.
+ * context with EHEM_ERR_ARG. Shared by the cipher calls and wrap / unwrap
+ * (D13).
  */
 static ehem_rc check_derive_args(ehem_ctx *ctx, const char *what,
                                  const ehem_derive_args *derive)
@@ -1661,21 +1661,29 @@ void ehem_plaintext_free(ehem_plaintext *p)
 /* AES key wrap / unwrap (REQ-OPS-009)                                        */
 /* -------------------------------------------------------------------------- */
 
-/* Shared pre-validation + body builder for wrap/unwrap:
- * {kid,msg(b64)[,alg][,ext_kid|pubkey(b64)][,ctx(b64)][,iv(b64)]}. Peer is
- * OPTIONAL (absent = direct KEK). On failure records the error and returns
- * NULL. */
+/*
+ * Shared pre-validation + body builder for wrap / unwrap (REQ-OPS-009):
+ * {kid, msg(b64)[, alg][, ext_kid | pubkey(b64)][, hkdf_ctx(b64)]
+ * [, hkdf_salt(b64)][, iv(b64)]} — the derive members through the cipher
+ * calls' helpers (check_derive_args / add_derive_fields: exactly one peer
+ * when `derive` is non-NULL, hkdf_ctx / hkdf_salt 1..128 B, the reserved
+ * prefix "encedo-"; never the 1.x `ctx`, which firmware 1.3.x ignores —
+ * api_crypto.c:1237, :1541). `msg_max` is EHEM_WRAP_MSG_MAX for wrap and
+ * EHEM_UNWRAP_MSG_MAX for unwrap (the 2056-byte blob of a 2048-byte wrap,
+ * OAS 12217). The RFC 3394 alignment is NOT checked here: a msg that is not
+ * whole 8-byte blocks is the device's 400, a wrap of 8 bytes / an unwrap
+ * under 24 its 406 (OAS 12163-12170, 12212-12219; the rev-1 decision). On
+ * failure records the error and returns NULL (rc in *rc_out).
+ */
 static char *build_wrap_body(ehem_ctx *ctx, const char *what,
                              const char *kid, const char *alg,
                              const uint8_t *msg, size_t msg_len,
-                             const char *ext_kid,
-                             const uint8_t *pubkey, size_t pubkey_len,
-                             const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                             size_t msg_max,
+                             const ehem_derive_args *derive,
                              const uint8_t *iv, size_t iv_len,
                              ehem_rc *rc_out)
 {
     ehem_json *body_obj;
-    char *field = NULL;
     char *body;
 
     *rc_out = EHEM_ERR_ARG;
@@ -1684,31 +1692,21 @@ static char *build_wrap_body(ehem_ctx *ctx, const char *what,
                       "%s: kid must be exactly 32 hex chars", what);
         return NULL;
     }
-    if (msg == NULL || msg_len < 1 || msg_len > EHEM_WRAP_MSG_MAX) {
+    if (msg == NULL || msg_len < 1 || msg_len > msg_max) {
+        /* %d, not %zu: MinGW's ms_printf attribute check rejects 'z'. */
         ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: msg must be 1..%d bytes", what, EHEM_WRAP_MSG_MAX);
+                      "%s: msg must be 1..%d bytes", what, (int)msg_max);
         return NULL;
     }
-    /* Exact width literals; NULL = let the device default (AES256). The
-     * multiple-of-8/≥16 RFC 3394 alignment stays device-enforced (406). */
+    /* The three KEK sizes, case-sensitive (OAS 11711-11722); NULL omits the
+     * field and the device uses AES256. */
     if (alg != NULL && strcmp(alg, "AES128") != 0 &&
         strcmp(alg, "AES192") != 0 && strcmp(alg, "AES256") != 0) {
         ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                       "%s: alg must be AES128, AES192 or AES256", what);
         return NULL;
     }
-    if (check_peer_args(ctx, what, ext_kid, pubkey, pubkey_len, 1) != EHEM_OK) {
-        return NULL;
-    }
-    /* The shared 2.0 limit (REQ-OPS-006 removed the 1.x 64-byte
-     * EHEM_CIPHER_HKDF_CTX_MAX; the device takes 1..128 B, OAS 11662-11670).
-     * The 2.0 wrap binding (ehem_derive_args, hkdf_ctx + hkdf_salt) is
-     * STEP-M14-070's. */
-    if ((hkdf_ctx == NULL && hkdf_ctx_len != 0) ||
-        hkdf_ctx_len > EHEM_HKDF_CTX_MAX) {
-        ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                      "%s: hkdf_ctx must be at most %d bytes", what,
-                      EHEM_HKDF_CTX_MAX);
+    if (check_derive_args(ctx, what, derive) != EHEM_OK) {
         return NULL;
     }
     if ((iv != NULL || iv_len != 0) &&
@@ -1725,38 +1723,17 @@ static char *build_wrap_body(ehem_ctx *ctx, const char *what,
         ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
         return NULL;
     }
-    if (!ehem_json_add_string(body_obj, "kid", kid)) {
-        goto oom;
-    }
     /* The wrap msg is key material: every copy goes through the secret
-     * helpers (REQ-API-014) — unwrap's too, one path. */
-    if ((field = b64_dup(msg, msg_len)) == NULL ||
-        !ehem_json_add_string(body_obj, "msg", field)) {
-        goto oom;
-    }
-    b64_free_secret(field);
-    field = NULL;
-    if (alg != NULL && !ehem_json_add_string(body_obj, "alg", alg)) {
-        goto oom;
-    }
-    if (!add_peer_fields(body_obj, ext_kid, pubkey, pubkey_len)) {
-        goto oom;
-    }
-    if (hkdf_ctx != NULL && hkdf_ctx_len > 0) {
-        if ((field = b64_dup(hkdf_ctx, hkdf_ctx_len)) == NULL ||
-            !ehem_json_add_string(body_obj, "ctx", field)) {
-            goto oom;
-        }
-        free(field);
-        field = NULL;
-    }
-    if (iv != NULL) {
-        if ((field = b64_dup(iv, iv_len)) == NULL ||
-            !ehem_json_add_string(body_obj, "iv", field)) {
-            goto oom;
-        }
-        free(field);
-        field = NULL;
+     * helpers (add_b64_field wipes its base64, the tree and the printed
+     * body are wiped — REQ-API-014); unwrap's too, one path. */
+    if (!ehem_json_add_string(body_obj, "kid", kid) ||
+        !add_b64_field(body_obj, "msg", msg, msg_len) ||
+        (alg != NULL && !ehem_json_add_string(body_obj, "alg", alg)) ||
+        !add_derive_fields(body_obj, derive) ||
+        !add_b64_field(body_obj, "iv", iv, iv_len)) {
+        ehem_json_free_secret(body_obj);
+        ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+        return NULL;
     }
 
     body = ehem_json_print_secret(body_obj, NULL);
@@ -1767,12 +1744,6 @@ static char *build_wrap_body(ehem_ctx *ctx, const char *what,
     }
     *rc_out = EHEM_OK;
     return body;
-
-oom:
-    b64_free_secret(field);
-    ehem_json_free_secret(body_obj);
-    ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
-    return NULL;
 }
 
 /* POST + decode the single base64 response field into a heap buffer. The
@@ -1794,7 +1765,10 @@ static ehem_rc wrap_request(ehem_ctx *ctx, const char *path, const char *scope,
                                        EHEM_TLS_REQ_DEFAULT, flags, &root);
     ehem_json_string_free_secret(body);
     if (rc != EHEM_OK) {
-        return rc;   /* 400 / 406 (width, alignment, integrity) */
+        /* The device table (REQ-API-013): 400 (KEK size, alignment, field)
+         * → ARG, 404 → NOT_FOUND, 406 (integrity, short msg, HKDF / ECDH)
+         * → DEVICE, 409 → STATE. */
+        return rc;
     }
     if (!ehem_json_get_string(root, resp_field, &b64) || b64[0] == '\0') {
         ehem_json_free_secret(root);
@@ -1820,11 +1794,15 @@ static ehem_rc wrap_request(ehem_ctx *ctx, const char *path, const char *scope,
     return EHEM_OK;
 }
 
+/*
+ * implements: REQ-OPS-009 — wrap: msg 1..2048, the three KEK literals,
+ * `derive` NULL = the stored KEK (mode 0) or the ECDH + HKDF-SHA512 KEK
+ * (modes 1 / 2: hkdf_ctx + hkdf_salt sent), iv exactly 8 when given;
+ * {"wrapped"} decoded into a caller-owned blob.
+ */
 ehem_rc ehem_wrap(ehem_ctx *ctx, const char *kid, const char *alg,
                   const uint8_t *msg, size_t msg_len,
-                  const char *ext_kid,
-                  const uint8_t *pubkey, size_t pubkey_len,
-                  const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                  const ehem_derive_args *derive,
                   const uint8_t *iv, size_t iv_len,
                   ehem_wrapped **out)
 {
@@ -1846,8 +1824,7 @@ ehem_rc ehem_wrap(ehem_ctx *ctx, const char *kid, const char *alg,
     }
 
     body = build_wrap_body(ctx, "crypto/cipher/wrap", kid, alg, msg, msg_len,
-                           ext_kid, pubkey, pubkey_len, hkdf_ctx, hkdf_ctx_len,
-                           iv, iv_len, &rc);
+                           EHEM_WRAP_MSG_MAX, derive, iv, iv_len, &rc);
     if (body == NULL) {
         return rc;
     }
@@ -1876,11 +1853,14 @@ void ehem_wrapped_free(ehem_wrapped *w)
     free(w);
 }
 
+/*
+ * implements: REQ-OPS-009 — unwrap: wrap's checks with msg 1..2064
+ * (EHEM_UNWRAP_MSG_MAX); {"unwrapped"} decoded into a caller-owned buffer
+ * zeroized on free, the reply requested on the secret path (REQ-API-014).
+ */
 ehem_rc ehem_unwrap(ehem_ctx *ctx, const char *kid, const char *alg,
                     const uint8_t *msg, size_t msg_len,
-                    const char *ext_kid,
-                    const uint8_t *pubkey, size_t pubkey_len,
-                    const uint8_t *hkdf_ctx, size_t hkdf_ctx_len,
+                    const ehem_derive_args *derive,
                     const uint8_t *iv, size_t iv_len,
                     ehem_unwrapped **out)
 {
@@ -1902,8 +1882,7 @@ ehem_rc ehem_unwrap(ehem_ctx *ctx, const char *kid, const char *alg,
     }
 
     body = build_wrap_body(ctx, "crypto/cipher/unwrap", kid, alg, msg, msg_len,
-                           ext_kid, pubkey, pubkey_len, hkdf_ctx, hkdf_ctx_len,
-                           iv, iv_len, &rc);
+                           EHEM_UNWRAP_MSG_MAX, derive, iv, iv_len, &rc);
     if (body == NULL) {
         return rc;
     }
