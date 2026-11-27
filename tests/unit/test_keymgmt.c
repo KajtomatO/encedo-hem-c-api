@@ -6,12 +6,17 @@
  *           REQ-KEY-007, REQ-KEY-008, REQ-KEY-009
  *   - ehem_key_list / _list_all: entry parse (absent descr → NULL/0), missing
  *     required field → EHEM_ERR_PROTOCOL, unknown fields ignored, descr decode,
- *     scope + path, 401/403 per REQ-AUTH-003, 406/409 → device; the multi-page
- *     walk terminates on offset >= total, never on listed < limit;
- *   - ehem_key_search / _search_all: anchored descr body bytes, 404 → empty page;
- *   - ehem_key_create: body bytes, label policy, kid parse, 400/406 mapping;
- *   - ehem_key_delete: DELETE + empty-200, malformed kid, 406 → NOT_FOUND;
- *   - ehem_key_get: four response shapes, per-kid scope cache, 406 → NOT_FOUND;
+ *     scope + path, 401/403 per REQ-AUTH-003, 406 → DEVICE, 409 → STATE; the
+ *     multi-page walk terminates on offset >= total, never on listed < limit;
+ *   - ehem_key_search / _search_all: anchored descr body bytes, 404 → empty
+ *     page (until STEP-M14-100), 400 → ARG;
+ *   - ehem_key_create: body bytes, label policy, kid parse, 400 → ARG / 406 →
+ *     DEVICE;
+ *   - ehem_key_delete: DELETE + empty-200, malformed kid, 404 → NOT_FOUND,
+ *     406 → DEVICE, 409 → STATE, 403 → SCOPE_DENIED, 401 after the retry;
+ *   - ehem_key_update / ehem_key_get: 404 → NOT_FOUND, 406 → DEVICE (the 2.0
+ *     device table, REQ-API-013 — map_406_not_found removed); get: four
+ *     response shapes, per-kid scope cache;
  *   - ehem_key_page_free / ehem_key_details_free NULL-safe.
  *
  * Every call is authenticated, so it is preceded by a login exchange (challenge
@@ -354,8 +359,9 @@ static void test_list_406_device(void **state)
     fake_transport_free(fake);
 }
 
-/* 409 (fls_state / not initialised) → EHEM_ERR_DEVICE. */
-static void test_list_409_device(void **state)
+/* 409 (fls_state / not initialised / busy) → EHEM_ERR_STATE.
+ * verifies: REQ-API-013 */
+static void test_list_409_state(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -368,9 +374,10 @@ static void test_list_409_device(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_page *page = NULL;
-    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_key_list(ctx, 0, 0, &page), EHEM_ERR_STATE);
     assert_null(page);
     assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device state"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -669,8 +676,10 @@ static void test_create_label_nonprintable(void **state)
     fake_transport_free(fake);
 }
 
-/* Device 400 (unsupported type / invalid mode) → EHEM_ERR_DEVICE with payload. */
-static void test_create_400_device(void **state)
+/* Device 400 (unsupported type / invalid mode) → EHEM_ERR_ARG with payload and
+ * http_status 400 (the SDK's own validation leaves it 0).
+ * verifies: REQ-API-013 */
+static void test_create_400_arg(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -686,9 +695,10 @@ static void test_create_400_device(void **state)
     p.type = "NOPE";
     p.label = "k";
     char kid[EHEM_KID_HEX_SIZE] = {0};
-    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_key_create(ctx, &p, kid), EHEM_ERR_ARG);
     assert_int_equal(ehem_last_error(ctx)->http_status, 400);
     assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "unsupported type"));
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "rejected input"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -839,27 +849,67 @@ static void test_delete_malformed_kid(void **state)
     fake_transport_free(fake);
 }
 
-/* 406 (kid not in repo) → EHEM_ERR_NOT_FOUND (REQ-KEY-004). */
-static void test_delete_406_not_found(void **state)
+/* One delete answered `status` (empty body, as 1.3.1 sends errors): the rc,
+ * the http_status and the message class of the device table. */
+static void delete_status_case(long status, ehem_rc expect, const char *cls)
+{
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kd");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status, NULL),
+                     0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_key_delete(ctx, TEST_KID), expect);
+    assert_int_equal(ehem_last_error(ctx)->http_status, status);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, cls));
+    assert_int_equal((int)fake_transport_request_count(fake), 3);  /* no retry */
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* 1.3.1 delete statuses (OAS 4707-4720): 404 (no record with this kid) →
+ * NOT_FOUND; 406 (a storage failure) → DEVICE — no longer "not found";
+ * 409 (FLS / not initialised / busy / repository not ready) → STATE.
+ * verifies: REQ-KEY-004, REQ-API-013 */
+static void test_delete_404_406_409(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    delete_status_case(404, EHEM_ERR_NOT_FOUND, "HTTP 404 (not found)");
+    delete_status_case(406, EHEM_ERR_DEVICE, "HTTP 406 (operation failed)");
+    delete_status_case(409, EHEM_ERR_STATE, "HTTP 409 (device state");
+}
+
+/* 401 per REQ-AUTH-003: one re-login and one retry on a fresh connection,
+ * then EHEM_ERR_AUTH_FAILED with http_status 401.
+ * verifies: REQ-KEY-004 */
+static void test_delete_401_after_retry(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_login(fake, "kd6");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-        "{\"error\":\"not found\"}"), 0);
+    push_login(fake, "kd1");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
+    push_login(fake, "kd1b");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    assert_int_equal(ehem_key_delete(ctx, TEST_KID), EHEM_ERR_NOT_FOUND);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+    assert_int_equal(ehem_key_delete(ctx, TEST_KID), EHEM_ERR_AUTH_FAILED);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 401);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_int_equal(fake_transport_request(fake, 5)->method, EHEM_HTTP_DELETE);
+    assert_true(fake_transport_request(fake, 5)->fresh_connection);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* 403 (wrong scope) → EHEM_ERR_SCOPE_DENIED (REQ-AUTH-003). */
+/* 403 (wrong scope) → EHEM_ERR_SCOPE_DENIED (REQ-AUTH-003).
+ * verifies: REQ-KEY-004 */
 static void test_delete_403_scope(void **state)
 {
     (void)state;
@@ -874,6 +924,8 @@ static void test_delete_403_scope(void **state)
     ehem_ctx *ctx = logged_in_ctx(fake);
     assert_int_equal(ehem_key_delete(ctx, TEST_KID), EHEM_ERR_SCOPE_DENIED);
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'keymgmt:del'"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -936,8 +988,10 @@ static void test_update_label_and_descr(void **state)
     fake_transport_free(fake);
 }
 
-/* 406 (kid not in repo) → EHEM_ERR_NOT_FOUND (REQ-KEY-007). */
-static void test_update_406_not_found(void **state)
+/* 404 (kid not in repo, 1.3.1) → EHEM_ERR_NOT_FOUND; 406 (a storage failure)
+ * → EHEM_ERR_DEVICE — no longer remapped to NOT_FOUND.
+ * verifies: REQ-API-013 */
+static void test_update_404_not_found_406_device(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -945,13 +999,18 @@ static void test_update_406_not_found(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "ku6");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404, NULL), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-        "{\"error\":\"unknown kid\"}"), 0);
+        "{\"error\":\"flash write\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     assert_int_equal(ehem_key_update(ctx, TEST_KID, "n", NULL, 0),
                      EHEM_ERR_NOT_FOUND);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 404);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "n", NULL, 0),
+                     EHEM_ERR_DEVICE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "flash write"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1373,8 +1432,10 @@ static void test_search_404_empty(void **state)
     fake_transport_free(fake);
 }
 
-/* 400 (malformed / descr decode fail) → EHEM_ERR_DEVICE with payload. */
-static void test_search_400_device(void **state)
+/* 400 (malformed / descr decode fail) → EHEM_ERR_ARG with payload and
+ * http_status 400.
+ * verifies: REQ-API-013 */
+static void test_search_400_arg(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -1389,7 +1450,7 @@ static void test_search_400_device(void **state)
     ehem_key_page *page = NULL;
     assert_int_equal(
         ehem_key_search(ctx, PAT, PAT_LEN, EHEM_KEY_SEARCH_PREFIX, 0, 15, &page),
-        EHEM_ERR_DEVICE);
+        EHEM_ERR_ARG);
     assert_null(page);
     assert_int_equal(ehem_last_error(ctx)->http_status, 400);
     assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "bad descr"));
@@ -1656,8 +1717,10 @@ static void test_get_missing_type(void **state)
     fake_transport_free(fake);
 }
 
-/* 406 (kid not found) → EHEM_ERR_NOT_FOUND. */
-static void test_get_406_not_found(void **state)
+/* 404 (kid not found, 1.3.1) → EHEM_ERR_NOT_FOUND; 406 (a storage / CRC
+ * failure) → EHEM_ERR_DEVICE — no longer remapped to NOT_FOUND.
+ * verifies: REQ-API-013 */
+static void test_get_404_not_found_406_device(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -1665,14 +1728,19 @@ static void test_get_406_not_found(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     push_login(fake, "kg6");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-        "{\"error\":\"not found\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_key_details *d = NULL;
     assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_ERR_NOT_FOUND);
     assert_null(d);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 404);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "not found"));
+    assert_int_equal(ehem_key_get(ctx, KID_A, &d), EHEM_ERR_DEVICE);
+    assert_null(d);
     assert_int_equal(ehem_last_error(ctx)->http_status, 406);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "operation failed"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1795,7 +1863,7 @@ int main(void)
         cmocka_unit_test(test_list_401_reacquire_then_success),
         cmocka_unit_test(test_list_403_scope),
         cmocka_unit_test(test_list_406_device),
-        cmocka_unit_test(test_list_409_device),
+        cmocka_unit_test(test_list_409_state),
         cmocka_unit_test(test_list_all_multipage_walk),
         cmocka_unit_test(test_list_all_single_page),
         cmocka_unit_test(test_create_minimal),
@@ -1805,19 +1873,20 @@ int main(void)
         cmocka_unit_test(test_create_descr_too_long),
         cmocka_unit_test(test_create_descr_max_ok),
         cmocka_unit_test(test_create_label_nonprintable),
-        cmocka_unit_test(test_create_400_device),
+        cmocka_unit_test(test_create_400_arg),
         cmocka_unit_test(test_create_406_device),
         cmocka_unit_test(test_create_missing_kid),
         cmocka_unit_test(test_create_arg_guards),
         cmocka_unit_test(test_delete_empty_200_ok),
         cmocka_unit_test(test_delete_200_with_body_ok),
         cmocka_unit_test(test_delete_malformed_kid),
-        cmocka_unit_test(test_delete_406_not_found),
+        cmocka_unit_test(test_delete_404_406_409),
+        cmocka_unit_test(test_delete_401_after_retry),
         cmocka_unit_test(test_delete_403_scope),
         /* REQ-KEY-007: update. */
         cmocka_unit_test(test_update_label_only),
         cmocka_unit_test(test_update_label_and_descr),
-        cmocka_unit_test(test_update_406_not_found),
+        cmocka_unit_test(test_update_404_not_found_406_device),
         cmocka_unit_test(test_update_arg_guards),
         /* REQ-KEY-008: import. */
         cmocka_unit_test(test_import_minimal),
@@ -1833,7 +1902,7 @@ int main(void)
         cmocka_unit_test(test_search_suffix_body),
         cmocka_unit_test(test_search_substring_body),
         cmocka_unit_test(test_search_404_empty),
-        cmocka_unit_test(test_search_400_device),
+        cmocka_unit_test(test_search_400_arg),
         cmocka_unit_test(test_search_410_device),
         cmocka_unit_test(test_search_all_walk),
         cmocka_unit_test(test_search_all_no_match),
@@ -1843,7 +1912,7 @@ int main(void)
         cmocka_unit_test(test_get_der_pkey),
         cmocka_unit_test(test_get_symmetric),
         cmocka_unit_test(test_get_missing_type),
-        cmocka_unit_test(test_get_406_not_found),
+        cmocka_unit_test(test_get_404_not_found_406_device),
         cmocka_unit_test(test_get_403_scope),
         cmocka_unit_test(test_get_per_kid_scope_cache),
         cmocka_unit_test(test_get_arg_guards),

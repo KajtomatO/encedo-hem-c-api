@@ -152,11 +152,23 @@ EHEM_API ehem_rc ehem_key_create(ehem_ctx *ctx,
 /*
  * Delete a key: DELETE /api/keymgmt/delete/{kid} (scope "keymgmt:del"). `kid`
  * is validated client-side (exactly 32 hex chars, else EHEM_ERR_ARG with no
- * network I/O). Deletion is immediate and irreversible. Returns EHEM_OK on the
- * device's empty 200; a kid the device does not hold is HTTP 406 →
- * EHEM_ERR_NOT_FOUND; 401/403 map per REQ-AUTH-003. The SDK applies no
+ * network I/O). Deletion is immediate and irreversible: firmware 1.3.x
+ * deletes a record of ANY type with that KID — user keys, imported public
+ * keys, the TLS key and certificate, the attestation key, a paired
+ * authenticator's EXTAID record (which unpairs it) — and every copy of it.
+ * The key material is overwritten from byte 16 on; the space is reused only
+ * after a defrag. Returns EHEM_OK on the device's empty 200.
+ *
+ * Errors (the device status table, docs/API-GUIDE.md "Error model"):
+ * HTTP 404 (no record with this KID) → EHEM_ERR_NOT_FOUND; 406 (a storage
+ * failure: out of memory, a failed flash wipe, a CRC failure — on a storage
+ * full to its last chunk also a KID that does not exist) → EHEM_ERR_DEVICE;
+ * 409 (self-test failure state, not initialised, busy, repository not
+ * ready) → EHEM_ERR_STATE; 401/403 map per REQ-AUTH-003. `http_status` in
+ * ehem_last_error() carries the device status. The SDK applies no
  * protected-key policy — that safeguard lives in hem-tool (encedo-hem-tool,
  * its REQ-TOOL-005/006).
+ * implements: REQ-KEY-004
  */
 EHEM_API ehem_rc ehem_key_delete(ehem_ctx *ctx, const char *kid);
 

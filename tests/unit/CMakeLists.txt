@@ -89,6 +89,10 @@ ehem_add_unit_test(test_pqc SOURCES test_pqc.c)
 # REQ-OPS-002: ehem_random encrypt-IV harvest — request count, concat, tail.
 ehem_add_unit_test(test_random SOURCES test_random.c)
 
+# REQ-API-013, REQ-NET-007: the 2.0 device status table beside the generic
+# cloud table, and the device request limits checked before anything is sent.
+ehem_add_unit_test(test_status_map SOURCES test_status_map.c)
+
 # REQ-AUTH-001: crypto shim (PBKDF2 / HMAC-SHA256 / X25519) against RFC vectors.
 ehem_add_unit_test(test_crypto SOURCES test_crypto.c)
 

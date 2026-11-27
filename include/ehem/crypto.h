@@ -530,6 +530,12 @@ EHEM_API void ehem_mldsa_signature_free(ehem_mldsa_signature *sig);
  * ML-DSA verify: POST /api/crypto/pqc/mldsa/verify (REQ-OPS-008). EHEM_OK
  * exactly when the device reports the signature valid (empty-body 200).
  *
+ * Body limit (REQ-NET-007): the device accepts at most 7300 B of JSON per
+ * request, and the SDK's maxima add up to more — with an ML-DSA-87
+ * signature (4627 B) at most 798 B of message fit (fewer with a sig_ctx). A
+ * longer request is refused locally: EHEM_ERR_ARG, http_status 0, nothing
+ * sent and no login.
+ *
  * FIRMWARE QUIRK (fw v1.2.2): a FAILED verification does not produce the
  * documented 406 — the handler passes the crypto layer's raw failure code
  * into the HTTP status line (api_crypto.c:2545), yielding an out-of-range

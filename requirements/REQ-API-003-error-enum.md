@@ -60,26 +60,46 @@ against 1.x stays right for the old values (user decision D2; the study's
 recommendation Q1 against renumbering at a major version).
 
 **Acceptance criteria:**
-- [ ] `ehem_rc` with at least the values above is declared in the public
-      headers; `EHEM_OK == 0`.
-- [ ] Every public function returning a status uses `ehem_rc`.
-- [ ] `ehem_rc_str()` (or equivalent) maps every value to a stable string
-      (unit test iterates the enum).
-- [ ] Transport-level failures are distinguished in M1: connection
+- [x] `ehem_rc` with at least the values above is declared in the public
+      headers; `EHEM_OK == 0`. — 2026-11-27 (STEP-M14-030):
+      include/ehem/ehem.h declares all 17 values; test_context
+      `test_rc_numeric_values_pinned` asserts `EHEM_OK` 0.
+- [x] Every public function returning a status uses `ehem_rc`. —
+      2026-11-27 (STEP-M14-030): the `EHEM_API` declarations in
+      include/ehem/*.h are 65 × `ehem_rc`, 40 × `void`, and the infallible
+      accessors `ehem_version`, `ehem_rc_str`, `ehem_key_family_str`,
+      `ehem_last_error` (pointers) and `ehem_cert_refreshed` (a flag) — no
+      other status type.
+- [x] `ehem_rc_str()` (or equivalent) maps every value to a stable string
+      (unit test iterates the enum). — 2026-11-27 (STEP-M14-030):
+      test_context `test_rc_str_covers_every_value` iterates `EHEM_OK` …
+      `EHEM_ERR_VERIFY_FAILED`.
+- [x] Transport-level failures are distinguished in M1: connection
       failure/refused → `EHEM_ERR_UNREACHABLE`; established-but-failed
       exchange → `EHEM_ERR_NETWORK`; malformed/unparseable response →
-      `EHEM_ERR_PROTOCOL` (unit tests via fake transport).
-- [ ] Rev 3 (STEP-M14-030): `EHEM_ERR_STATE` and `EHEM_ERR_VERIFY_FAILED`
+      `EHEM_ERR_PROTOCOL` (unit tests via fake transport). — 2026-11-27
+      (STEP-M14-030, unchanged by it, re-run green): test_transport_curl
+      `test_map_error_classes` (connect failure / connect timeout →
+      UNREACHABLE, recv / send / total timeout after connect → NETWORK),
+      test_transport / test_system (scripted UNREACHABLE through the fake
+      transport), test_system `test_status_malformed_json` → PROTOCOL.
+- [x] Rev 3 (STEP-M14-030): `EHEM_ERR_STATE` and `EHEM_ERR_VERIFY_FAILED`
       are appended after `EHEM_ERR_BACKEND_MISMATCH` in that order, each
       with its one-line meaning in `ehem.h`; a unit test pins the numeric
       value of every enumerator (`EHEM_OK` 0 … `EHEM_ERR_BACKEND_MISMATCH`
-      14, `EHEM_ERR_STATE` 15, `EHEM_ERR_VERIFY_FAILED` 16).
-- [ ] Rev 3: `ehem_rc_str()` returns "EHEM_ERR_STATE" and
+      14, `EHEM_ERR_STATE` 15, `EHEM_ERR_VERIFY_FAILED` 16). — 2026-11-27:
+      include/ehem/ehem.h (the two values with their meaning);
+      test_context `test_rc_numeric_values_pinned` (all 17 numbers).
+- [x] Rev 3: `ehem_rc_str()` returns "EHEM_ERR_STATE" and
       "EHEM_ERR_VERIFY_FAILED"; the enum-iterating test in
       `tests/unit/test_context.c` runs to `EHEM_ERR_VERIFY_FAILED`; the value
-      after it gets the out-of-range string.
-- [ ] Rev 3: docs/API-GUIDE.md's error model names both values with their
+      after it gets the out-of-range string. — 2026-11-27: src/context.c;
+      test_context `test_rc_str_covers_every_value` (both names asserted,
+      `EHEM_ERR_VERIFY_FAILED + 1` → "EHEM_ERR_UNKNOWN").
+- [x] Rev 3: docs/API-GUIDE.md's error model names both values with their
       producers (`EHEM_ERR_STATE`: the device status table, REQ-API-013;
       `EHEM_ERR_VERIFY_FAILED`: the verify bindings — `ehem_verify`,
       `ehem_hmac_verify`, `ehem_mldsa_verify`, `ehem_otp_verify` and
-      `ehem_logger_key_verify`).
+      `ehem_logger_key_verify`). — 2026-11-27: API-GUIDE "Error model", the
+      two-value table (the producers' code lands with STEP-M14-040 / -180 /
+      -210; no binding returns `EHEM_ERR_VERIFY_FAILED` yet).

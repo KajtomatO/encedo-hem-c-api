@@ -88,36 +88,90 @@ chose the URL; REQ-NET-007 refuses it locally before a token goes out
 over cleartext.
 
 **Acceptance criteria:**
-- [ ] Unit (new `tests/unit/test_status_map.c`, fake transport): one device
+- [x] Unit (new `tests/unit/test_status_map.c`, fake transport): one device
       GET per status in {400, 401 twice, 403, 404, 405, 406, 409, 411, 412,
       413, 414, 418, 500, 501, 502, 503} gives the table's `ehem_rc`,
       `http_status` equal to the status and a message of the row's class.
-- [ ] Unit: the same statuses on an absolute-URL request give the generic
+      — 2026-11-27 (STEP-M14-030): test_status_map
+      `test_device_table_every_status` (the whole message asserted per
+      row; 401 twice → one re-login + a fresh-connection retry →
+      AUTH_FAILED; 302 → PROTOCOL; a 409 body kept as the payload),
+      `test_device_table_function` (both tables for every status, the
+      exact-path RTC rule).
+- [x] Unit: the same statuses on an absolute-URL request give the generic
       table (400 / 409 / 413 / 418 / 503 → `EHEM_ERR_DEVICE`); the broker
       tests (`tests/unit/test_confirm.c`, `tests/unit/test_notify.c`) stay
-      green unchanged.
-- [ ] Unit: a 403 on each of the four RTC endpoints → `EHEM_ERR_DEVICE`
+      green unchanged. — 2026-11-27: test_status_map
+      `test_cloud_leg_generic_table` (message "<url>: HTTP <n>", payload
+      kept); test_confirm / test_notify untouched (`git diff` empty) and
+      green in `./dev ci` / `./dev ci --openssl` / `./dev test asan`.
+- [x] Unit: a 403 on each of the four RTC endpoints → `EHEM_ERR_DEVICE`
       with "device RTC not set" (the login still runs its one check-in
       recovery first, REQ-AUTH-001); a 403 on `ext/init`, `ext/validate`
-      and `ext/mac` → `EHEM_ERR_SCOPE_DENIED`.
+      and `ext/mac` → `EHEM_ERR_SCOPE_DENIED`. — 2026-11-27:
+      test_status_map `test_auth_403_rows` (GET / POST auth/token, GET /
+      POST auth/init, ext/request, ext/token → DEVICE; the trio →
+      SCOPE_DENIED); with the recoveries: test_auth
+      `test_rtc_unset_recovery` (the check-in still runs first),
+      `test_rtc_unset_recovery_still_403`, `test_token_post_403_rtc`;
+      test_ext `test_request_rtc_403_recovery`, `test_token_rtc_403_and_409`,
+      `test_pairing_403_scope_denied`, `test_init_missing_field_and_403`;
+      test_init `test_init_device_errors`. The statement's recovery bullet
+      (a busy 409 met by a recovery's own check-in → `EHEM_ERR_STATE`,
+      nothing loops; no criterion of its own): test_auth
+      `test_rtc_unset_checkin_409_state`, `test_drift_checkin_409_state`;
+      test_ext `test_ext_login_checkin_409_state`; test_checkin
+      `test_recovery_checkin_409_state` (each STATE / 409, the original
+      cause in the detail, no retry); test_status_map
+      `test_checkin_on_login_409_state_once`.
 - [ ] Unit: key get / delete / update 404 → `EHEM_ERR_NOT_FOUND` and 406 →
       `EHEM_ERR_DEVICE`; a search 404 → `EHEM_ERR_NOT_FOUND`; `grep -n
-      map_406_not_found src/` finds nothing.
-- [ ] Unit: existing tests that pinned 1.x outcomes are moved to the table
+      map_406_not_found src/` finds nothing. — 2026-11-27 (STEP-M14-030),
+      partly: get / delete / update done — test_keymgmt
+      `test_get_404_not_found_406_device`, `test_delete_404_406_409`,
+      `test_update_404_not_found_406_device`; the grep finds nothing. Open:
+      the search 404 → NOT_FOUND half (the empty-page remap stays until
+      STEP-M14-100, REQ-KEY-002).
+- [x] Unit: existing tests that pinned 1.x outcomes are moved to the table
       (test_config 400 → ARG and 409 → STATE, test_ext 409 → STATE,
       test_mobile device 503 → STATE, test_logger_storage 409 → STATE,
-      test_init), each with the device status asserted.
+      test_init), each with the device status asserted. — 2026-11-27:
+      test_config `test_install_cert_400_validator` (ARG / 400),
+      `test_install_cert_409_in_progress` and `test_shutdown_409` (STATE /
+      409); test_ext `test_mac_happy_and_missing` (STATE / 409);
+      test_mobile `test_mode_switching_and_logout` (device 503 → STATE /
+      503, "soft brick"); test_logger_storage
+      `test_storage_errors_and_guards` (STATE / 409); test_init
+      `test_init_device_errors` (409 → STATE, 400 → ARG, each status
+      asserted); also test_keymgmt (list 409 → STATE, create / search 400
+      → ARG) and the device-error cases of test_sign, test_verify,
+      test_ecdh, test_hmac, test_cipher, test_pqc (400 → ARG, 409 →
+      STATE).
 - [ ] docs/API-GUIDE.md "HTTP mapping" states the table, the cloud rule and
       every remaining binding remap; no public header note still says a
       device 406 means "not found" or that 400 / 409 are
-      `EHEM_ERR_DEVICE` (grep recorded).
+      `EHEM_ERR_DEVICE` (grep recorded). — 2026-11-27 (STEP-M14-030),
+      partly: the API-GUIDE half is done (the table, the cloud rule, the
+      remaining binding remaps; "Error model"). Open — the header half,
+      by design of the decomposition (each binding's step rewrites its
+      paragraph): a grep of include/ehem/*.h for "406 → EHEM_ERR_NOT_FOUND"
+      and "400 / 409 … EHEM_ERR_DEVICE" still finds keymgmt.h (list :74,
+      search :203, get :262, update :294-295, import :355, derive :408),
+      crypto.h (verify :113, cipher :317 and the other crypto notes),
+      storage.h :39-40, system.h (install-cert :268, selftest :393-394,
+      shutdown :462) and auth.h (ext/init :277-278); fixed here:
+      `ehem_key_delete` and the auth.h login / init / ext-login blocks.
 - [ ] Live on the virtual HEM: `ehem_key_get` of an unknown KID →
       `EHEM_ERR_NOT_FOUND`, http_status 404; importing the same
       `EHEMTEST` public key twice → the second call `EHEM_ERR_STATE`,
       http_status 409; a device-side input rejection the SDK cannot
       pre-validate (for example `ehem_ecdh` against a peer key of another
       curve family) → `EHEM_ERR_ARG`, http_status 400; cleanup per
-      REQ-TEST-003.
+      REQ-TEST-003. — 2026-11-27 (STEP-M14-030), partly: the get leg
+      passes — `test_keymgmt_mutate_live` (a get of the just-deleted
+      `EHEMTEST` kid → NOT_FOUND / 404). Open: the duplicate import (the
+      rewritten pin of STEP-M14-100, `test_update_import_live.c:287`) and
+      the cross-family ECDH (STEP-M14-170, `test_ecdh_live.c:174`).
 - [ ] Physical validation (STEP-M14-310): the live suite's status
       assertions hold on the physical 1.3.1 device; any status the device
       answers differently from the OAS is recorded in

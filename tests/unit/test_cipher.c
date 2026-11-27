@@ -346,12 +346,15 @@ static void expect_device_status(ehem_rc want_rc, long status, const char *body)
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-API-013 (the 2.0 device table on a crypto binding) */
 static void test_cipher_device_errors(void **state)
 {
     (void)state;
     expect_device_status(EHEM_ERR_SCOPE_DENIED, 403, "{\"error\":\"scope\"}");
-    /* 400: bad alg literal / ECB not block-aligned. */
-    expect_device_status(EHEM_ERR_DEVICE, 400, "{\"error\":\"alg\"}");
+    /* 400: bad alg literal / ECB not block-aligned → ARG, http_status 400. */
+    expect_device_status(EHEM_ERR_ARG, 400, "{\"error\":\"alg\"}");
+    /* 409 (FLS / not initialised / busy) → STATE. */
+    expect_device_status(EHEM_ERR_STATE, 409, NULL);
     /* 406: key/width mismatch, GCM tag mismatch (decrypt), ECDH failure. */
     expect_device_status(EHEM_ERR_DEVICE, 406, NULL);
 }

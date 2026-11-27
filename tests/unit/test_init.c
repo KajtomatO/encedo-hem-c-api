@@ -11,6 +11,9 @@
  *           the test recomputes from ECDH(master, spk); the returned
  *           system:config bearer is cached and the passphrase session is in
  *           place; 403/406/409/400/401 mapped with an explaining detail;
+ *           REQ-AUTH-003 + REQ-API-013: 403 on either init leg →
+ *           EHEM_ERR_DEVICE "device RTC not set", 409 → EHEM_ERR_STATE, 400
+ *           → EHEM_ERR_ARG — the 2.0 device table;
  *           required-field and abi_size validation with zero traffic;
  *           optional reply fields and a NULL out)
  */
@@ -308,7 +311,9 @@ static void test_init_defaults_and_optional(void **state)
     fake_transport_free(fake);
 }
 
-/* Device preconditions and rejections — mapped with an explaining detail. */
+/* Device preconditions and rejections — mapped with an explaining detail.
+ * verifies: REQ-AUTH-003, REQ-API-013 (both init legs' RTC 403 → DEVICE "device
+ * RTC not set"; 409 → STATE; 400 → ARG) */
 static void test_init_device_errors(void **state)
 {
     (void)state;
@@ -324,7 +329,7 @@ static void test_init_device_errors(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "RTC"));
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
     assert_null(info);
 
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406, NULL), 0);
@@ -333,16 +338,23 @@ static void test_init_device_errors(void **state)
     assert_non_null(strstr(ehem_last_error(ctx)->message, "already initialised"));
 
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
-    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_STATE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 409);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "self-test"));
 
     /* Commit-leg rejections. */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400, NULL), 0);
-    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_ARG);
     assert_int_equal(ehem_last_error(ctx)->http_status, 400);
     assert_non_null(strstr(ehem_last_error(ctx)->message, "cfg rejected"));
+
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "commit"));
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
 
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
@@ -357,12 +369,12 @@ static void test_init_device_errors(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, INIT_CHALLENGE_JSON), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, "{\"instanceid\":\"u\"}"), 0);
     assert_int_equal(ehem_device_init(ctx, &p, &info), EHEM_ERR_PROTOCOL);
-    assert_int_equal((int)fake_transport_request_count(fake), 10);
+    assert_int_equal((int)fake_transport_request_count(fake), 12);
 
     /* None of the failures left a session behind. */
     const char *tok = NULL;
     assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_ERR_AUTH_EXPIRED);
-    assert_int_equal((int)fake_transport_request_count(fake), 10);
+    assert_int_equal((int)fake_transport_request_count(fake), 12);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);

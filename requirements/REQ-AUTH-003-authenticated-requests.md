@@ -89,35 +89,80 @@ connection closed — OAS 204-214) need no SDK change: the SDK sends only
 device-issued bearers and none on unauthenticated bindings.
 
 **Acceptance criteria:**
-- [ ] An authenticated binding sends `Authorization: Bearer` with the token
+- [x] An authenticated binding sends `Authorization: Bearer` with the token
       for its declared scope; unauthenticated bindings (status, version,
-      checkin) send no Authorization header (fake-transport unit tests).
-- [ ] 401-with-cached-token: exactly one re-login and one retry on a fresh
+      checkin) send no Authorization header (fake-transport unit tests). —
+      2026-11-27 (STEP-M14-030): test_auth `test_scoped_request_sends_bearer`
+      (the bearer the cache acquired, none on the login exchange),
+      `test_unauthenticated_bindings_no_bearer` (status, version and the
+      three check-in legs carry no Authorization header on a context that
+      holds a cached bearer), `test_unscoped_no_bearer_no_retry`.
+- [x] 401-with-cached-token: exactly one re-login and one retry on a fresh
       connection, then `EHEM_ERR_AUTH_FAILED` if still rejected (unit test
       asserting the request sequence; recursion/composition guard with
       REQ-NET-005); when the entry was a set, the re-login's eJWT `scope`
       claim is that set's array and the entry is gone for every member
-      (unit test).
+      (unit test). — 2026-11-27 (STEP-M14-030; ticked per the lead's
+      tracing decision of 2026-11-27 — the single-scope half):
+      test_auth `test_scoped_401_reacquire_then_failed` (6 requests, the
+      retry `fresh_connection`, the new bearer), `..._then_success`,
+      `test_auth_and_checkin_compose_once_each` (REQ-NET-005 composition),
+      test_status_map `test_device_table_every_status` (401 twice →
+      AUTH_FAILED / "HTTP 401 (authentication)"), test_keymgmt
+      `test_delete_401_after_retry`. The set clause (the re-login's array
+      `scope`, the entry dropped for every member) has no code yet: scope
+      sets arrive with STEP-M14-160, which proves it with the two-value
+      criterion below.
 - [ ] A binding that declares a two-value set obtains one bearer for the
       set in one acquisition and sends it (unit test).
-- [ ] 403 on an ordinary authenticated request → `EHEM_ERR_SCOPE_DENIED`
+- [x] 403 on an ordinary authenticated request → `EHEM_ERR_SCOPE_DENIED`
       with `http_status` 403 and a detail naming the declared scope (unit
-      test).
-- [ ] RTC 403 → `EHEM_ERR_DEVICE`, `http_status` 403, detail
+      test). — 2026-11-27: test_auth `test_scoped_403_scope_denied`
+      ("HTTP 403 (scope, role or device policy; declared scope
+      'keymgmt:list')", payload kept, no retry), test_status_map
+      `test_device_table_every_status`, test_keymgmt
+      `test_delete_403_scope`.
+- [x] RTC 403 → `EHEM_ERR_DEVICE`, `http_status` 403, detail
       "device RTC not set": the login challenge GET with `no_auto_checkin`
       set, the challenge GET whose one check-in recovery still meets 403,
       the token POST, `ext/request` and `ext/token` after their recovery,
-      and both init legs (unit tests, one per endpoint).
-- [ ] 403 from `ext/init`, `ext/validate` and `ext/mac` →
-      `EHEM_ERR_SCOPE_DENIED` (unit test).
-- [ ] 409 on the login challenge → `EHEM_ERR_STATE` with the "not
-      initialised, or busy" detail; no check-in leg (unit test).
-- [ ] The retry never re-sends a non-idempotent request that the device
+      and both init legs (unit tests, one per endpoint). — 2026-11-27:
+      test_auth `test_rtc_unset_optout`, `test_rtc_unset_recovery_still_403`
+      (5 requests, no second check-in), `test_rtc_unset_checkin_fails`,
+      `test_token_post_403_rtc`, `test_drift_recovery_budget_composes`
+      (recovery spent); test_ext `test_request_rtc_403_recovery` (second
+      403), `test_request_403_no_auto_checkin` (ext/request and
+      ext/token), `test_token_rtc_403_and_409` (ext/token after its
+      recovery); test_init `test_init_device_errors` (challenge and commit
+      legs); test_status_map `test_auth_403_rows` (all six method / path
+      pairs at the request level).
+- [x] 403 from `ext/init`, `ext/validate` and `ext/mac` →
+      `EHEM_ERR_SCOPE_DENIED` (unit test). — 2026-11-27: test_ext
+      `test_init_missing_field_and_403`, `test_pairing_403_scope_denied`
+      (validate and mac; the detail names `auth:ext:pair`, no check-in),
+      test_status_map `test_auth_403_rows`.
+- [x] 409 on the login challenge → `EHEM_ERR_STATE` with the "not
+      initialised, or busy" detail; no check-in leg (unit test). —
+      2026-11-27: test_auth `test_challenge_409_state` (1 request, the
+      detail "device not initialised, or busy (software install / disk
+      format after init)"), test_status_map
+      `test_checkin_on_login_409_state_once` (no recovery leg, no loop);
+      the token POST's 409 (the statement's "login exchange", OAS
+      716-717) gets the same detail: test_auth `test_token_post_409_state`
+      (2 requests, no check-in, the whole message asserted).
+- [x] The retry never re-sends a non-idempotent request that the device
       already executed: 401 means the request was rejected before
       processing, so the single retry is safe for all bindings (assert doc
       basis in notes; no code criterion). *(1.3.1: an invalid bearer is
       refused by the dispatcher before any handler runs, a missing one by
       the handler before the body is processed — OAS 204-214, 152-153.)*
+      — 2026-11-27 (STEP-M14-030, doc basis re-read): OAS 204-214 (a
+      present bearer is validated for every GET / POST / DELETE before
+      dispatch; invalid → 401, connection closed), OAS 152-153 (the
+      typical handler order puts 401 before the body — 409 → 401 → 418 →
+      400 → 403); firmware Firmware/src/api_keymgmt.c:226-229 (401 before
+      any repository access). The SDK retries only on 401
+      (src/proto_common.c), on a fresh connection.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] 401-with-cached-token: exactly one re-login and one retry, then

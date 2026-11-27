@@ -71,15 +71,26 @@ concern of ARCHITECTURE §11 M14 phase 6, not of this binding.
       (asserts DELETE + path + NULL body), test_delete_200_with_body_ok.
 - [x] Declares scope `keymgmt:del` (unit test). — test_delete_empty_200_ok
       decodes the token eJWT and asserts `"scope":"keymgmt:del"`.
-- [ ] Rev 3, unit (fake transport): malformed kid (short / 33 chars /
+- [x] Rev 3, unit (fake transport): malformed kid (short / 33 chars /
       non-hex / NULL) → `EHEM_ERR_ARG` with zero transport calls; 404 →
       `EHEM_ERR_NOT_FOUND`, 406 → `EHEM_ERR_DEVICE`, 409 →
       `EHEM_ERR_STATE`, 403 → `EHEM_ERR_SCOPE_DENIED`, each with
-      `http_status` set; 401 per REQ-AUTH-003.
-- [ ] Rev 3, live on the virtual HEM: a created `EHEMTEST` key is deleted;
+      `http_status` set; 401 per REQ-AUTH-003. — 2026-11-27
+      (STEP-M14-030): test_keymgmt `test_delete_malformed_kid` (0
+      requests), `test_delete_404_406_409` (rc, http_status and the
+      message class of each; no retry), `test_delete_403_scope`
+      (http_status 403, "declared scope 'keymgmt:del'"),
+      `test_delete_401_after_retry` (one re-login, one DELETE retry on a
+      fresh connection, then AUTH_FAILED / 401); `grep -n
+      map_406_not_found src/` finds nothing.
+- [x] Rev 3, live on the virtual HEM: a created `EHEMTEST` key is deleted;
       a follow-up get/list confirms it is gone; deleting the same kid again
       returns `EHEM_ERR_NOT_FOUND` with http_status 404 (integration test —
-      tests/integration/test_keymgmt_mutate_live.c).
+      tests/integration/test_keymgmt_mutate_live.c). — 2026-11-27
+      (STEP-M14-030): `test_keymgmt_mutate_live` green on `v1.3.1-sim`, alone
+      and in `EHEM_TEST_REPEAT=1 ./dev test it --virtual` ("second delete:
+      rc=EHEM_ERR_NOT_FOUND http=404"; a get of the deleted kid →
+      EHEM_ERR_NOT_FOUND / 404; the listing no longer holds it).
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Malformed kid → `EHEM_ERR_ARG` without any transport call; 406 →

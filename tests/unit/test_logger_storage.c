@@ -316,6 +316,8 @@ static void test_storage_scope_composition(void **state)
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-API-013 (storage 406 → DEVICE, 409 → STATE under the 2.0
+ * device table, each with the device status) */
 static void test_storage_errors_and_guards(void **state)
 {
     (void)state;
@@ -335,12 +337,13 @@ static void test_storage_errors_and_guards(void **state)
     assert_int_equal(ehem_storage_lock(ctx, -1), EHEM_ERR_ARG);
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
-    /* 406 (disk unsupported) and 409 (busy) → DEVICE; same-scope token reuse
-     * means only ONE login for both calls. */
+    /* 406 (disk unsupported) → DEVICE and 409 (busy / formatting) → STATE;
+     * same-scope token reuse means only ONE login for both calls. */
     assert_int_equal(ehem_storage_unlock(ctx, 0, 0), EHEM_ERR_DEVICE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 406);
-    assert_int_equal(ehem_storage_unlock(ctx, 0, 0), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_storage_unlock(ctx, 0, 0), EHEM_ERR_STATE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "formatting"));
     assert_int_equal((int)fake_transport_request_count(fake), 4);
 
     ehem_ctx_destroy(ctx);

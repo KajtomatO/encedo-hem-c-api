@@ -356,30 +356,6 @@ ehem_rc ehem_key_list_all(ehem_ctx *ctx, ehem_key_page **out)
 /* Kid validation lives in proto_common (ehem_proto_is_kid_hex) — shared with
  * the crypto bindings, which authenticate per kid too. */
 
-/*
- * Remap a device 406 ("not in repo") to EHEM_ERR_NOT_FOUND with a fresh message;
- * any other rc passes through unchanged. The device payload is stack-copied
- * first because ehem_ctx_fail frees the current err_payload before copying, so
- * re-passing the live pointer would be a use-after-free. `what` names the op.
- */
-static ehem_rc map_406_not_found(ehem_ctx *ctx, ehem_rc rc, const char *what)
-{
-    char payload[256];
-    const char *p;
-
-    if (rc != EHEM_ERR_DEVICE || ehem_last_error(ctx)->http_status != 406) {
-        return rc;
-    }
-    p = ehem_last_error(ctx)->device_payload;
-    payload[0] = '\0';
-    if (p != NULL) {
-        snprintf(payload, sizeof payload, "%s", p);
-    }
-    return ehem_ctx_fail(ctx, EHEM_ERR_NOT_FOUND, 406,
-                         payload[0] != '\0' ? payload : NULL,
-                         "%s: key not found", what);
-}
-
 /* Label policy (REQ-KEY-005): 1..32 printable-ASCII bytes. The device's
  * isvalid_label enforces STOREDKEY_LABEL_MAX_LENGTH == 32 (firmware repo.h:64;
  * a 32-byte label is accepted live, 33 → 400 — STEP-M5-010 probe 2026-07-16).
@@ -479,7 +455,7 @@ ehem_rc ehem_key_create(ehem_ctx *ctx, const ehem_key_create_params *params,
                                  &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
-        return rc;   /* 400 validation / 406 repo full → mapped with payload */
+        return rc;   /* device table: 400 → ARG, 409 → STATE, 406 → DEVICE */
     }
 
     if (!ehem_json_get_string(root, "kid", &kid)) {
@@ -536,9 +512,13 @@ ehem_rc ehem_key_delete(ehem_ctx *ctx, const char *kid)
         return EHEM_OK;
     }
 
-    /* 406 = kid not in the repository → NOT_FOUND (REQ-KEY-004); any other rc
-     * (401/403/transport/…) passes through, already recorded. */
-    return map_406_not_found(ctx, rc, "keymgmt/delete");
+    /* Every other outcome is the device table's, already recorded
+     * (REQ-API-013): 404 (no record with this kid) → EHEM_ERR_NOT_FOUND, 406
+     * (a storage failure — also a missing kid on a storage full to its last
+     * chunk) → EHEM_ERR_DEVICE, 409 → EHEM_ERR_STATE, 401 / 403 per
+     * REQ-AUTH-003, transport failures as such.
+     * implements: REQ-KEY-004 (the 1.3.1 delete statuses) */
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -608,8 +588,9 @@ ehem_rc ehem_key_update(ehem_ctx *ctx, const char *kid, const char *label,
         ehem_ctx_clear_error(ctx);
         return EHEM_OK;
     }
-    /* 406 = kid not in the repository (doc: repo update failed). */
-    return map_406_not_found(ctx, rc, "keymgmt/update");
+    /* The device table decides (REQ-API-013): 404 → NOT_FOUND, 406 (storage
+     * failure) → DEVICE, 409 → STATE, 400 → ARG. */
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -668,9 +649,9 @@ ehem_rc ehem_key_import(ehem_ctx *ctx, const ehem_key_import_params *params,
                                  &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
-        /* 400 validation → DEVICE; 406 repo-rejected → DEVICE with payload —
-         * the known live cause is key DEDUPLICATION (this exact public key is
-         * already stored; python-client finding, REQ-KEY-008). */
+        /* The device table (REQ-API-013): 400 validation → ARG; a duplicate
+         * (this exact public key is already stored — 406 on fw 1.2.2, 409 on
+         * 1.3.1, baseline N6) → STATE; 406 → DEVICE. */
         return rc;
     }
 
@@ -780,7 +761,7 @@ ehem_rc ehem_key_derive(ehem_ctx *ctx, const char *kid,
                                  &root);
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
-        return rc;   /* 400 parse / 406 ECDH-HKDF-repo failure, with payload */
+        return rc;   /* device table: 400 → ARG, 409 (exists) → STATE, 406 → DEVICE */
     }
 
     if (!ehem_json_get_string(root, "kid", &rkid)) {
@@ -877,7 +858,7 @@ static ehem_rc search_one_page(ehem_ctx *ctx, const char *descr,
         return EHEM_OK;
     }
     if (rc != EHEM_OK) {
-        return rc;   /* 400/406/410 → mapped with payload; 401/403 per AUTH-003 */
+        return rc;   /* device table (REQ-API-013); 401/403 per AUTH-003 */
     }
 
     rc = parse_key_page(ctx, root, out);
@@ -1046,7 +1027,7 @@ ehem_rc ehem_key_get(ehem_ctx *ctx, const char *kid, ehem_key_details **out)
     rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, path, NULL, scope,
                                  EHEM_TLS_REQ_DEFAULT, &root);
     if (rc != EHEM_OK) {
-        return map_406_not_found(ctx, rc, "keymgmt/get");
+        return rc;   /* device table: 404 → NOT_FOUND, 406 → DEVICE (REQ-API-013) */
     }
     rc = parse_key_details(ctx, root, out);
     ehem_json_free(root);

@@ -105,10 +105,20 @@ typedef enum ehem_rc {
     EHEM_ERR_ARG,              /* invalid argument from the caller */
     EHEM_ERR_NOMEM,            /* out of memory */
     EHEM_ERR_UNSUPPORTED,      /* operation/parameter not supported by this build */
-    EHEM_ERR_BACKEND_MISMATCH  /* the crypto library loaded at run time is not the
+    EHEM_ERR_BACKEND_MISMATCH, /* the crypto library loaded at run time is not the
                                 * one this SDK was built against (1.2, REQ-API-010)
                                 * — ehem_global_init() refused it; no SDK call can
                                 * proceed until the right library is installed */
+    EHEM_ERR_STATE,            /* (2.0) the device state forbids the operation now
+                                * — HTTP 409 / 503: not initialised, already
+                                * initialised, busy (software install or the
+                                * post-init disk format), self-test failure (FLS),
+                                * object already exists, read-only record,
+                                * repository not ready or full, ML-DSA lock,
+                                * remote soft brick (REQ-API-013) */
+    EHEM_ERR_VERIFY_FAILED     /* (2.0) a verification ran and its result is "not
+                                * valid" — verified:false, an OTP mismatch, a
+                                * logger proof mismatch (the verify bindings) */
 } ehem_rc;
 
 /*
@@ -171,7 +181,10 @@ typedef struct ehem_options {
      * handshake to refresh the certificate and retries the request once on a
      * fresh connection. Enabled by default; set no_auto_checkin to a nonzero
      * value to opt out (zero keeps the default, per the abi_size discipline).
-     * A performed refresh is reported by ehem_cert_refreshed().
+     * A performed refresh is reported by ehem_cert_refreshed(). A failed
+     * check-in returns the original TLS error; one the device refuses with
+     * 409 (busy with a software install or the post-init disk format)
+     * returns EHEM_ERR_STATE, http_status 409 (tls_expired stays 1).
      */
     int            no_auto_checkin;     /* 0 = automatic recovery on (default) */
     const char    *checkin_url;         /* cloud check-in endpoint override;

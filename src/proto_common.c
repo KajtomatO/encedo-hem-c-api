@@ -1,7 +1,9 @@
 /*
  * proto_common.c — shared request path for protocol bindings: bearer injection
  * (REQ-AUTH-003), the automatic expired-certificate recovery (REQ-NET-005), the
- * HTTP→rc mapping (REQ-API-003), and the optional client-side request pace
+ * HTTP→rc mapping (the device table of REQ-API-013 beside the generic 1.x
+ * table for the cloud legs), the device request limits checked before
+ * anything is sent (REQ-NET-007), and the optional client-side request pace
  * (REQ-NET-006).
  */
 #define _POSIX_C_SOURCE 199309L   /* nanosleep / struct timespec under -std=c99 */
@@ -36,6 +38,9 @@ void ehem_proto_sleep_ms(long ms)
 #endif
 }
 
+/* The generic 1.x table — kept for the cloud legs (absolute URLs: the check-in
+ * relay, the tls-recover register call) and the notification broker, whose
+ * statuses say nothing about the device's state (REQ-API-013). */
 ehem_rc ehem_proto_map_http_status(long status)
 {
     switch (status) {
@@ -44,10 +49,154 @@ ehem_rc ehem_proto_map_http_status(long status)
     case 404: return EHEM_ERR_NOT_FOUND;
     default:
         if (status >= 400) {
-            return EHEM_ERR_DEVICE;   /* other 4xx/5xx: device-reported error */
+            return EHEM_ERR_DEVICE;   /* other 4xx/5xx: service-reported error */
         }
         return EHEM_ERR_PROTOCOL;     /* unexpected 1xx/3xx for this API */
     }
+}
+
+/* The four auth endpoints that check the device clock first: a 403 there is
+ * "RTC not set" (OAS 345, 643-646, 716, 863, 934, 1312, 1417), a device-state
+ * precondition, not an authorisation failure. Exact paths: ext/init,
+ * ext/validate and ext/mac check no clock (their 403 is scope / role). */
+static bool is_rtc_path(const char *path)
+{
+    return strcmp(path, "/api/auth/token") == 0 ||
+           strcmp(path, "/api/auth/init") == 0 ||
+           strcmp(path, "/api/auth/ext/request") == 0 ||
+           strcmp(path, "/api/auth/ext/token") == 0;
+}
+
+/*
+ * The 2.0 device status table (firmware 1.3.x, OAS 334-358; the status
+ * clean-up "not found -> 404, device state -> 409, wrong JSON type -> 400",
+ * OAS 434-435).
+ * implements: REQ-API-013 (the device table), REQ-AUTH-003 (its auth rows:
+ *             the RTC 403 of the four clock-checking auth endpoints)
+ */
+ehem_rc ehem_proto_map_device_status(const char *path, long status)
+{
+    switch (status) {
+    case 400:                 /* bad input */
+    case 413:                 /* JSON body > 7300 B */
+    case 418:                 /* TLS required (plain HTTP on keymgmt / crypto) */
+        return EHEM_ERR_ARG;
+    case 401:
+        return EHEM_ERR_AUTH_FAILED;
+    case 403:
+        return (path != NULL && is_rtc_path(path)) ? EHEM_ERR_DEVICE
+                                                   : EHEM_ERR_SCOPE_DENIED;
+    case 404:
+        return EHEM_ERR_NOT_FOUND;
+    case 409:                 /* state conflict */
+    case 503:                 /* remote soft brick (FLS 0x80) */
+        return EHEM_ERR_STATE;
+    default:
+        if (status >= 400) {
+            return EHEM_ERR_DEVICE;   /* 405 / 406 / 411 / 412 / 414 / 5xx */
+        }
+        return EHEM_ERR_PROTOCOL;     /* unexpected 1xx/3xx for this API */
+    }
+}
+
+/* The message class of a device status (REQ-API-013's table, row by row), or
+ * NULL for the rows that read plain "HTTP <n>". */
+static const char *device_status_class(const char *path, long status)
+{
+    switch (status) {
+    case 400: return "rejected input";
+    case 401: return "authentication";
+    case 403:
+        return (path != NULL && is_rtc_path(path))
+                   ? "device RTC not set"
+                   : "scope, role or device policy";
+    case 404: return "not found";
+    case 406: return "operation failed";
+    case 409: return "device state: not initialised / already initialised / "
+                     "busy / self-test failure / exists / read-only / "
+                     "repository not ready or full";
+    case 413: return "request body too large";
+    case 418: return "TLS required: use an https:// URL";
+    case 503: return "device remotely locked (soft brick); only check-in is "
+                     "served";
+    default:  return NULL;
+    }
+}
+
+/* A device request names a path on the context's base URL; an absolute
+ * http(s):// URL is a cloud leg (the test join_url applies). */
+static bool is_device_path(const char *path)
+{
+    return path != NULL && path[0] == '/';
+}
+
+/* Record a non-2xx response on the context: the device table with its message
+ * class (and, on a scope 403, the declared scope — 1.3.1 error bodies are
+ * empty, OAS 327) for a device request, the generic table for a cloud leg. */
+static ehem_rc fail_http_status(ehem_ctx *ctx, const char *path,
+                                const char *scope, const ehem_response *resp)
+{
+    const char *payload = (const char *)resp->body;
+    const char *cls;
+
+    if (!is_device_path(path)) {
+        return ehem_ctx_fail(ctx, ehem_proto_map_http_status(resp->status),
+                             resp->status, payload, "%s: HTTP %ld",
+                             path, resp->status);
+    }
+    cls = device_status_class(path, resp->status);
+    if (cls == NULL) {
+        return ehem_ctx_fail(ctx,
+                             ehem_proto_map_device_status(path, resp->status),
+                             resp->status, payload, "%s: HTTP %ld",
+                             path, resp->status);
+    }
+    if (resp->status == 403 && scope != NULL && !is_rtc_path(path)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_SCOPE_DENIED, 403, payload,
+                             "%s: HTTP 403 (%s; declared scope '%s')",
+                             path, cls, scope);
+    }
+    return ehem_ctx_fail(ctx, ehem_proto_map_device_status(path, resp->status),
+                         resp->status, payload, "%s: HTTP %ld (%s)",
+                         path, resp->status, cls);
+}
+
+/*
+ * The device request limits (firmware 1.3.x), checked before a token is
+ * acquired or anything is sent: a JSON body over MAX_POST_JSON_BODY is
+ * refused with 413 before the device reads it (OAS 104, 352), and
+ * /api/keymgmt/ and /api/crypto/ answer 418 over plain HTTP (OAS 289-296) —
+ * after the device has seen the bearer (it checks the token first,
+ * Firmware/src/api_keymgmt.c:226-235), so sending would put a keymgmt /
+ * crypto token on a cleartext link. Device requests only: a cloud leg
+ * (absolute URL) is not bound by either rule. /api/auth/ and /api/system/
+ * stay usable over http:// (the wipe after the 1.3.1 upgrade, OAS 452-463).
+ * implements: REQ-NET-007
+ */
+static ehem_rc precheck_device_request(ehem_ctx *ctx, const char *path,
+                                       const char *json_body)
+{
+    if (!is_device_path(path)) {
+        return EHEM_OK;
+    }
+    if (json_body != NULL) {
+        size_t n = strlen(json_body);
+        if (n > EHEM_DEVICE_JSON_BODY_MAX) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "%s: request body %lu B exceeds the device "
+                                 "limit of %lu B", path, (unsigned long)n,
+                                 (unsigned long)EHEM_DEVICE_JSON_BODY_MAX);
+        }
+    }
+    if (ctx->url != NULL && strncmp(ctx->url, "http://", 7) == 0 &&
+        (strncmp(path, "/api/keymgmt/", 13) == 0 ||
+         strncmp(path, "/api/crypto/", 12) == 0)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: TLS required: the device serves "
+                             "/api/keymgmt/ and /api/crypto/ only over "
+                             "https://", path);
+    }
+    return EHEM_OK;
 }
 
 bool ehem_proto_is_kid_hex(const char *s)
@@ -135,6 +284,13 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL, "no transport configured");
     }
 
+    /* Device request limits (REQ-NET-007): refused before the bearer below is
+     * acquired, so a doomed request costs no login and no network I/O. */
+    rc = precheck_device_request(ctx, path, json_body);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+
     /* Authenticated request (REQ-AUTH-003): acquire a bearer for the declared
      * scope up front so it rides on every attempt (incl. a cert-recovery
      * resend). A NULL scope is an unauthenticated binding / the login itself. */
@@ -158,7 +314,12 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
      * request is not itself part of a check-in (recursion guard). The check-in
      * refreshes the device certificate; the original request is then retried
      * once on a fresh connection under the normal TLS posture (carrying the
-     * same bearer).
+     * same bearer). A failed check-in returns the original error — except a
+     * check-in the device refused for its state (EHEM_ERR_STATE, a device
+     * leg's 409: busy with a software install or the post-init disk format,
+     * OAS 157-166), which surfaces as that STATE (REQ-API-013: a 409 met
+     * during a recovery surfaces as STATE, nothing loops).
+     * implements: REQ-API-013 (a busy 409 met by the recovery's check-in)
      */
     if (rc != EHEM_OK && ehem_transport_last_tls_expired(t) &&
         !ctx->no_auto_checkin && !ctx->in_checkin &&
@@ -172,10 +333,18 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
 
         crc = ehem_checkin_run(ctx, /*relax_device_tls=*/1, NULL);
         if (crc != EHEM_OK) {
+            /* Copy the check-in's message out before ehem_ctx_fail writes the
+             * context's last-error buffer it lives in (no aliasing). */
+            char checkin_detail[EHEM_ERR_MSG_MAX];
+            bool busy = (crc == EHEM_ERR_STATE);
+            long checkin_status = ehem_last_error(ctx)->http_status;
+            snprintf(checkin_detail, sizeof checkin_detail, "%s",
+                     ehem_last_error(ctx)->message);
             free(bearer);
-            rc = ehem_ctx_fail(ctx, orig_rc, 0, NULL,
+            rc = ehem_ctx_fail(ctx, busy ? EHEM_ERR_STATE : orig_rc,
+                               busy ? checkin_status : 0, NULL,
                                "%s: %s (automatic check-in recovery failed: %s)",
-                               path, orig_detail, ehem_last_error(ctx)->message);
+                               path, orig_detail, checkin_detail);
             ctx->last_error.tls_expired = 1;   /* the verdict that started this */
             return rc;
         }
@@ -242,10 +411,10 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
 
     free(bearer);
 
+    /* A device request maps through the 2.0 device table, a cloud leg
+     * (absolute URL) through the generic 1.x table (REQ-API-013). */
     if (resp.status < 200 || resp.status >= 300) {
-        rc = ehem_ctx_fail(ctx, ehem_proto_map_http_status(resp.status),
-                           resp.status, (const char *)resp.body,
-                           "%s: HTTP %ld", path, resp.status);
+        rc = fail_http_status(ctx, path, scope, &resp);
         ehem_response_free(&resp);
         return rc;
     }

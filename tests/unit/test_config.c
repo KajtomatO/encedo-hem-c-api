@@ -5,6 +5,8 @@
  * verifies: REQ-SYS-004 (GET /api/system/config typed + tolerant parse, scope
  *           system:config, cert-install POST body {"tls":{"crt":…}} +
  *           updated/reboot_required, 400/409 mapping, _free NULL-safe),
+ *           REQ-API-013 (the 2.0 device table: install-cert 400 → ARG, 409 →
+ *           STATE, shutdown 409 → STATE, each with the device status),
  *           REQ-SYS-005 (reboot: authenticated GET, accepts the empty 200 the
  *           device sends, drops the token cache on success),
  *           REQ-SYS-014 (wipeout: POST {"wipeout":true} to config, the
@@ -15,7 +17,7 @@
  *           REQ-SYS-011 (attestation: crt vs csr+key shapes, missing genuine
  *           → PROTOCOL, 500 atecc_N payload preserved),
  *           REQ-SYS-008 (shutdown: empty-200 success + full cache drop, 409
- *           kept as DEVICE with cache intact),
+ *           → STATE with cache intact),
  *           REQ-SYS-013 (tls-recover: attestation → register POST {genuine}
  *           to default/custom URL → config POST with the cloud bundle
  *           spliced verbatim into `tls`; no-crt cloud reply → PROTOCOL)
@@ -288,12 +290,15 @@ static void test_install_cert_400_validator(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 400,
         "{\"error\":\"bad certificate\"}"), 0);
 
+    /* A device 400 is rejected input: EHEM_ERR_ARG, told apart from the SDK's
+     * own validation by http_status 400 (verifies: REQ-API-013). */
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_cert_install_info *res = NULL;
     assert_int_equal(
-        ehem_system_config_install_cert(ctx, "C", &res), EHEM_ERR_DEVICE);
+        ehem_system_config_install_cert(ctx, "C", &res), EHEM_ERR_ARG);
     assert_null(res);
     assert_int_equal(ehem_last_error(ctx)->http_status, 400);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "rejected input"));
     assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "bad certificate"));
 
     ehem_ctx_destroy(ctx);
@@ -311,10 +316,13 @@ static void test_install_cert_409_in_progress(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409,
         "{\"error\":\"install in progress\"}"), 0);
 
+    /* 409 = device state (busy installing): STATE (verifies: REQ-API-013). */
     ehem_ctx *ctx = logged_in_ctx(fake);
     assert_int_equal(
-        ehem_system_config_install_cert(ctx, "C", NULL), EHEM_ERR_DEVICE);
+        ehem_system_config_install_cert(ctx, "C", NULL), EHEM_ERR_STATE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->device_payload,
+                           "install in progress"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -655,7 +663,8 @@ static void test_shutdown_empty_200_drops_cache(void **state)
     fake_transport_free(fake);
 }
 
-/* 409 (install in progress) → DEVICE; cache kept. */
+/* 409 (install in progress) → STATE; cache kept.
+ * verifies: REQ-API-013 */
 static void test_shutdown_409(void **state)
 {
     (void)state;
@@ -668,7 +677,7 @@ static void test_shutdown_409(void **state)
         "{\"error\":\"busy\"}"), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    assert_int_equal(ehem_system_shutdown(ctx), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_system_shutdown(ctx), EHEM_ERR_STATE);
     assert_int_equal(ehem_last_error(ctx)->http_status, 409);
 
     const char *tok = NULL;

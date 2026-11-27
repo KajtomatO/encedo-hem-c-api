@@ -50,6 +50,20 @@ extern "C" {
  * EHEM_ERR_NOMEM on allocation failure, otherwise EHEM_OK. Authentication
  * failures (a wrong passphrase, a device that rejects the token) surface later,
  * at the first authenticated call, not here.
+ *
+ * What the login exchange (GET then POST /api/auth/token) can report from
+ * that first call: HTTP 401 on the POST → EHEM_ERR_AUTH_FAILED (a wrong
+ * passphrase; a drifted device clock first gets one check-in + retry,
+ * REQ-AUTH-004); HTTP 403 = the device RTC is not set (the trusted_ts
+ * policy) → EHEM_ERR_DEVICE "device RTC not set" (http_status 403) — on the
+ * challenge GET only after ONE check-in + retry (unless
+ * ehem_options.no_auto_checkin), on the token POST at once (the POST has no
+ * recovery of its own); HTTP 409 on either leg = the device is not
+ * initialised, or busy with a software install or the post-init disk format
+ * → EHEM_ERR_STATE with that detail and no check-in. When the device refuses
+ * the recovery check-in itself with 409 (busy), the RTC or drift recovery
+ * ends in EHEM_ERR_STATE (http_status 409, the original cause in the
+ * detail); any other failed check-in keeps the 403's / 401's rc.
  */
 EHEM_API ehem_rc ehem_login(ehem_ctx *ctx, const char *passphrase);
 
@@ -204,12 +218,13 @@ typedef struct ehem_init_info {
  * (e.g. ehem_system_config_install_cert) needs no login round-trip.
  *
  * Preconditions the device enforces, in order — each is reported with a
- * plain-language ehem_last_error() detail: RTC set (else HTTP 403 →
- * EHEM_ERR_DEVICE: run ehem_system_checkin() first — this call does NOT
- * check in by itself), not already initialised (406 → EHEM_ERR_DEVICE: wipe it
- * first, ehem_system_wipeout), self-test state 0 (409 → EHEM_ERR_DEVICE). The
- * POST adds 401 (JWT/jti rejected → EHEM_ERR_AUTH_FAILED) and 400 (a cfg field
- * failed validation → EHEM_ERR_DEVICE, nothing written). A wiped device has no
+ * plain-language ehem_last_error() detail: RTC set (else HTTP 403, on either
+ * leg → EHEM_ERR_DEVICE "device RTC not set": run ehem_system_checkin()
+ * first — this call does NOT check in by itself), not already initialised
+ * (406 → EHEM_ERR_DEVICE: wipe it first, ehem_system_wipeout), self-test
+ * state 0 (409 → EHEM_ERR_STATE). The POST adds 401 (JWT/jti rejected →
+ * EHEM_ERR_AUTH_FAILED) and 400 (a cfg field failed validation →
+ * EHEM_ERR_ARG with http_status 400, nothing written). A wiped device has no
  * TLS material: create the context with its http:// URL, then restore HTTPS
  * with ehem_tls_recover() after the init (and a reboot if reboot_required).
  * masterkey cannot be rotated later — only a wipe + re-init changes it. Secret
@@ -320,8 +335,11 @@ EHEM_API void ehem_ext_mac_free(ehem_ext_mac_info *info);
  * comes from the ECDH-keyed JWTs. Device preconditions, checked in order:
  * RTC set (else HTTP 403 — the SDK reacts with ONE automatic check-in +
  * retry per call, the REQ-AUTH-004 recovery pattern keyed on 403, unless
- * ehem_options.no_auto_checkin), initialised and failure-state clear (else
- * 409 → EHEM_ERR_DEVICE).
+ * ehem_options.no_auto_checkin; a 403 that stands — recovery off, check-in
+ * failed, or a second 403 — is EHEM_ERR_DEVICE "device RTC not set",
+ * http_status 403, except that a check-in the device refuses with 409
+ * (busy) ends the call in EHEM_ERR_STATE, http_status 409), initialised, not
+ * busy and failure-state clear (else 409 → EHEM_ERR_STATE, no check-in).
  *
  * Unlike the passphrase flow — where a bearer never crosses the public API —
  * ehem_ext_token() RETURNS the issued bearer: the caller (typically the

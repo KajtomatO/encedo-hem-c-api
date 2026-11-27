@@ -9,7 +9,9 @@
  *           preserved on recovery failure, ehem_cert_refreshed; rev 2: a
  *           not-yet-valid certificate is returned unchanged, no check-in),
  *           REQ-SYS-006 (harvest: newcrt_chain + current_serial from the
- *           leg-2/leg-1 JWT payloads; present, absent, unparseable)
+ *           leg-2/leg-1 JWT payloads; present, absent, unparseable),
+ *           REQ-API-013 (a busy 409 met by the recovery's check-in →
+ *           EHEM_ERR_STATE / 409 once, tls_expired kept, no loop)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -343,8 +345,50 @@ static void test_recovery_failure_reports_original(void **state)
     assert_null(st);
     assert_false(ehem_cert_refreshed(ctx));
     assert_int_equal((int)fake_transport_request_count(fake), 2);
-    assert_non_null(strstr(ehem_last_error(ctx)->message,
-                           "automatic check-in recovery failed"));
+    assert_int_equal(ehem_last_error(ctx)->tls_expired, 1);
+    /* The whole detail: the check-in's message is copied out before the
+     * last-error buffer it lives in is rewritten (no overlapping copy). */
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/system/status: certificate has expired "
+                        "(automatic check-in recovery failed: "
+                        "/api/system/checkin: HTTP 500)");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The recovery's check-in meets a busy device (1.3.1 answers 409 on check-in
+ * during a software install or the post-init disk format, OAS 157-166): the
+ * outcome is that EHEM_ERR_STATE with the check-in's status — the expired
+ * certificate stays reported (tls_expired 1, the TLS detail first) — and
+ * nothing loops.
+ * verifies: REQ-API-013 */
+static void test_recovery_checkin_409_state(void **state)
+{
+    (void)state;
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    fake_transport_set_detail(fake, "certificate has expired");
+    assert_int_equal(fake_transport_push_tls_expired(fake, EHEM_ERR_NETWORK), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    ehem_status_info *st = NULL;
+    assert_int_equal(ehem_system_status(ctx, &st), EHEM_ERR_STATE);
+    assert_null(st);
+    assert_false(ehem_cert_refreshed(ctx));
+    assert_int_equal((int)fake_transport_request_count(fake), 2);  /* no retry */
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/system/checkin");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_int_equal(ehem_last_error(ctx)->tls_expired, 1);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/system/status: certificate has expired "
+                        "(automatic check-in recovery failed: "
+                        "/api/system/checkin: HTTP 409 (device state: not "
+                        "initialised / already initialised / busy / "
+                        "self-test failure / exists / read-only / repository "
+                        "not ready or full))");
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -419,6 +463,7 @@ int main(void)
         cmocka_unit_test(test_non_expired_failure_no_recovery),
         cmocka_unit_test(test_not_yet_valid_no_recovery),
         cmocka_unit_test(test_recovery_failure_reports_original),
+        cmocka_unit_test(test_recovery_checkin_409_state),
         cmocka_unit_test(test_device_still_serves_old_cert),
         cmocka_unit_test(test_recursion_guard),
         cmocka_unit_test(test_result_free_null_safe),

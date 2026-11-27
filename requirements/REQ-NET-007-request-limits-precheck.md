@@ -60,30 +60,59 @@ about 8.9 KB; OAS 7732-7734). A local check also makes the outcome
 independent of whether the virtual HEM enforces either rule.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport): a device POST whose built body is 7301 B →
+- [x] Unit (fake transport): a device POST whose built body is 7301 B →
       `EHEM_ERR_ARG`, http_status 0, the detail with both numbers, and
       zero transport calls — no token request either; a 7300-B body is
-      sent.
-- [ ] Unit: `ehem_mldsa_verify` with an ML-DSA-87-sized signature and a
+      sent. — 2026-11-27 (STEP-M14-030): test_status_map
+      `test_body_limit_7300` (a logged-in context with no cached token:
+      the scoped 7301-B POST and an unauthenticated one → ARG, message
+      "… request body 7301 B exceeds the device limit of 7300 B", 0
+      requests; 7300 B → login + POST, `body_len` 7300).
+- [x] Unit: `ehem_mldsa_verify` with an ML-DSA-87-sized signature and a
       2048-B message → `EHEM_ERR_ARG` with zero transport calls, on a
       context that has no cached token (the refusal comes before the
-      login).
-- [ ] Unit: on an `http://` context, `ehem_key_list` and `ehem_sign` (a
+      login). — 2026-11-27: test_status_map
+      `test_mldsa87_verify_refused_before_login` (4627-B signature,
+      http_status 0, 0 requests; also the boundary the `ehem_mldsa_verify`
+      header note states — 799 B of message → a 7301-B body, refused;
+      798 B → 7297 B, sent).
+- [x] Unit: on an `http://` context, `ehem_key_list` and `ehem_sign` (a
       `/api/keymgmt/` and a `/api/crypto/` path) → `EHEM_ERR_ARG` with the
       TLS detail and zero transport calls; on the same context
       `ehem_system_status`, the login (`auth/token`) and
-      `ehem_system_wipeout`'s `POST /api/system/config` are sent.
-- [ ] Unit: an absolute-URL request (a cloud leg) with a body over 7300 B
-      is not refused by this rule.
-- [ ] Unit: a device 413 and a device 418 → `EHEM_ERR_ARG` with
-      http_status 413 / 418 (REQ-API-013 table).
-- [ ] Live on the virtual HEM: `ehem_mldsa_verify` with an ML-DSA-87
+      `ehem_system_wipeout`'s `POST /api/system/config` are sent. —
+      2026-11-27: test_status_map `test_http_context_tls_only_paths`
+      (both refused with "TLS required: the device serves /api/keymgmt/
+      and /api/crypto/ only over https://", 0 requests; then status GET,
+      GET + POST `/api/auth/token`, POST `/api/system/config`
+      `{"wipeout":true}` = 4 requests).
+- [x] Unit: an absolute-URL request (a cloud leg) with a body over 7300 B
+      is not refused by this rule. — 2026-11-27: test_status_map
+      `test_cloud_leg_body_not_limited` (8000 B sent, 1 request).
+- [x] Unit: a device 413 and a device 418 → `EHEM_ERR_ARG` with
+      http_status 413 / 418 (REQ-API-013 table). — 2026-11-27:
+      test_status_map `test_device_table_every_status` (the 413 and 418
+      rows).
+- [x] Live on the virtual HEM: `ehem_mldsa_verify` with an ML-DSA-87
       `EHEMTEST` key, a valid signature and a 2048-B message →
       `EHEM_ERR_ARG` without contacting the device (the integration test
-      asserts the rc and http_status 0); cleanup per REQ-TEST-003.
-- [ ] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
+      asserts the rc and http_status 0); cleanup per REQ-TEST-003. —
+      2026-11-27 (STEP-M14-030): `test_pqc_live`
+      `test_mldsa87_long_verify_refused_locally` green in `EHEM_TEST_REPEAT=1
+      ./dev test it --virtual` (`v1.3.1-sim`): the key signs the 2048-B
+      message (4627-B signature, alg MLDSA87), the verify → `EHEM_ERR_ARG`,
+      http 0, "…/api/crypto/pqc/mldsa/verify: request body 8965 B exceeds
+      the device limit of 7300 B"; the key is tracked and removed by the
+      group teardown (setup sweep as backstop). The binary's other two
+      functions fail on STEP-M14-040's / -220's pins (unchanged).
+- [x] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
       exposes plain HTTP at all, and whether it answers 413 / 418 like the
-      OAS (probed with a raw HTTP client, not through the SDK).
+      OAS (probed with a raw HTTP client, not through the SDK). —
+      2026-11-27 (STEP-M14-030, raw `curl`): plain HTTP is served on port
+      80; keymgmt / crypto over HTTP → 401 without a bearer, 418 (empty
+      reason phrase, empty body) with a valid one; an 8000-B JSON POST →
+      413, 7300 B passes the size check — both as the OAS (the two
+      2026-11-27 rows of the log).
 - [ ] Physical validation (STEP-M14-310): over `http://` the physical
       1.3.1 device is wiped and initialised through the SDK (the paths
       this rule leaves open), and an `ehem_key_list` on that `http://`

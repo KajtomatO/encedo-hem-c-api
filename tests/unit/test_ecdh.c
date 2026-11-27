@@ -225,11 +225,16 @@ static void expect_device_status(ehem_rc want_rc, long status, const char *body)
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-API-013 (the 2.0 device table on a crypto binding) */
 static void test_ecdh_device_errors(void **state)
 {
     (void)state;
     expect_device_status(EHEM_ERR_SCOPE_DENIED, 403, "{\"error\":\"scope\"}");
-    expect_device_status(EHEM_ERR_DEVICE, 400, "{\"error\":\"pubkey\"}");
+    /* 400 (bad pubkey; on 1.3.1 also a peer of another curve family, baseline
+     * N6) → ARG, http_status 400. */
+    expect_device_status(EHEM_ERR_ARG, 400, "{\"error\":\"pubkey\"}");
+    /* 409 (FLS / not initialised / busy) → STATE. */
+    expect_device_status(EHEM_ERR_STATE, 409, NULL);
     /* 406: not found / not ECDH-capable / family mismatch / crypto failure —
      * indistinguishable (REQ-OPS-004). */
     expect_device_status(EHEM_ERR_DEVICE, 406, NULL);

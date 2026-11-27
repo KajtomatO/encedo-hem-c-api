@@ -203,11 +203,15 @@ static int derive_twice_compare(dv_state *s, const char *kid_dev,
     rc = ehem_key_derive(s->ctx, kid_dev, label, type, NULL,
                          pub, pub_len, NULL, NULL, 0, kid2);
     if (rc != EHEM_OK) {
-        /* Repo dedup rejects identical material — determinism by rejection. */
+        /* Repo dedup rejects identical material — determinism by rejection.
+         * Firmware 1.3.x answers 409 ("key already exists", OAS 5170) →
+         * EHEM_ERR_STATE under the 2.0 device table (REQ-API-013; was
+         * EHEM_ERR_DEVICE). The derive redesign itself is STEP-M14-120's. */
         printf("[probe] derive %s twice: second → rc=%s http=%ld "
                "(dedup ⇒ deterministic)\n", type, ehem_rc_str(rc),
                ehem_last_error(s->ctx)->http_status);
-        assert_int_equal(rc, EHEM_ERR_DEVICE);
+        assert_int_equal(rc, EHEM_ERR_STATE);
+        assert_int_equal(ehem_last_error(s->ctx)->http_status, 409);
         return 1;
     }
     ehem_test_track(&s->reg, kid2);

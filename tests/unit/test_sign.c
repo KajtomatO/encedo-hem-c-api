@@ -331,13 +331,16 @@ static void expect_device_status(ehem_rc want_rc, long status, const char *body)
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-API-013 (the 2.0 device table on a crypto binding) */
 static void test_sign_device_errors(void **state)
 {
     (void)state;
     /* 403 (scope not exact / sub == M) → SCOPE_DENIED. */
     expect_device_status(EHEM_ERR_SCOPE_DENIED, 403, "{\"error\":\"scope\"}");
-    /* 400 (malformed field / unknown alg) → DEVICE with payload. */
-    expect_device_status(EHEM_ERR_DEVICE, 400, "{\"error\":\"alg\"}");
+    /* 400 (malformed field / unknown alg) → ARG with payload, http_status 400. */
+    expect_device_status(EHEM_ERR_ARG, 400, "{\"error\":\"alg\"}");
+    /* 409 (FLS / not initialised / busy) → STATE. */
+    expect_device_status(EHEM_ERR_STATE, 409, NULL);
     /* 406 is ambiguous on this endpoint (kid not found / wrong key type /
      * crypto failure) → DEVICE, deliberately NOT NOT_FOUND (REQ-OPS-001). */
     expect_device_status(EHEM_ERR_DEVICE, 406, NULL);

@@ -273,6 +273,19 @@ static char *build_auth_body(const char *ejwt)
 /* Challenge fetch (with RTC-unset recovery)                                  */
 /* -------------------------------------------------------------------------- */
 
+/* A 409 on the login exchange — the challenge GET (OAS 643-646) and the token
+ * POST (OAS 716-717) both check "not initialised", then "busy", right after
+ * the RTC: EHEM_ERR_STATE with the cause a caller can act on, and no check-in
+ * (a check-in cures neither).
+ * implements: REQ-AUTH-003 (the login 409) */
+static ehem_rc fail_login_409(ehem_ctx *ctx)
+{
+    return ehem_ctx_fail(ctx, EHEM_ERR_STATE, 409, NULL,
+                         AUTH_TOKEN_PATH ": HTTP 409 (device not "
+                         "initialised, or busy (software install / disk "
+                         "format after init))");
+}
+
 /*
  * GET the login challenge. A 403 means the device RTC is unset — it cannot
  * issue time-bounded tokens yet. Reuse the check-in machinery (REQ-SYS-003) to
@@ -281,7 +294,17 @@ static char *build_auth_body(const char *ejwt)
  * ensure-token call has already spent its one recovery check-in
  * (*recovery_spent — shared with the REQ-AUTH-004 drift recovery so the two
  * paths compose instead of multiplying) — mirrors the REQ-NET-005 expired-cert
- * recovery, keyed on 403 instead of a TLS failure.
+ * recovery, keyed on 403 instead of a TLS failure. Whenever the 403 stands
+ * (recovery off or spent, a second 403, a failed check-in) the outcome is the
+ * device table's EHEM_ERR_DEVICE "device RTC not set" (REQ-API-013) — except
+ * a check-in the device itself refuses for its state (409: busy with a
+ * software install or the post-init disk format, OAS 157-166), which ends the
+ * recovery in that EHEM_ERR_STATE (REQ-API-013: a 409 met during a recovery
+ * surfaces as STATE, nothing loops). A 409 is the device not initialised or
+ * busy (OAS 643-646): EHEM_ERR_STATE with that cause, and no check-in — a
+ * check-in cures neither.
+ * implements: REQ-AUTH-003 (the RTC 403 and the challenge 409 of the login),
+ *             REQ-API-013 (a busy 409 met by the recovery's check-in)
  */
 static ehem_rc fetch_challenge(ehem_ctx *ctx, bool *recovery_spent,
                                ehem_json **out)
@@ -302,17 +325,27 @@ static ehem_rc fetch_challenge(ehem_ctx *ctx, bool *recovery_spent,
         ehem_rc crc = ehem_checkin_run(ctx, /*relax_device_tls=*/1, NULL);
         if (crc != EHEM_OK) {
             /* Copy the check-in's message out before ehem_ctx_fail overwrites
-             * the shared last-error buffer it lives in (no aliasing). */
+             * the shared last-error buffer it lives in (no aliasing). A
+             * check-in refused for the device state (EHEM_ERR_STATE, a device
+             * leg's 409) is the outcome: STATE with the check-in's status, the
+             * RTC cause kept in the detail; any other failure keeps the
+             * table's rc for the 403. */
             char checkin_detail[EHEM_ERR_MSG_MAX];
+            bool busy = (crc == EHEM_ERR_STATE);
+            long checkin_status = ehem_last_error(ctx)->http_status;
             snprintf(checkin_detail, sizeof checkin_detail, "%s",
                      ehem_last_error(ctx)->message);
-            return ehem_ctx_fail(ctx, rc, 403, NULL,
+            return ehem_ctx_fail(ctx, busy ? EHEM_ERR_STATE : rc,
+                                 busy ? checkin_status : 403, NULL,
                                  AUTH_TOKEN_PATH ": HTTP 403 (device RTC not "
                                  "set; automatic check-in failed: %s)",
                                  checkin_detail);
         }
         rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, AUTH_TOKEN_PATH,
                                      NULL, NULL, EHEM_TLS_REQ_DEFAULT, out);
+    }
+    if (rc == EHEM_ERR_STATE && ehem_last_error(ctx)->http_status == 409) {
+        return fail_login_409(ctx);
     }
     return rc;
 }
@@ -447,7 +480,13 @@ static ehem_rc acquire_token(ehem_ctx *ctx, struct ehem_auth *a,
     ehem_json_string_free(body);
     if (rc != EHEM_OK) {
         /* POST 401 → EHEM_ERR_AUTH_FAILED with the device payload already in
-         * last-error (proto_common mapping); pass it through. */
+         * last-error (proto_common mapping); pass it through. A 409 gets the
+         * login-exchange detail (not initialised, then busy, OAS 716-717);
+         * a 403 is the table's RTC row as it stands — the POST has no
+         * recovery of its own. */
+        if (rc == EHEM_ERR_STATE && ehem_last_error(ctx)->http_status == 409) {
+            return fail_login_409(ctx);
+        }
         return rc;
     }
 
@@ -577,21 +616,32 @@ ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
      * flow once (the jti nonce is single-use, so the retry re-fetches a fresh
      * challenge). Without drift evidence a 401 stays AUTH_FAILED immediately:
      * a wrong passphrase must not cost a check-in round-trip. Shares the
-     * one-recovery budget with the challenge-403 path via recovery_spent. */
+     * one-recovery budget with the challenge-403 path via recovery_spent.
+     * implements: REQ-API-013 (a busy 409 met by the recovery's check-in) */
     if (rc == EHEM_ERR_AUTH_FAILED && drift_evident &&
         ehem_last_error(ctx)->http_status == 401 &&
         !recovery_spent && !ctx->no_auto_checkin && !ctx->in_checkin) {
+        ehem_rc crc;
         recovery_spent = true;
-        if (ehem_checkin_run(ctx, /*relax_device_tls=*/1, NULL) == EHEM_OK) {
+        crc = ehem_checkin_run(ctx, /*relax_device_tls=*/1, NULL);
+        if (crc == EHEM_OK) {
             now = auth_now();
             rc = acquire_token(ctx, a, scope, now, &recovery_spent,
                                &drift_evident, token_out);
         } else {
-            /* Keep the login failure as the outcome; note the failed rescue. */
+            /* Keep the login failure as the outcome; note the failed rescue
+             * (the message copied out first — no aliasing). Exception
+             * (REQ-API-013): a check-in the device refused for its state
+             * (EHEM_ERR_STATE, a device leg's 409 — busy) surfaces as that
+             * STATE, the drift cause kept in the detail. */
             char checkin_detail[EHEM_ERR_MSG_MAX];
+            bool busy = (crc == EHEM_ERR_STATE);
+            long checkin_status = ehem_last_error(ctx)->http_status;
             snprintf(checkin_detail, sizeof checkin_detail, "%s",
                      ehem_last_error(ctx)->message);
-            return ehem_ctx_fail(ctx, EHEM_ERR_AUTH_FAILED, 401, NULL,
+            return ehem_ctx_fail(ctx,
+                                 busy ? EHEM_ERR_STATE : EHEM_ERR_AUTH_FAILED,
+                                 busy ? checkin_status : 401, NULL,
                                  AUTH_TOKEN_PATH ": HTTP 401 with device clock "
                                  "drift; recovery check-in failed: %s",
                                  checkin_detail);
@@ -831,9 +881,12 @@ void ehem_init_params_init(ehem_init_params *params)
 }
 
 /*
- * The init endpoints' precondition codes, explained in the detail. 403 here is
- * "RTC not set", not a scope failure, so it is reported as EHEM_ERR_DEVICE;
- * 406/409/400 are already DEVICE and 401 AUTH_FAILED from the shared mapping.
+ * The init endpoints' precondition codes, explained in the detail. The rc is
+ * the device table's (REQ-API-013): 403 here is "RTC not set", not a scope
+ * failure — EHEM_ERR_DEVICE "device RTC not set" (the table's RTC row; set
+ * again here for clarity); 409 → EHEM_ERR_STATE, 400 → EHEM_ERR_ARG, 406 →
+ * EHEM_ERR_DEVICE, 401 → EHEM_ERR_AUTH_FAILED. The 1.3.1 causes behind each
+ * status are REQ-AUTH-011's (STEP-M14-140).
  */
 static ehem_rc init_explain(ehem_ctx *ctx, ehem_rc rc, const char *leg)
 {

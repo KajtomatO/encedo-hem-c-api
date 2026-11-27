@@ -9,7 +9,8 @@
  * check fls_state==0 and initialised (else 409) before auth; auth is a
  * Bearer with sub=="U" and a scope PREFIX-matching "auth:ext:pair" or
  * "system:config" — the SDK requests the exact scope "auth:ext:pair"
- * through the ordinary ensure-token path, so 401/403 map per REQ-AUTH-003.
+ * through the ordinary ensure-token path, so 401/403 map per REQ-AUTH-003
+ * (no clock check on the pairing trio: its 403 stays EHEM_ERR_SCOPE_DENIED).
  * Claim-value base64 is the STANDARD alphabet with padding (libjwt
  * jwt_Base64encode / wolfSSL Base64_Decode), not base64url.
  */
@@ -336,7 +337,14 @@ void ehem_ext_mac_free(ehem_ext_mac_info *info)
  * a device whose clock is unset (fresh boot — KNOWN-ISSUES). Mirror the
  * fetch_challenge pattern (proto_auth.c, REQ-AUTH-004): at most ONE recovery
  * check-in + one retry per binding call, honoring no_auto_checkin and the
- * in_checkin recursion guard.
+ * in_checkin recursion guard. A 403 that stands (recovery off, a second 403,
+ * a failed check-in) is the device table's EHEM_ERR_DEVICE "device RTC not
+ * set" for both paths (REQ-API-013) — except a check-in the device itself
+ * refuses for its state (409: busy, OAS 157-166), which ends the recovery in
+ * that EHEM_ERR_STATE (REQ-API-013: a 409 met during a recovery surfaces as
+ * STATE); a 409 on the request itself is EHEM_ERR_STATE, no check-in.
+ * implements: REQ-AUTH-003 (the RTC 403 of ext/request and ext/token),
+ *             REQ-API-013 (a busy 409 met by the recovery's check-in)
  */
 static ehem_rc ext_login_post(ehem_ctx *ctx, const char *path,
                               const char *body, ehem_json **root_out)
@@ -354,11 +362,18 @@ static ehem_rc ext_login_post(ehem_ctx *ctx, const char *path,
         ehem_rc crc = ehem_checkin_run(ctx, /*relax_device_tls=*/1, NULL);
         if (crc != EHEM_OK) {
             /* Copy the check-in's message out before ehem_ctx_fail overwrites
-             * the shared last-error buffer it lives in (no aliasing). */
+             * the shared last-error buffer it lives in (no aliasing). A
+             * check-in refused for the device state (EHEM_ERR_STATE, a device
+             * leg's 409) is the outcome: STATE with the check-in's status, the
+             * RTC cause kept in the detail; any other failure keeps the
+             * table's rc for the 403. */
             char checkin_detail[EHEM_ERR_MSG_MAX];
+            bool busy = (crc == EHEM_ERR_STATE);
+            long checkin_status = ehem_last_error(ctx)->http_status;
             snprintf(checkin_detail, sizeof checkin_detail, "%s",
                      ehem_last_error(ctx)->message);
-            return ehem_ctx_fail(ctx, rc, 403, NULL,
+            return ehem_ctx_fail(ctx, busy ? EHEM_ERR_STATE : rc,
+                                 busy ? checkin_status : 403, NULL,
                                  "%s: HTTP 403 (device RTC not set; automatic "
                                  "check-in failed: %s)", path, checkin_detail);
         }

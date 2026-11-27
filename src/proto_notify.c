@@ -124,6 +124,8 @@ static ehem_rc notify_send(ehem_ctx *ctx, ehem_http_method method,
     }
 
     if (resp.status < 200 || resp.status >= 300) {
+        /* The generic (cloud) table, never the device one: a broker 503 or
+         * 409 says nothing about the device's state (REQ-API-013). */
         rc = ehem_ctx_fail(ctx, ehem_proto_map_http_status(resp.status),
                            resp.status, (const char *)resp.body,
                            "%s: HTTP %ld", url, resp.status);

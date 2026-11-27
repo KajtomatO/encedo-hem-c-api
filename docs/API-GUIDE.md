@@ -104,8 +104,17 @@ distinguish every condition a PKCS#11 backend must map: `EHEM_ERR_NETWORK`,
 `EHEM_ERR_SCOPE_DENIED`, `EHEM_ERR_USER_REJECTED`,
 `EHEM_ERR_CONFIRM_TIMEOUT`, `EHEM_ERR_NOT_FOUND`, `EHEM_ERR_DEVICE`,
 `EHEM_ERR_PROTOCOL`, `EHEM_ERR_ARG`, `EHEM_ERR_NOMEM`,
-`EHEM_ERR_UNSUPPORTED`, `EHEM_ERR_BACKEND_MISMATCH`. The enum is append-only
-— values never renumber. `EHEM_ERR_BACKEND_MISMATCH` (added in 1.2) is
+`EHEM_ERR_UNSUPPORTED`, `EHEM_ERR_BACKEND_MISMATCH`, `EHEM_ERR_STATE`,
+`EHEM_ERR_VERIFY_FAILED`. The enum is append-only — values never renumber
+(`EHEM_OK` 0 … `EHEM_ERR_BACKEND_MISMATCH` 14, `EHEM_ERR_STATE` 15,
+`EHEM_ERR_VERIFY_FAILED` 16). The two 2.0 values:
+
+| Value | Meaning | Produced by |
+|---|---|---|
+| `EHEM_ERR_STATE` | the device state forbids the operation now — not initialised, already initialised, busy (a software install or the post-init disk format), self-test failure (FLS), the object already exists, a read-only record, the repository not ready or full, the ML-DSA lock, the remote soft brick; retry later, initialise, wipe or wait | the device status table below: HTTP 409 and 503 on a device request |
+| `EHEM_ERR_VERIFY_FAILED` | a verification ran and its result is "not valid" (`verified: false`, an OTP mismatch, a logger proof mismatch) — an expected outcome, not a device fault (a PKCS#11 `C_Verify` maps it to `CKR_SIGNATURE_INVALID`) | the verify bindings: `ehem_verify`, `ehem_hmac_verify`, `ehem_mldsa_verify`, `ehem_otp_verify`, `ehem_logger_key_verify` (REQ-OPS-003, REQ-OPS-005, REQ-OPS-008, REQ-OPS-012, REQ-SYS-021) |
+
+`EHEM_ERR_BACKEND_MISMATCH` (added in 1.2) is
 `ehem_global_init()`'s refusal of a crypto library other than the one the
 SDK was built against (see "Crypto backend" below); the implicit init paths (`ehem_ctx_create()`
 with the default transport, the login flow's first token acquisition) return
@@ -119,13 +128,77 @@ TLS verification because the device certificate has expired — the one
 failure a check-in can cure — so a caller can pick the remediation
 without parsing the message.
 
-HTTP mapping (shared by all bindings): 401 → `EHEM_ERR_AUTH_FAILED`
-(after one silent re-acquisition retry on scoped requests), 403 →
-`EHEM_ERR_SCOPE_DENIED`, 404 → `EHEM_ERR_NOT_FOUND`, other 4xx/5xx →
-`EHEM_ERR_DEVICE` with the payload preserved. Where firmware conflates
-conditions under one status (e.g. crypto 406 = not-found OR wrong type OR
-crypto failure), the SDK deliberately maps to `EHEM_ERR_DEVICE`, never
-guessing — the headers note each case.
+**HTTP mapping.** Every device request (a path on the context's base URL)
+maps a non-2xx status through one table, firmware 1.3.x's status classes
+(REQ-API-013):
+
+| Device status | `ehem_rc` | `ehem_last_error()->message` (after the path) |
+|---|---|---|
+| 400 bad input | `EHEM_ERR_ARG` | `HTTP 400 (rejected input)` |
+| 401 token missing / invalid / expired | `EHEM_ERR_AUTH_FAILED` — on a scoped request only after one silent drop-cache, re-acquire and retry on a fresh connection | `HTTP 401 (authentication)` |
+| 403 scope, role or device policy | `EHEM_ERR_SCOPE_DENIED` | `HTTP 403 (scope, role or device policy; declared scope '<scope>')` — 1.3.1 error bodies are empty, so the detail names the scope the call asked for |
+| 403 on `GET` / `POST /api/auth/token`, `GET` / `POST /api/auth/init`, `POST /api/auth/ext/request`, `POST /api/auth/ext/token` (the device RTC is not set) | `EHEM_ERR_DEVICE` | `HTTP 403 (device RTC not set)` — after the one check-in recovery of the login challenge `GET` and of `ext/request` / `ext/token` (below); the token `POST` and `ehem_device_init()` report it at once |
+| 404 path or object not found | `EHEM_ERR_NOT_FOUND` | `HTTP 404 (not found)` |
+| 406 operation failed (flash write, crypto failure, …) | `EHEM_ERR_DEVICE` | `HTTP 406 (operation failed)` |
+| 409 state conflict | `EHEM_ERR_STATE` | `HTTP 409 (device state: not initialised / already initialised / busy / self-test failure / exists / read-only / repository not ready or full)` |
+| 413 JSON body over 7300 B | `EHEM_ERR_ARG` | `HTTP 413 (request body too large)` |
+| 418 TLS required | `EHEM_ERR_ARG` | `HTTP 418 (TLS required: use an https:// URL)` |
+| 503 remote soft brick | `EHEM_ERR_STATE` | `HTTP 503 (device remotely locked (soft brick); only check-in is served)` |
+| 405, 411, 412, 414, 5xx, any other status ≥ 400 | `EHEM_ERR_DEVICE` | `HTTP <n>` |
+| 1xx / 3xx (not expected) | `EHEM_ERR_PROTOCOL` | `HTTP <n>` |
+
+`http_status` always carries the device status, so a device rejection
+(`EHEM_ERR_ARG`, `http_status` 400 / 413 / 418) is told apart from the
+SDK's own argument validation (`EHEM_ERR_ARG`, `http_status` 0); a body
+the device does send (rare on 1.3.x) is kept in `device_payload`. On
+`/api/auth/ext/init`, `ext/validate` and `ext/mac` — which check no clock —
+a 403 is a scope / role refusal like any other (`EHEM_ERR_SCOPE_DENIED`).
+
+The **cloud legs keep the generic 1.x table** — the check-in relay to
+`checkin_url`, the `ehem_tls_recover()` register call (both absolute
+`https://` URLs) and the notification broker: 401 → `EHEM_ERR_AUTH_FAILED`,
+403 → `EHEM_ERR_SCOPE_DENIED`, 404 → `EHEM_ERR_NOT_FOUND`, any other status
+≥ 400 → `EHEM_ERR_DEVICE` (`HTTP <n>`). A broker 503 or a cloud 409 says
+nothing about the device's state.
+
+Binding remaps that stay (each documented in its header):
+
+| Binding | Remap | REQ |
+|---|---|---|
+| `ehem_ext_token` | 401 and 406 → `EHEM_ERR_AUTH_FAILED` (the authenticator's reply did not authenticate), distinguished in the detail | REQ-AUTH-007 |
+| the login challenge (`GET /api/auth/token`) | 409 → `EHEM_ERR_STATE` with the detail "device not initialised, or busy (software install / disk format after init)" | REQ-AUTH-003 |
+| `ehem_device_init` | each precondition status explained in the detail; the rc is the table's | REQ-AUTH-011 |
+| `ehem_ext_validate` | 406 → `EHEM_ERR_DEVICE` naming "slots full or already paired" | REQ-AUTH-006 |
+| `ehem_mldsa_verify` | a completed non-200 whose status maps to `EHEM_ERR_PROTOCOL` (fw 1.2.2's raw crypto error code in the status line) → `EHEM_ERR_DEVICE` | REQ-OPS-008 (a fw 1.2.2 quirk; the 2.0 verify rework replaces it) |
+| `ehem_key_search` / `_search_all` | 404 → an empty page | REQ-KEY-002 (goes in 2.0: on 1.3.1 no match is an empty 200, a 404 a route mismatch) |
+| `ehem_key_delete`, `ehem_key_update`, `ehem_system_reboot` / `_shutdown` / `_wipeout`, the storage calls, `ehem_verify`, `ehem_hmac_verify` | an empty 200 → `EHEM_OK` (not a status remap — the shared path reads an empty 2xx body as `EHEM_ERR_PROTOCOL` / 200) | each binding's REQ |
+
+A binding may add detail text to a row (in 2.0 the raw-ECDH policy 403,
+the `auth/init` 409 cause, the `defrag/check` / `start` 503) without
+changing the row's `ehem_rc`.
+
+**Device request limits** (REQ-NET-007). Two device rules are deterministic,
+so the SDK checks them before it acquires a token or sends anything, and
+refuses with `EHEM_ERR_ARG` and `http_status` 0:
+
+- a JSON request body longer than **7300 bytes** (the firmware's
+  `MAX_POST_JSON_BODY`; it would answer 413 and close the connection) —
+  the detail reads "request body <n> B exceeds the device limit of
+  7300 B". The documented per-call maxima can add up to more: an
+  `ehem_mldsa_verify` with an ML-DSA-87 signature (4627 B) carries at most
+  798 B of message (fewer with a `sig_ctx`; the OAS says "about 780 B"),
+  for example. The limit is internal — there is no public macro;
+- a request under `/api/keymgmt/` or `/api/crypto/` on a context whose URL
+  is `http://` — the device serves those only over HTTPS (it would check
+  the bearer first and answer 418, so the SDK never puts a keymgmt or
+  crypto token on a cleartext link). The detail reads "TLS required: the
+  device serves /api/keymgmt/ and /api/crypto/ only over https://". Every
+  other device path stays usable over `http://`: status, version, the
+  login (`auth/token`) and `ehem_system_wipeout()` — the wipe after the
+  1.3.1 upgrade, when the device has no TLS key yet.
+
+The cloud legs (absolute URLs) are not device requests: neither rule
+applies to them.
 
 ### Memory and ownership
 
@@ -259,7 +332,11 @@ Three modes via `ehem_options.tls_mode`: `EHEM_TLS_SYSTEM` (default),
 `EHEM_TLS_CA_FILE` (pinned CA via `ca_file`), `EHEM_TLS_INSECURE`
 (explicit lab opt-in). Cloud legs (check-in relay, notification broker,
 TLS recovery) are ALWAYS verified regardless of the mode — the relaxation
-applies only to the device connection.
+applies only to the device connection. An `http://` device URL is accepted,
+but key management and crypto calls on it are refused locally (the device
+serves them only over HTTPS — "Device request limits" in the error model);
+every other call (status, version, the login, the check-in, the system,
+logger and storage calls) works over plain HTTP.
 
 ### Automatic recoveries
 
@@ -268,14 +345,35 @@ retries (at most one each per request):
 
 - **Expired device certificate** → check-in → single retry on a fresh
   connection (`no_auto_checkin` opts out; `ehem_cert_refreshed()` reports
-  it happened).
+  it happened). A failed check-in returns the original TLS error
+  (`tls_expired` 1) with the check-in's error in the detail — except a
+  busy device's 409 (below).
 - **Device clock drift / unset RTC** (the RTC gains ~8%/day-scale drift,
   see KNOWN-ISSUES) → drift-gated single check-in + retry on login 401 /
-  challenge 403 / stale mobile authreq.
+  challenge 403 / stale mobile authreq. The RTC 403 of the login challenge
+  `GET` and of `ext/request` / `ext/token` gets one check-in + retry; when
+  the 403 stands (recovery off with `no_auto_checkin`, already spent, the
+  check-in failed other than with a busy device's 409 (below), or a second
+  403) the call fails `EHEM_ERR_DEVICE` "device RTC not set"
+  (`http_status` 403). The token `POST` has no
+  recovery of its own: its 403 is that `EHEM_ERR_DEVICE` at once.
+  `ehem_device_init()` never checks in by itself: its 403 is the same
+  `EHEM_ERR_DEVICE`. A drift recovery whose check-in fails keeps
+  `EHEM_ERR_AUTH_FAILED` — except a busy device's 409 (below).
 - **Proactive**: `checkin_on_login` runs one best-effort check-in before
   the first token acquisition — recommended for session-oriented
   consumers (a PKCS#11 module).
 - 401 on a scoped request → invalidate + re-acquire + retry once.
+
+None of them loops: a 409 (busy) met during a recovery surfaces as
+`EHEM_ERR_STATE` once. Firmware 1.3.1 answers 409 on check-in too while a
+software install or the post-init disk format runs, so a certificate, RTC
+or drift recovery whose check-in the device refuses with 409 ends in
+`EHEM_ERR_STATE`, `http_status` 409, the original cause kept in the
+detail (`tls_expired` stays 1 for the certificate case); a 409 on the
+retried request maps through the table to the same value. The login's own
+409 (challenge `GET` or token `POST`) runs no check-in at all (a check-in
+cures neither "not initialised" nor "busy").
 
 Anything beyond these is the caller's policy: the SDK does no generic
 retries (`request_pace_ms` offers optional client-side pacing for
@@ -295,6 +393,16 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | Shared library | `libencedo-hem.so.1` (SONAME 1) | `libencedo-hem.so.2` / `.so.2.0.0` (SONAME 2); the Windows DLL stays `libencedo-hem.dll` | Rebuild and relink against the 2.0 headers: a program linked to `.so.1` keeps needing `.so.1`; on Windows there is no side-by-side install — ship the 2.0 DLL with the program built against it |
 | Supported firmware | HEM firmware 1.2.2 | HEM firmware 1.3.x only | Devices that stay on 1.2.2 stay on encedo-hem 1.2.1 or older |
 | ABI promise | the 1.x promise (REQ-API-008, frozen at 1.0.0) | the 2.x promise (REQ-API-012; "Options and the ABI" above) | Code built against a 2.x header runs against any later 2.x library |
+| Error enum | 15 values, `EHEM_OK` … `EHEM_ERR_BACKEND_MISMATCH` (14) | `EHEM_ERR_STATE` (15) and `EHEM_ERR_VERIFY_FAILED` (16) appended; no value renumbered | Add both to your error table (a `switch` over `ehem_rc` without `default` now warns); `ehem_rc_str()` names them |
+| Device HTTP 400 | `EHEM_ERR_DEVICE` | `EHEM_ERR_ARG`, `http_status` 400 | Treat it as rejected input; `http_status` 0 vs 400 tells the SDK's own validation from the device's (encedo-hem-tool maps `EHEM_ERR_ARG` to its usage exit code until it refines by `http_status`) |
+| Device HTTP 409 / 503 | `EHEM_ERR_DEVICE` | `EHEM_ERR_STATE` (409 state conflict, 503 remote soft brick) | Retry later, initialise, wipe or wait — not a device fault |
+| Device HTTP 413 / 418 | `EHEM_ERR_DEVICE` | `EHEM_ERR_ARG` (and refused locally first — next two rows) | Shorten the request; use an `https://` URL |
+| Key get / delete / update of an unknown KID | the device's 406 → `EHEM_ERR_NOT_FOUND` (`map_406_not_found`) | the device's 404 → `EHEM_ERR_NOT_FOUND`; a 406 is now a storage failure → `EHEM_ERR_DEVICE` | Nothing for "not found"; a 406 from these calls is no longer "not found" |
+| 403 from the four RTC-checking auth endpoints | `EHEM_ERR_SCOPE_DENIED` on the login and the ext login (`ehem_device_init` already said `EHEM_ERR_DEVICE`) | `EHEM_ERR_DEVICE` "device RTC not set" on all four (`auth/token`, `auth/init`, `ext/request`, `ext/token`); the login challenge `GET` and `ext/request` / `ext/token` first run their one check-in + retry, the token `POST` and `ehem_device_init()` do not | Run `ehem_system_checkin()`; for the challenge `GET`, `ext/request` and `ext/token`, leaving `no_auto_checkin` off does that for you. A 403 from `ext/init` / `validate` / `mac` and every other endpoint stays `EHEM_ERR_SCOPE_DENIED` |
+| Login 409 (challenge `GET` or token `POST`) | `EHEM_ERR_DEVICE` | `EHEM_ERR_STATE`, "device not initialised, or busy (software install / disk format after init)" | Initialise the device, or wait for the install / format to end |
+| Automatic recovery whose check-in the device refuses with 409 (busy; 1.3.1 checks busy on check-in) | the original outcome: `EHEM_ERR_NETWORK` (expired certificate), `EHEM_ERR_SCOPE_DENIED` (RTC 403), `EHEM_ERR_AUTH_FAILED` (drift 401) | `EHEM_ERR_STATE`, `http_status` 409, the original cause in the detail (`tls_expired` stays 1 for the certificate); any other failed check-in keeps the original outcome (the RTC 403's now `EHEM_ERR_DEVICE`) | Wait for the install / format to end and repeat the call |
+| JSON body over 7300 B | sent; the device answered 413 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, nothing sent and no login | Keep per-call inputs within the limit (for example the message of an ML-DSA-87 verify) |
+| `/api/keymgmt/` or `/api/crypto/` on an `http://` context | sent with the bearer; the device answered 418 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, no bearer acquired or sent | Use the `https://` URL; auth and system calls (status, login, wipeout) still work over `http://` |
 
 ## Module index
 

@@ -157,21 +157,54 @@ static void test_options_uninitialized_rejected(void **state)
 
 /* --- error enum (REQ-API-003) --------------------------------------------- */
 
+/* verifies: REQ-API-003 (every value named; the value after the last one gets
+ * the out-of-range string) */
 static void test_rc_str_covers_every_value(void **state)
 {
     (void)state;
     /* Sentinel string for an out-of-range value; every real value must differ.
-     * EHEM_ERR_BACKEND_MISMATCH is the last value (appended in 1.2). */
-    const char *unknown = ehem_rc_str((ehem_rc)(EHEM_ERR_BACKEND_MISMATCH + 1));
+     * EHEM_ERR_VERIFY_FAILED is the last value (appended in 2.0 after
+     * EHEM_ERR_STATE; EHEM_ERR_BACKEND_MISMATCH was appended in 1.2). */
+    const char *unknown = ehem_rc_str((ehem_rc)(EHEM_ERR_VERIFY_FAILED + 1));
     assert_non_null(unknown);
+    assert_string_equal(unknown, "EHEM_ERR_UNKNOWN");
 
-    for (int i = EHEM_OK; i <= EHEM_ERR_BACKEND_MISMATCH; i++) {
+    for (int i = EHEM_OK; i <= EHEM_ERR_VERIFY_FAILED; i++) {
         const char *s = ehem_rc_str((ehem_rc)i);
         assert_non_null(s);
         assert_true(s[0] != '\0');
         assert_string_not_equal(s, unknown);   /* dedicated, not the fallback */
     }
     assert_string_equal(ehem_rc_str(EHEM_OK), "EHEM_OK");
+    assert_string_equal(ehem_rc_str(EHEM_ERR_STATE), "EHEM_ERR_STATE");
+    assert_string_equal(ehem_rc_str(EHEM_ERR_VERIFY_FAILED),
+                        "EHEM_ERR_VERIFY_FAILED");
+}
+
+/* The enum is append-only and never renumbered (REQ-API-003, REQ-API-012):
+ * every enumerator's number is pinned — a consumer's error table built
+ * against 1.x stays right for the old values.
+ * verifies: REQ-API-003 */
+static void test_rc_numeric_values_pinned(void **state)
+{
+    (void)state;
+    assert_int_equal((int)EHEM_OK, 0);
+    assert_int_equal((int)EHEM_ERR_NETWORK, 1);
+    assert_int_equal((int)EHEM_ERR_UNREACHABLE, 2);
+    assert_int_equal((int)EHEM_ERR_AUTH_EXPIRED, 3);
+    assert_int_equal((int)EHEM_ERR_AUTH_FAILED, 4);
+    assert_int_equal((int)EHEM_ERR_SCOPE_DENIED, 5);
+    assert_int_equal((int)EHEM_ERR_USER_REJECTED, 6);
+    assert_int_equal((int)EHEM_ERR_CONFIRM_TIMEOUT, 7);
+    assert_int_equal((int)EHEM_ERR_NOT_FOUND, 8);
+    assert_int_equal((int)EHEM_ERR_DEVICE, 9);
+    assert_int_equal((int)EHEM_ERR_PROTOCOL, 10);
+    assert_int_equal((int)EHEM_ERR_ARG, 11);
+    assert_int_equal((int)EHEM_ERR_NOMEM, 12);
+    assert_int_equal((int)EHEM_ERR_UNSUPPORTED, 13);
+    assert_int_equal((int)EHEM_ERR_BACKEND_MISMATCH, 14);
+    assert_int_equal((int)EHEM_ERR_STATE, 15);
+    assert_int_equal((int)EHEM_ERR_VERIFY_FAILED, 16);
 }
 
 /* --- last-error detail (REQ-API-004) -------------------------------------- */
@@ -243,6 +276,7 @@ int main(void)
         cmocka_unit_test(test_options_ca_file_requires_path),
         cmocka_unit_test(test_options_uninitialized_rejected),
         cmocka_unit_test(test_rc_str_covers_every_value),
+        cmocka_unit_test(test_rc_numeric_values_pinned),
         cmocka_unit_test(test_last_error_set_and_reset),
         cmocka_unit_test(test_last_error_null_ctx),
         cmocka_unit_test(test_global_init_cleanup_idempotent),

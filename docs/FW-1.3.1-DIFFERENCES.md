@@ -31,6 +31,10 @@ that acts on it.
 | 2026-11-26 | `GET /api/system/config/attestation` `crt` | 2573-2585 | PPA, chip provisioned: `crt` = the device certificate stored in the secure element (ATECC608), `genuine` signed by slot 0 | `hwv` `PPA rev 2.2`, provisioned shape (`crt`), but the certificate's issuer is `Encedo EPA Custody CA` — an EPA-custody issuer on a PPA identity (sim artefact) | pending | No SDK action: the SDK does not interpret the issuer; `test_config_live` asserts the shape only. STEP-M14-260 reworks attestation; the physical device records the real PPA issuer. |
 | 2026-11-26 / 27 | TLS on the HTTPS port | 46 | the device terminates TLS 1.3 itself (ChaCha20-Poly1305 / AES-256-GCM) with its own certificate, the keystore record `DNS:<hostname>` | the module is reached through the playground's TLS front end: on 2026-11-27 it presented a Let's Encrypt certificate (issuer `YE1`, CN `playground.ence.do`, SAN `*.playground.ence.do`, `playground.ence.do`) over TLS 1.3 / `TLS_AES_256_GCM_SHA384` — the TLS peer is the front end, not the module (on this module the configured host name equals the URL host; in general it need not) | pending | Live tests never derive the expected host name from `EHEM_TEST_URL` (REQ-TEST-009, `EHEM_TEST_HOSTNAME`). The device's own TLS (version, suites, keep-alive, the check-in `newcrt` install) is not observable through the front end: STEP-M14-190 probes the front end (HTTP/2 via ALPN, below); the physical validation covers the device. |
 | 2026-11-26 | busy window after `auth/init` (PPA disk format) | 966-967 vs 157-166 | OAS-internal conflict: `auth/init` says "busy (409 on non-`/api/system/*` endpoints) until done"; the processing-order section says every `/api/` endpoint except `GET /api/system/status` and `GET /api/system/version` answers 409 | not observed (the module is initialised; init / wipe are attended-only, REQ-TEST-007) | pending | The firmware source decides for 157-166: `api_busy_check()` (Firmware/src/misc.c:154-167, install or disk format) is called by the `/api/system/*` handlers too (api_system.c:372 selftest, :530 / :954 check-in, :1232 config GET, :3406 reboot, …) but not by status (:90) or version (:252); the comment above it (misc.c:152-153, "outside /api/system") and OAS 966-967 are stale. STEP-M14-140 documents the post-init busy window (REQ-AUTH-011); STEP-M14-030 maps the 409 to `EHEM_ERR_STATE`. |
+| 2026-11-27 | plain HTTP (port 80); `/api/keymgmt/*`, `/api/crypto/*` over HTTP → 418 | 289-296, 325, 354 | keymgmt / crypto (and attestation with `kid`) answer 418 with an empty reason phrase over plain HTTP; all other endpoints work over HTTP; the bearer is checked before the TLS check (Firmware/src/api_keymgmt.c:226-235) | `v1.3.1-sim`, raw `curl` (not the SDK): plain HTTP **is served** on port 80 through the playground front end (`GET /api/system/version` 200, keep-alive); `GET /api/keymgmt/list` without a bearer → 401; with a valid bearer (scope `keymgmt:use:` of a KID the module does not hold, so it grants nothing) `GET /api/keymgmt/get/<kid>` → `HTTP/1.1 418 ` (empty reason phrase, empty body) and `POST /api/crypto/hmac/hash` → 418, while the same `get` over HTTPS → 404 and `GET /api/system/status` over HTTP → 200 — as the OAS | pending | Matches the OAS. The SDK never sends a keymgmt / crypto request on an `http://` context: `EHEM_ERR_ARG` with the TLS detail before the bearer is acquired (REQ-NET-007, STEP-M14-030); a device 418 that still arrives maps to `EHEM_ERR_ARG` (REQ-API-013). Auth / system calls stay usable over `http://` (the wipe after the upgrade, OAS 452-463 — physical, STEP-M14-310). |
+| 2026-11-27 | JSON body limit 7300 B → 413 | 104, 352 | a JSON POST whose `Content-Length` exceeds 7300 B (`MAX_POST_JSON_BODY`, Firmware/src/api.h:78) is refused with 413 before the body is read or the route matched (Firmware/src/api.c:1963-1965) | `v1.3.1-sim`, raw `curl` over HTTPS without a bearer to `POST /api/system/status` (a GET-only route): an 8000-B JSON body → 413; a 7300-B body passes the size check and reaches the router (404, no POST route); a small body → 404 — the limit is enforced, at 7300 B | pending | Matches the OAS. The SDK refuses a device body over 7300 B locally (`EHEM_ERR_ARG`, `http_status` 0, no login, nothing sent — REQ-NET-007); a device 413 maps to `EHEM_ERR_ARG` with `http_status` 413 (REQ-API-013). The live leg `test_pqc_live` (ML-DSA-87 verify of a 2048-B message, ~8.9 KB) is refused locally. |
+| 2026-11-27 | unknown KID: `DELETE /api/keymgmt/delete/{kid}`, `GET /api/keymgmt/get/{kid}` | 4627, 4707-4710 | no record with the KID → 404, empty body (DEV-438); 406 is a storage failure | `v1.3.1-sim`: the second delete of a just-deleted `EHEMTEST` key → 404, and a get of it → 404 (empty body; baseline N6 confirmed); without a bearer the delete answers 401 with an empty body | pending | Matches the OAS. The device table maps 404 → `EHEM_ERR_NOT_FOUND` (`http_status` 404) and 406 → `EHEM_ERR_DEVICE`; `map_406_not_found` is removed (REQ-API-013, REQ-KEY-004; `test_keymgmt_mutate_live` asserts both). |
+| 2026-11-27 | 403 / 409 of the auth endpoints (`auth/token`, `auth/init`, `ext/request`, `ext/token`) | 345, 643-646, 692-693, 863-864 | 403 when the RTC is not set (on `auth/token` only with `trusted_ts` on), then 409 when not initialised / busy (install, post-init disk format) | not provokable on this module: its RTC is set and it is initialised and idle; provoking either needs a fresh module before its first check-in, or an init / wipe — not allowed in this run (lead decision L14) | pending | Unit-tested only (`test_auth`, `test_ext`, `test_init`, `test_status_map`, `test_checkin`): the four RTC endpoints' 403 → `EHEM_ERR_DEVICE` "device RTC not set" (after the one check-in recovery on the challenge `GET`, `ext/request` and `ext/token`; at once on the token `POST` and `auth/init`), a login 409 (challenge or token `POST`) → `EHEM_ERR_STATE` with no check-in, a recovery check-in refused with 409 (busy) → `EHEM_ERR_STATE` (REQ-AUTH-003, REQ-API-013). The phase-6 self-hosted module or STEP-M14-310 can observe them. |
 
 ## Baseline 2026-11-26
 
@@ -146,17 +150,43 @@ double reboot removed) on the same module, SDK 1.2.1 code otherwise:
 | test_pqc_live | fail (2 of 2) | `:118` truncated ML-KEM ct 400 ≠ 406; `:167` tampered ML-DSA → `EHEM_OK` | 7, 1 | STEP-M14-030, STEP-M14-040, STEP-M14-220 |
 | test_auth_live | pass | — | — | — |
 
+## Run 2026-11-27 (STEP-M14-030, the 2.0 status table)
+
+The same module and harness as the record run above, with the 2.0 device
+status table, `EHEM_ERR_STATE` and the REQ-NET-007 pre-checks:
+`EHEM_TEST_REPEAT=1 ./dev test it --virtual` (gcc, wolfSSL 5.6.6, pace
+150 ms, one run at a time), 262.6 s.
+
+- **Result: 8 pass, 13 fail — the same binaries as the record run.** No
+  binary that passed there fails. `test_keymgmt_mutate_live` passes with
+  its new asserts (second delete → `EHEM_ERR_NOT_FOUND` / 404; a get of
+  the deleted kid → `EHEM_ERR_NOT_FOUND` / 404); `test_derive_live` passes
+  with its dedup branch now reached and asserted (the second derive of
+  ED25519 and of SECP521R1 → `EHEM_ERR_STATE` / 409 — under 1.x that 409
+  read `EHEM_ERR_DEVICE`); `test_pqc_live`'s new function
+  `test_mldsa87_long_verify_refused_locally` passes (`EHEM_ERR_ARG`,
+  http 0, a 8965-B body refused before the device is contacted).
+- **Changed inside failing binaries** (the 406-era pins the Notes of
+  STEP-M14-030 leave with their owning steps):
+  `test_wrap_live` `test_alignment_probes` now fails at `:153` — a wrap of
+  20 B is the device's 400 → `EHEM_ERR_ARG` (was `EHEM_ERR_DEVICE`), the
+  pin expects DEVICE (STEP-M14-070; the binary already failed, now 3 of 3
+  functions); `test_pqc_live`'s first failure moves from `:118` to `:119` —
+  the truncated ML-KEM ciphertext's 400 is now `EHEM_ERR_ARG`, so the rc
+  pin fails before the 406 pin (STEP-M14-040 / -220). Every other first
+  failure is the record run's, at the same line (`test_update_import_live`
+  `:164`: the unknown-kid update is the device's 404 → `EHEM_ERR_NOT_FOUND`
+  as before, its 406 pin is STEP-M14-110's).
+
 ## Open probes
 
 Behaviour the 1.3.1 contract states but no run has checked on the virtual
 HEM yet — each is probed by the step that binds it, and its result becomes a
 row above:
 
-- **Plain HTTP and 418** — which endpoints refuse `http://` (OAS 289-303,
-  "TLS required (418)"; OAS 49) and the **7300 B JSON body limit → 413**
-  (OAS 104, 352): STEP-M14-030 (the SDK's pre-checks, REQ-NET-007,
-  REQ-API-013). Through the playground front end, plain HTTP may not reach
-  the module at all.
+- ~~**Plain HTTP and 418**, the **7300 B JSON body limit → 413**~~ —
+  probed 2026-11-27 (STEP-M14-030): plain HTTP is served and both rules
+  hold as the OAS says (the rows above).
 - **HTTP/2 via ALPN at the front end** — the firmware answers HTTP/1.x only
   (OAS 50); a TLS front end may offer `h2`. The SDK pins HTTP/1.1
   (REQ-NET-002): STEP-M14-190. (First look, 2026-11-27: an `openssl

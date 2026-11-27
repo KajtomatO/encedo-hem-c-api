@@ -167,10 +167,14 @@ static void test_mode_switching_and_logout(void **state)
                         EHEM_DEFAULT_NOTIFY_URL "/session");
 
     /* Mobile → passphrase: cache dropped, next call is the eJWT exchange
-     * (challenge GET fails here — proving the passphrase path runs). */
+     * (challenge GET fails here — proving the passphrase path runs). A
+     * DEVICE 503 is the remote soft brick: EHEM_ERR_STATE under the 2.0
+     * device table (verifies: REQ-API-013). */
     assert_int_equal(ehem_login(ctx, "secret"), EHEM_OK);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 503, NULL), 0);
-    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 503);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "soft brick"));
     size_t n = fake_transport_request_count(fake);
     assert_string_equal(fake_transport_request(fake, n - 1)->path,
                         "/api/auth/token");

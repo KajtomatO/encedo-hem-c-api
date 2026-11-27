@@ -5,17 +5,26 @@
  * verifies: REQ-AUTH-001 (challenge→derive→POST sequence, no Authorization on
  *           the challenge GET, eJWT body byte-exact vs the python fixture,
  *           exp = min(now+lifetime, challenge.exp), POST 401 → AUTH_FAILED,
- *           RTC-unset 403 → check-in → retry + opt-out),
+ *           RTC-unset 403 → check-in → retry + opt-out; a standing 403 →
+ *           EHEM_ERR_DEVICE "device RTC not set"; challenge 409 → STATE),
  *           REQ-AUTH-002 (scope-keyed cache: same-scope reuse, per-scope
  *           isolation, skew-window + device-shortened exp re-acquisition,
  *           retention-off → AUTH_EXPIRED without network, logout drops the
  *           cache and zeroizes credentials),
  *           REQ-AUTH-003 (authenticated request path: bearer injection, 401
- *           re-acquire+retry, 403 → SCOPE_DENIED, auth×check-in composition),
+ *           re-acquire+retry on a fresh connection, 403 → SCOPE_DENIED naming
+ *           the declared scope, auth×check-in composition; the 2.0 auth rows:
+ *           the RTC 403 of GET / POST /api/auth/token → EHEM_ERR_DEVICE "device
+ *           RTC not set" with the recovery off, spent, failed or met by a
+ *           second 403; the challenge 409 and the token-POST 409 →
+ *           EHEM_ERR_STATE with the login detail and no check-in),
  *           REQ-AUTH-004 (clock-drift login recovery: drifted 401 → one
  *           check-in → one full retry; un-drifted 401 stays AUTH_FAILED with
  *           zero check-ins; opt-out; shared one-recovery budget with the
- *           challenge-403 path),
+ *           challenge-403 path; a failed recovery check-in keeps
+ *           AUTH_FAILED),
+ *           REQ-API-013 (a busy 409 met by the RTC-403 or the drift
+ *           recovery's own check-in → EHEM_ERR_STATE / 409 once, no loop),
  *           REQ-AUTH-005 (checkin_on_login: one proactive check-in before the
  *           first acquisition only; failure non-fatal with breadcrumb)
  */
@@ -29,6 +38,7 @@
 
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
+#include "ehem/system.h"
 #include "proto_auth.h"       /* internal: ensure-token + the clock seam */
 #include "proto_common.h"     /* internal: scoped request path (REQ-AUTH-003) */
 #include "ejwt.h"             /* internal: base64url encoder for crafted tokens */
@@ -323,7 +333,9 @@ static void test_rtc_unset_recovery(void **state)
     fake_transport_free(fake);
 }
 
-/* With auto check-in disabled, a 403 challenge fails immediately (no legs). */
+/* With auto check-in disabled, a 403 challenge fails immediately (no legs):
+ * the RTC row of the device table, EHEM_ERR_DEVICE "device RTC not set".
+ * verifies: REQ-AUTH-003, REQ-API-013 */
 static void test_rtc_unset_optout(void **state)
 {
     (void)state;
@@ -342,10 +354,203 @@ static void test_rtc_unset_optout(void **state)
     assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
     const char *tok = NULL;
     assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
-                     EHEM_ERR_SCOPE_DENIED);   /* 403 mapping, no recovery */
+                     EHEM_ERR_DEVICE);   /* the RTC row, no recovery */
     assert_null(tok);
     assert_int_equal((int)fake_transport_request_count(fake), 1);
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The one recovery check-in runs and the retried challenge still meets 403:
+ * EHEM_ERR_DEVICE "device RTC not set", no second check-in.
+ * verifies: REQ-AUTH-003, REQ-API-013 */
+static void test_rtc_unset_recovery_still_403(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_CHALLENGE), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_VERIFIED), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_OK), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_DEVICE);
+    assert_null(tok);
+    /* challenge(403) + 3 check-in legs + challenge(403) = 5, nothing more. */
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+    assert_string_equal(fake_transport_request(fake, 4)->path, "/api/auth/token");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The recovery check-in itself fails: the outcome keeps the table's rc for the
+ * 403 (EHEM_ERR_DEVICE) and names both causes.
+ * verifies: REQ-AUTH-003, REQ-API-013 */
+static void test_rtc_unset_checkin_fails(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_DEVICE);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "automatic check-in failed"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A 403 on the token POST (trusted_ts on, RTC not set) is the RTC row too:
+ * EHEM_ERR_DEVICE, and the POST has no recovery of its own.
+ * verifies: REQ-AUTH-003, REQ-API-013 */
+static void test_token_post_403_rtc(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON_SYNCED), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_DEVICE);
+    assert_null(tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_int_equal(fake_transport_request(fake, 1)->method, EHEM_HTTP_POST);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A challenge 409 (not initialised, or busy with a software install / the
+ * post-init disk format, OAS 643-646) → EHEM_ERR_STATE with that cause and no
+ * check-in leg: a check-in cures neither.
+ * verifies: REQ-AUTH-003, REQ-API-013 */
+static void test_challenge_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_STATE);
+    assert_null(tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "device not initialised, or busy (software install "
+                           "/ disk format after init)"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The whole detail of a device check-in leg's 409 (the table's class). */
+#define CHECKIN_409_MSG \
+    "/api/system/checkin: HTTP 409 (device state: not initialised / already " \
+    "initialised / busy / self-test failure / exists / read-only / " \
+    "repository not ready or full)"
+
+/* A 409 on the token POST (OAS 716-717: not initialised, then busy) gets the
+ * same login detail as the challenge's: EHEM_ERR_STATE, no check-in leg.
+ * verifies: REQ-AUTH-003, REQ-API-013 */
+static void test_token_post_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON_SYNCED), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_STATE);
+    assert_null(tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_int_equal(fake_transport_request(fake, 1)->method, EHEM_HTTP_POST);
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/auth/token");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/auth/token: HTTP 409 (device not initialised, "
+                        "or busy (software install / disk format after "
+                        "init))");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* RTC unset AND busy (OAS 152-156: the auth handlers check the RTC before
+ * the 409; 1.3.1 checks busy on check-in too, OAS 157-166): the challenge
+ * 403's recovery check-in meets 409 → EHEM_ERR_STATE with the check-in's
+ * status, the RTC cause kept in the detail, and nothing loops.
+ * verifies: REQ-API-013, REQ-AUTH-003 */
+static void test_rtc_unset_checkin_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_STATE);
+    assert_null(tok);
+    /* challenge + check-in leg 1 = 2; no retry, no second check-in. */
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/system/checkin");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/auth/token: HTTP 403 (device RTC not set; "
+                        "automatic check-in failed: " CHECKIN_409_MSG ")");
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -354,6 +559,71 @@ static void test_rtc_unset_optout(void **state)
 /* -------------------------------------------------------------------------- */
 /* REQ-AUTH-004: clock-drift login recovery                                   */
 /* -------------------------------------------------------------------------- */
+
+/* The drift recovery's check-in meets 409 (the device turned busy after the
+ * challenge) → EHEM_ERR_STATE with the check-in's status, the drift cause
+ * kept in the detail; no retry, no second check-in.
+ * verifies: REQ-API-013 */
+static void test_drift_checkin_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_STATE);
+    assert_null(tok);
+    /* challenge + 401 POST + check-in leg 1 = 3. */
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/system/checkin");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/auth/token: HTTP 401 with device clock drift; "
+                        "recovery check-in failed: " CHECKIN_409_MSG);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Any other failure of the drift recovery's check-in keeps the login failure
+ * as the outcome (REQ-AUTH-004), the check-in's error in the detail. */
+static void test_drift_checkin_fails_keeps_auth_failed(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
+                     EHEM_ERR_AUTH_FAILED);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 401);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/auth/token: HTTP 401 with device clock drift; "
+                        "recovery check-in failed: /api/system/checkin: "
+                        "HTTP 500");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
 
 /* Drifted challenge (CHALLENGE_JSON's far-future exp) + POST 401 → one
  * check-in → one full re-login (fresh challenge, fresh POST) → success. */
@@ -459,7 +729,9 @@ static void test_drift_401_optout(void **state)
 
 /* One recovery check-in per ensure-token call, TOTAL: after the drift
  * recovery's check-in, a 403 on the retry's challenge must NOT trigger the
- * RTC-unset recovery a second time. */
+ * RTC-unset recovery a second time — the spent recovery leaves the RTC row,
+ * EHEM_ERR_DEVICE "device RTC not set".
+ * verifies: REQ-AUTH-003 */
 static void test_drift_recovery_budget_composes(void **state)
 {
     (void)state;
@@ -481,10 +753,12 @@ static void test_drift_recovery_budget_composes(void **state)
     assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
     const char *tok = NULL;
     assert_int_equal(ehem_auth_ensure_token(ctx, EJWT_FX_SCOPE, &tok),
-                     EHEM_ERR_SCOPE_DENIED);   /* the 403 maps straight out */
+                     EHEM_ERR_DEVICE);   /* the 403 maps straight out */
     assert_null(tok);
     /* challenge + POST + 3 legs + retry challenge = 6; budget spent, no more. */
     assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -963,7 +1237,9 @@ static void test_scoped_401_reacquire_then_success(void **state)
     fake_transport_free(fake);
 }
 
-/* 403 → EHEM_ERR_SCOPE_DENIED with the device payload; no retry. */
+/* 403 → EHEM_ERR_SCOPE_DENIED with the device payload and the declared scope
+ * named in the detail (1.3.1 error bodies are empty, OAS 327); no retry.
+ * verifies: REQ-AUTH-003 */
 static void test_scoped_403_scope_denied(void **state)
 {
     (void)state;
@@ -990,6 +1266,9 @@ static void test_scoped_403_scope_denied(void **state)
     assert_int_equal((int)fake_transport_request_count(fake), 3);
     assert_int_equal(ehem_last_error(ctx)->http_status, 403);
     assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "scope not granted"));
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "HTTP 403 (scope, role or device policy; declared "
+                           "scope '" SCOPED_SCOPE "')"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1076,6 +1355,58 @@ static void test_unscoped_no_bearer_no_retry(void **state)
     fake_transport_free(fake);
 }
 
+/* The unauthenticated bindings — status, version, check-in — send no
+ * Authorization header even on a context holding a cached bearer.
+ * verifies: REQ-AUTH-003 */
+static void test_unauthenticated_bindings_no_bearer(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "ub");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{ \"ctx\": 2, \"fls_state\": 0, \"uptime\": 42, \"temp\": 40,"
+        "  \"storage\": [] }"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"hwv\":\"PPA rev 2.2\",\"fwv\":\"Encedo nGINE FW v1.3.1\","
+        "\"fwk\":\"K\",\"fws\":\"S\",\"blv\":\"B\",\"blk\":\"K\","
+        "\"bls\":\"S\",\"uis\":\"u\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_CHALLENGE), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_VERIFIED), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_OK), 0);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    const char *tok = NULL;
+    assert_int_equal(ehem_auth_ensure_token(ctx, SCOPED_SCOPE, &tok), EHEM_OK);
+
+    ehem_status_info *st = NULL;
+    ehem_version_info *ver = NULL;
+    ehem_checkin_info *ci = NULL;
+    assert_int_equal(ehem_system_status(ctx, &st), EHEM_OK);
+    assert_int_equal(ehem_system_version(ctx, &ver), EHEM_OK);
+    assert_int_equal(ehem_system_checkin(ctx, &ci), EHEM_OK);
+    ehem_system_status_free(st);
+    ehem_system_version_free(ver);
+    ehem_checkin_result_free(ci);
+
+    /* login (2) + status + version + 3 check-in legs = 7. */
+    assert_int_equal((int)fake_transport_request_count(fake), 7);
+    for (size_t i = 2; i < 7; i++) {
+        assert_null(fake_transport_request_header(fake, i, "Authorization"));
+    }
+    assert_string_equal(fake_transport_request(fake, 2)->path, "/api/system/status");
+    assert_string_equal(fake_transport_request(fake, 3)->path, "/api/system/version");
+    assert_string_equal(fake_transport_request(fake, 4)->path, "/api/system/checkin");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1084,11 +1415,19 @@ int main(void)
         cmocka_unit_test(test_login_post_401_auth_failed),
         cmocka_unit_test(test_rtc_unset_recovery),
         cmocka_unit_test(test_rtc_unset_optout),
+        cmocka_unit_test(test_rtc_unset_recovery_still_403),
+        cmocka_unit_test(test_rtc_unset_checkin_fails),
+        cmocka_unit_test(test_token_post_403_rtc),
+        cmocka_unit_test(test_challenge_409_state),
+        cmocka_unit_test(test_token_post_409_state),
+        cmocka_unit_test(test_rtc_unset_checkin_409_state),
         /* REQ-AUTH-004: clock-drift login recovery. */
         cmocka_unit_test(test_drift_401_recovery_success),
         cmocka_unit_test(test_drift_401_recovery_still_401),
         cmocka_unit_test(test_drift_401_optout),
         cmocka_unit_test(test_drift_recovery_budget_composes),
+        cmocka_unit_test(test_drift_checkin_409_state),
+        cmocka_unit_test(test_drift_checkin_fails_keeps_auth_failed),
         /* REQ-AUTH-005: checkin_on_login. */
         cmocka_unit_test(test_checkin_on_login_once),
         cmocka_unit_test(test_checkin_on_login_failure_nonfatal),
@@ -1107,6 +1446,7 @@ int main(void)
         cmocka_unit_test(test_scoped_403_scope_denied),
         cmocka_unit_test(test_auth_and_checkin_compose_once_each),
         cmocka_unit_test(test_unscoped_no_bearer_no_retry),
+        cmocka_unit_test(test_unauthenticated_bindings_no_bearer),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

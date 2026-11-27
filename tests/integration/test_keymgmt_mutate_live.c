@@ -5,7 +5,9 @@
  * verifies: REQ-KEY-005 (create an EHEMTEST ED25519 key with a descr → the
  *           returned kid appears in the listing with that label + descr),
  *           REQ-KEY-004 (delete it → it is gone from the listing; deleting the
- *           same kid again → EHEM_ERR_NOT_FOUND), REQ-TEST-003 (EHEMTEST-prefixed
+ *           same kid again → EHEM_ERR_NOT_FOUND with http_status 404 — fw
+ *           1.3.x), REQ-API-013 (a get of the deleted kid → EHEM_ERR_NOT_FOUND,
+ *           http_status 404 — the 2.0 device table), REQ-TEST-003 (EHEMTEST-prefixed
  *           labels via the shared helper, teardown cleanup that runs pass-or-fail,
  *           a leftover sweep in setup).
  *
@@ -125,8 +127,27 @@ static void test_create_list_delete(void **state)
     }
     ehem_key_page_free(page);
 
-    /* Second delete of the same kid → NOT_FOUND. */
-    assert_int_equal(ehem_key_delete(s->ctx, kid), EHEM_ERR_NOT_FOUND);
+    /* Second delete of the same kid → NOT_FOUND: on firmware 1.3.x "no such
+     * KID" is HTTP 404 (OAS 4707-4710), mapped by the device table.
+     * verifies: REQ-KEY-004 */
+    rc = ehem_key_delete(s->ctx, kid);
+    printf("[test_keymgmt_mutate_live] second delete: rc=%s http=%ld\n",
+           ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status);
+    assert_int_equal(rc, EHEM_ERR_NOT_FOUND);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 404);
+
+    /* A get of the deleted kid → NOT_FOUND / 404 (OAS 4627).
+     * verifies: REQ-API-013 */
+    {
+        ehem_key_details *d = NULL;
+        rc = ehem_key_get(s->ctx, kid, &d);
+        printf("[test_keymgmt_mutate_live] get of the deleted kid: rc=%s "
+               "http=%ld\n", ehem_rc_str(rc),
+               ehem_last_error(s->ctx)->http_status);
+        assert_int_equal(rc, EHEM_ERR_NOT_FOUND);
+        assert_null(d);
+        assert_int_equal(ehem_last_error(s->ctx)->http_status, 404);
+    }
 }
 
 int main(void)

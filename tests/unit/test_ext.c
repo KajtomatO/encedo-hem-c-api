@@ -7,14 +7,20 @@
  *           validated client-side as standard-base64-of-32-bytes with no
  *           network I/O, required response fields → typed structs, missing
  *           fields → PROTOCOL, 403 → SCOPE_DENIED, 406 on validate →
- *           EHEM_ERR_DEVICE naming slots-full/dedup, 409 → DEVICE, frees
+ *           EHEM_ERR_DEVICE naming slots-full/dedup, 409 → STATE, frees
  *           NULL-safe),
  *           REQ-AUTH-007 (request/token: UNAUTHENTICATED wire shape — no
  *           Authorization header, no login exchange; scope/ctx/note bounds
  *           pre-validated EHEM_ERR_ARG; RTC-403 → exactly one check-in +
  *           retry honoring no_auto_checkin; 401/406 on token →
  *           EHEM_ERR_AUTH_FAILED with distinguishing detail; issued token
- *           returned verbatim)
+ *           returned verbatim),
+ *           REQ-AUTH-003 + REQ-API-013 (2.0 auth rows: a standing 403 on
+ *           ext/request and ext/token → EHEM_ERR_DEVICE "device RTC not set",
+ *           also with no_auto_checkin; the pairing trio's 403 →
+ *           EHEM_ERR_SCOPE_DENIED naming the declared scope; 409 → STATE
+ *           with no check-in leg; a busy 409 met by the RTC recovery's own
+ *           check-in → STATE / 409 once, no loop)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -171,11 +177,17 @@ static void test_init_missing_field_and_403(void **state)
     assert_int_equal(ehem_ext_init(ctx, B64_32, &info), EHEM_ERR_PROTOCOL);
     assert_null(info);
 
-    /* 403 (wrong scope / sub != U) → SCOPE_DENIED via the shared path.
-     * Token is cached from the first exchange — only the binding POST runs. */
+    /* 403 (wrong scope / sub != U) → SCOPE_DENIED via the shared path: the
+     * pairing trio checks no clock, so this is never the RTC row
+     * (verifies: REQ-AUTH-003, REQ-API-013). Token is cached from the first
+     * exchange — only the binding POST runs. */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
     assert_int_equal(ehem_ext_init(ctx, B64_32, &info), EHEM_ERR_SCOPE_DENIED);
     assert_null(info);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'auth:ext:pair'"));
+    assert_null(strstr(ehem_last_error(ctx)->message, "RTC"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -282,9 +294,11 @@ static void test_mac_happy_and_missing(void **state)
     assert_int_equal(ehem_ext_mac(ctx, B64_32, &info), EHEM_ERR_PROTOCOL);
     assert_null(info);
 
-    /* 409 (fls_state / not initialised) → DEVICE. */
+    /* 409 (fls_state / not initialised / busy) → STATE (REQ-API-013). */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
-    assert_int_equal(ehem_ext_mac(ctx, B64_32, &info), EHEM_ERR_DEVICE);
+    assert_int_equal(ehem_ext_mac(ctx, B64_32, &info), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device state"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -417,7 +431,9 @@ static void test_request_rtc_403_recovery(void **state)
     assert_string_equal(fake_transport_request(fake, 4)->path,
                         "/api/auth/ext/request");
 
-    /* A SECOND 403 after recovery is terminal (one check-in per call). */
+    /* A SECOND 403 after recovery is terminal (one check-in per call) and is
+     * the RTC row: EHEM_ERR_DEVICE "device RTC not set"
+     * (verifies: REQ-AUTH-003, REQ-API-013). */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
                                                   CI_CHALLENGE), 0);
@@ -427,9 +443,12 @@ static void test_request_rtc_403_recovery(void **state)
                      0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
     assert_int_equal(ehem_ext_request(ctx, B64_32, "system:config", NULL,
-                                      NULL, &info), EHEM_ERR_SCOPE_DENIED);
+                                      NULL, &info), EHEM_ERR_DEVICE);
     assert_null(info);
     assert_int_equal(fake_transport_request_count(fake), 10);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "device RTC not set"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -450,11 +469,26 @@ static void test_request_403_no_auto_checkin(void **state)
     assert_int_equal(ehem_ctx_create("https://hem.local", &opts, &ctx),
                      EHEM_OK);
 
+    /* Recovery off: the 403 stands at once — the RTC row, EHEM_ERR_DEVICE
+     * (verifies: REQ-AUTH-003, REQ-API-013). */
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
     ehem_ext_request_info *info = NULL;
     assert_int_equal(ehem_ext_request(ctx, B64_32, "s", NULL, NULL, &info),
-                     EHEM_ERR_SCOPE_DENIED);
+                     EHEM_ERR_DEVICE);
     assert_int_equal(fake_transport_request_count(fake), 1);   /* no legs */
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "device RTC not set"));
+
+    /* The same for ext/token. */
+    char *token = NULL;
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(ehem_ext_token(ctx, "reply.j.wt", &token),
+                     EHEM_ERR_DEVICE);
+    assert_null(token);
+    assert_int_equal(fake_transport_request_count(fake), 2);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "device RTC not set"));
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -506,6 +540,142 @@ static void test_token_happy_and_failures(void **state)
     fake_transport_free(fake);
 }
 
+/* ext/token's RTC 403 after its one check-in recovery → DEVICE "device RTC
+ * not set"; a 409 (not initialised / busy) → STATE with no check-in leg.
+ * verifies: REQ-AUTH-003, REQ-API-013 */
+static void test_token_rtc_403_and_409(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_with(fake);
+    char *token = NULL;
+
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CI_CHALLENGE), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CI_VERIFIED), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, CI_OK),
+                     0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(ehem_ext_token(ctx, "reply.j.wt", &token),
+                     EHEM_ERR_DEVICE);
+    assert_null(token);
+    assert_int_equal(fake_transport_request_count(fake), 5);
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/system/checkin");
+    assert_string_equal(fake_transport_request(fake, 4)->path,
+                        "/api/auth/ext/token");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "device RTC not set"));
+
+    /* 409: STATE at once, no check-in, no retry. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(ehem_ext_token(ctx, "reply.j.wt", &token),
+                     EHEM_ERR_STATE);
+    assert_int_equal(fake_transport_request_count(fake), 6);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+
+    /* The same 409 on ext/request. */
+    ehem_ext_request_info *info = NULL;
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "system:config", NULL,
+                                      NULL, &info), EHEM_ERR_STATE);
+    assert_null(info);
+    assert_int_equal(fake_transport_request_count(fake), 7);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* RTC unset AND busy: the ext-login RTC 403's recovery check-in meets 409
+ * (1.3.1 checks busy on check-in too, OAS 157-166) → EHEM_ERR_STATE with the
+ * check-in's status and the RTC cause in the detail; nothing loops. ext/token
+ * keeps it too (its 401 / 406 remap does not touch a 409).
+ * verifies: REQ-API-013, REQ-AUTH-003 */
+static void test_ext_login_checkin_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_with(fake);
+
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    ehem_ext_request_info *info = NULL;
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "system:config", NULL,
+                                      NULL, &info), EHEM_ERR_STATE);
+    assert_null(info);
+    assert_int_equal(fake_transport_request_count(fake), 2);   /* no retry */
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/system/checkin");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "/api/auth/ext/request: HTTP 403 (device RTC not set; "
+                        "automatic check-in failed: /api/system/checkin: HTTP "
+                        "409 (device state: not initialised / already "
+                        "initialised / busy / self-test failure / exists / "
+                        "read-only / repository not ready or full))");
+
+    char *token = NULL;
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    assert_int_equal(ehem_ext_token(ctx, "reply.j.wt", &token),
+                     EHEM_ERR_STATE);
+    assert_null(token);
+    assert_int_equal(fake_transport_request_count(fake), 4);
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        "/api/system/checkin");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "/api/auth/ext/token: HTTP 403 (device RTC not set; "
+                           "automatic check-in failed: /api/system/checkin: "
+                           "HTTP 409"));
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* ext/validate and ext/mac check no clock: their 403 is a scope / role
+ * refusal → SCOPE_DENIED with the declared scope named, never the RTC row
+ * (ext/init: test_init_missing_field_and_403).
+ * verifies: REQ-AUTH-003, REQ-API-013 */
+static void test_pairing_403_scope_denied(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_ext_validate_info *vinfo = NULL;
+    ehem_ext_mac_info *minfo = NULL;
+
+    push_login(fake, "extpair");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(ehem_ext_validate(ctx, B64_32, "h.p.sig", &vinfo),
+                     EHEM_ERR_SCOPE_DENIED);
+    assert_null(vinfo);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'auth:ext:pair'"));
+    assert_int_equal(fake_transport_request_count(fake), 3);   /* no check-in */
+
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
+    assert_int_equal(ehem_ext_mac(ctx, B64_32, &minfo), EHEM_ERR_SCOPE_DENIED);
+    assert_null(minfo);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'auth:ext:pair'"));
+    assert_int_equal(fake_transport_request_count(fake), 4);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 static void test_frees_null_safe(void **state)
 {
     (void)state;
@@ -530,6 +700,9 @@ int main(void)
         cmocka_unit_test(test_request_rtc_403_recovery),
         cmocka_unit_test(test_request_403_no_auto_checkin),
         cmocka_unit_test(test_token_happy_and_failures),
+        cmocka_unit_test(test_token_rtc_403_and_409),
+        cmocka_unit_test(test_ext_login_checkin_409_state),
+        cmocka_unit_test(test_pairing_403_scope_denied),
         cmocka_unit_test(test_frees_null_safe),
     };
     if (ehem_global_init() != EHEM_OK) {

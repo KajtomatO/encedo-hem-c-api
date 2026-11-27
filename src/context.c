@@ -39,6 +39,8 @@ const char *ehem_rc_str(ehem_rc rc)
     case EHEM_ERR_NOMEM:         return "EHEM_ERR_NOMEM";
     case EHEM_ERR_UNSUPPORTED:   return "EHEM_ERR_UNSUPPORTED";
     case EHEM_ERR_BACKEND_MISMATCH: return "EHEM_ERR_BACKEND_MISMATCH";
+    case EHEM_ERR_STATE:         return "EHEM_ERR_STATE";
+    case EHEM_ERR_VERIFY_FAILED: return "EHEM_ERR_VERIFY_FAILED";
     }
     /* Out-of-range value (never for a valid ehem_rc). */
     return "EHEM_ERR_UNKNOWN";

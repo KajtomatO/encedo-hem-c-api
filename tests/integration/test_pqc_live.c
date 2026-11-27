@@ -11,7 +11,11 @@
  *           REQ-OPS-008 (live: MLDSA65 sign → 3309B sig + alg "MLDSA65" →
  *           device verify EHEM_OK; ctx round-trip + cross-ctx verify
  *           fails; MLDSA44 round-trip with 2420B sig; PROBE: the HTTP
- *           status of an invalid-signature verify is recorded)
+ *           status of an invalid-signature verify is recorded),
+ *           REQ-NET-007 (live: an ML-DSA-87 EHEMTEST key signs a 2048-B
+ *           message; verifying that valid signature over that message is a
+ *           ~8.9 KB JSON body → EHEM_ERR_ARG with http_status 0 — refused by
+ *           the SDK before the device is contacted)
  *
  * PUBLIC API only, but uses the longer-timeout context helper (ML-DSA
  * keygen is slow). EHEMTEST hygiene per REQ-TEST-003.
@@ -195,6 +199,49 @@ static void test_mldsa_roundtrips_ctx_and_status_probe(void **state)
     ehem_mldsa_signature_free(sig);
 }
 
+/* -------------------------------------------------------------------------- */
+/* The device body limit (REQ-NET-007)                                         */
+/* -------------------------------------------------------------------------- */
+
+/* verifies: REQ-NET-007 */
+static void test_mldsa87_long_verify_refused_locally(void **state)
+{
+    pqc_state *s = *state;
+    char kid87[EHEM_KID_HEX_SIZE];
+    ehem_mldsa_signature *sig = NULL;
+    uint8_t *msg = malloc(2048);
+    size_t i;
+    ehem_rc rc;
+
+    assert_non_null(msg);
+    for (i = 0; i < 2048; i++) {
+        msg[i] = (uint8_t)(i * 7u + 3u);
+    }
+    create_key(s, "MLDSA87", kid87);
+    /* The sign body (~2.8 KB) fits the device limit; the signature is the
+     * full ML-DSA-87 size. */
+    assert_int_equal(ehem_mldsa_sign(s->ctx, kid87, msg, 2048, NULL, 0, &sig),
+                     EHEM_OK);
+    assert_string_equal(sig->alg, "MLDSA87");
+    assert_int_equal((int)sig->sig_len, 4627);
+
+    /* Its verify body (6172 + 2732 base64 chars + framing) exceeds 7300 B:
+     * the SDK refuses it locally — ARG, http_status 0 (no device status). */
+    rc = ehem_mldsa_verify(s->ctx, kid87, msg, 2048, NULL, 0,
+                           sig->sig, sig->sig_len);
+    printf("[test_pqc_live] ML-DSA-87 verify of a 2048-B message: rc=%s "
+           "http=%ld (%s)\n", ehem_rc_str(rc),
+           ehem_last_error(s->ctx)->http_status,
+           ehem_last_error(s->ctx)->message);
+    assert_int_equal(rc, EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 0);
+    assert_non_null(strstr(ehem_last_error(s->ctx)->message,
+                           "exceeds the device limit of 7300 B"));
+
+    ehem_mldsa_signature_free(sig);
+    free(msg);
+}
+
 int main(void)
 {
     ehem_require_test_url();
@@ -206,6 +253,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_mlkem_roundtrips_and_alg_probe),
         cmocka_unit_test(test_mldsa_roundtrips_ctx_and_status_probe),
+        cmocka_unit_test(test_mldsa87_long_verify_refused_locally),
     };
     if (ehem_global_init() != EHEM_OK) {
         return 1;
