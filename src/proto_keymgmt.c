@@ -653,44 +653,110 @@ ehem_rc ehem_key_delete(ehem_ctx *ctx, const char *kid)
 /* update (REQ-KEY-007)                                                       */
 /* -------------------------------------------------------------------------- */
 
+/*
+ * The pre-validation of ehem_key_update (REQ-KEY-007 rev 3, decisions D8 /
+ * D16): every request the device would refuse with 400 for its shape — and
+ * the one it cannot express, "change nothing" — is refused locally with
+ * EHEM_ERR_ARG and its own detail, before any I/O:
+ *   - kid not 32 hex (OAS 1.3.1 11519-11522);
+ *   - descr_op outside the enum;
+ *   - KEEP / REMOVE with a descr (the call would silently drop it);
+ *   - SET without a descr (a 0-length SET would read as REMOVE on the wire)
+ *     or outside the shared descr policy (check_descr: > 128 B, "EXTAID");
+ *   - label NULL with KEEP — neither field, the device's 400 (OAS 4894,
+ *     api_keymgmt.c:1612-1617);
+ *   - a given label outside the shared label policy (check_label).
+ * The detail was cleared by the caller, so a refusal never shows the previous
+ * call's status.
+ *
+ * implements: REQ-KEY-007 (the ARG rules)
+ */
+static ehem_rc update_args_ok(ehem_ctx *ctx, const char *kid,
+                              const char *label, ehem_key_descr_op descr_op,
+                              const uint8_t *descr, size_t descr_len)
+{
+    if (kid == NULL || !ehem_proto_is_kid_hex(kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "keymgmt/update: kid must be exactly 32 hex chars");
+    }
+    switch (descr_op) {
+    case EHEM_KEY_DESCR_KEEP:
+    case EHEM_KEY_DESCR_REMOVE:
+        if (descr != NULL || descr_len != 0) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "keymgmt/update: descr must be NULL / 0 with "
+                                 "EHEM_KEY_DESCR_KEEP or _REMOVE (use "
+                                 "EHEM_KEY_DESCR_SET to replace it)");
+        }
+        break;
+    case EHEM_KEY_DESCR_SET:
+        if (descr == NULL || descr_len == 0) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "keymgmt/update: EHEM_KEY_DESCR_SET needs a "
+                                 "descr of 1..128 bytes (EHEM_KEY_DESCR_REMOVE "
+                                 "removes it)");
+        }
+        if (check_descr(ctx, "keymgmt/update", descr, descr_len) != EHEM_OK) {
+            return EHEM_ERR_ARG;
+        }
+        break;
+    default:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "keymgmt/update: descr_op must be "
+                             "EHEM_KEY_DESCR_KEEP, _SET or _REMOVE");
+    }
+    if (label == NULL) {
+        if (descr_op == EHEM_KEY_DESCR_KEEP) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "keymgmt/update: nothing to change (label "
+                                 "NULL with EHEM_KEY_DESCR_KEEP)");
+        }
+        return EHEM_OK;
+    }
+    return check_label(ctx, "keymgmt/update", label);
+}
+
 ehem_rc ehem_key_update(ehem_ctx *ctx, const char *kid, const char *label,
+                        ehem_key_descr_op descr_op,
                         const uint8_t *descr, size_t descr_len)
 {
     ehem_json *body_obj;
     char *body;
     char *resp = NULL;
+    long status = 0;
+    bool ok;
     ehem_rc rc;
 
-    if (ctx == NULL || kid == NULL || label == NULL) {
+    if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
+    /* Cleared before every other check (the header's http_status 0). */
     ehem_ctx_clear_error(ctx);
-    if (!ehem_proto_is_kid_hex(kid)) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "keymgmt/update: kid must be exactly 32 hex chars");
-    }
-    /* label is REQUIRED by the firmware parse (a descr-only update is a device
-     * 400 — fw v1.2.2 api_post_keymgmt_update; REQ-KEY-007). Conversely, an
-     * omitted descr does NOT mean "keep": the firmware rewrites the whole
-     * metadata record, so a label-only update CLEARS the stored DESCR
-     * (live-proven 2026-07-18; the doc's "left untouched" note is wrong —
-     * device > doc, recorded in REQ-KEY-007). */
-    rc = check_label(ctx, "keymgmt/update", label);
-    if (rc == EHEM_OK) {
-        rc = check_descr(ctx, "keymgmt/update", descr, descr_len);
-    }
+    rc = update_args_ok(ctx, kid, label, descr_op, descr, descr_len);
     if (rc != EHEM_OK) {
         return rc;
     }
 
+    /* Body {kid[,label][,descr]} in that order, each field on its own
+     * (firmware 1.3.x, DEV-519 — OAS 1.3.1 4891-4896; api_keymgmt.c:1600-1678):
+     * an absent label / descr is kept by the device; SET sends the std base64
+     * of the bytes, REMOVE the empty string (through ehem_json_add_string —
+     * add_b64_field is not used for a zero length), KEEP no member.
+     * implements: REQ-KEY-007 */
     body_obj = ehem_json_new_object();
     if (body_obj == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
-    if (!ehem_json_add_string(body_obj, "kid", kid) ||
-        !ehem_json_add_string(body_obj, "label", label) ||
-        (descr != NULL && descr_len > 0 &&
-         !add_b64_field(body_obj, "descr", descr, descr_len))) {
+    ok = ehem_json_add_string(body_obj, "kid", kid);
+    if (ok && label != NULL) {
+        ok = ehem_json_add_string(body_obj, "label", label);
+    }
+    if (ok && descr_op == EHEM_KEY_DESCR_SET) {
+        ok = add_b64_field(body_obj, "descr", descr, descr_len);
+    } else if (ok && descr_op == EHEM_KEY_DESCR_REMOVE) {
+        ok = ehem_json_add_string(body_obj, "descr", "");
+    }
+    if (!ok) {
         ehem_json_free(body_obj);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
@@ -700,24 +766,30 @@ ehem_rc ehem_key_update(ehem_ctx *ctx, const char *kid, const char *label,
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
 
-    rc = ehem_proto_request_raw(ctx, EHEM_HTTP_POST, "/api/keymgmt/update",
-                                body, KEYMGMT_UPD_SCOPE, EHEM_TLS_REQ_DEFAULT,
-                                &resp);
+    /* Success is an empty 2xx (REQ-KEY-007; the device answers an empty 200,
+     * OAS 1.3.1 4959-4960), read through the empty-2xx variant: EHEM_OK means
+     * the update route's OWN reply was a 2xx — an empty or token-less 200 met
+     * by the bearer acquisition stays the login's EHEM_ERR_PROTOCOL (the 1.x
+     * reading of any PROTOCOL / http_status 200 as success could report an
+     * update that was never sent). A body is tolerated, as in 1.x.
+     * `status` (the route's 2xx) is not needed beyond that.
+     * implements: REQ-KEY-007 (empty-2xx success) */
+    rc = ehem_proto_request_any_2xx(ctx, EHEM_HTTP_POST, "/api/keymgmt/update",
+                                    body, KEYMGMT_UPD_SCOPE,
+                                    EHEM_TLS_REQ_DEFAULT, &resp, &status);
     ehem_json_string_free(body);
-    if (rc == EHEM_OK) {
-        free(resp);                 /* doc: empty 200; tolerate a body anyway */
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
+    if (rc != EHEM_OK) {
+        /* The device table decides (REQ-API-013), no remap: 400 → ARG, 404
+         * (no record with this kid) → NOT_FOUND, 406 (storage failure) →
+         * DEVICE, 409 (FLS / busy / not initialised / repository not ready
+         * or full, a GENERIC_DER system record, a descr on an EXTAID pairing
+         * record — OAS 4906-4915, 4989-4995) → STATE; 401 / 403 per
+         * REQ-AUTH-003. implements: REQ-KEY-007 (the 1.3.1 statuses) */
+        return rc;
     }
-    /* Success is an EMPTY 200 (return_http_simple with no body), which the
-     * shared path reports as PROTOCOL+200 — same convention as delete/reboot. */
-    if (rc == EHEM_ERR_PROTOCOL && ehem_last_error(ctx)->http_status == 200) {
-        ehem_ctx_clear_error(ctx);
-        return EHEM_OK;
-    }
-    /* The device table decides (REQ-API-013): 404 → NOT_FOUND, 406 (storage
-     * failure) → DEVICE, 409 → STATE, 400 → ARG. */
-    return rc;
+    free(resp);
+    ehem_ctx_clear_error(ctx);
+    return EHEM_OK;
 }
 
 /* -------------------------------------------------------------------------- */

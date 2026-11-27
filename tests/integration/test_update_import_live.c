@@ -2,11 +2,14 @@
  * test_update_import_live.c — live keymgmt update + import against the
  * configured live HEM (EHEM_TEST_URL).
  *
- * verifies: REQ-KEY-007 (live: create → update label+descr → get/list/search
- *           reflect it; a label-only update CLEARS the stored descr —
- *           whole-record rewrite, device > doc, pinned; PROBE: unknown-kid
- *           status [406 confirmed]; PROBE: descr-only body → 400, the
- *           label-required firmware rule the SDK mirrors),
+ * verifies: REQ-KEY-007 (live, firmware 1.3.x — each field on its own: a
+ *           key created with a descr → a label-only update keeps the descr
+ *           in get and list; a descr-only SET keeps the label and replaces
+ *           the descr — a search by the new prefix finds the key; REMOVE
+ *           clears it; `updated` moves on, `created` stays; an unknown kid →
+ *           EHEM_ERR_NOT_FOUND / 404; a descr-only update through the public
+ *           API → OK; neither field → the local EHEM_ERR_ARG, the device's
+ *           own answer to a raw {kid} body being 400),
  *           REQ-KEY-008 (live, firmware 1.3.x: import a shim-generated X25519
  *           public key → byte-identical get readback → ehem_ecdh via ext_kid
  *           against a device key created with mode ECDH_RAW matches the
@@ -23,8 +26,9 @@
  *           409))
  *
  * Links the STATIC lib + internal headers (ehem_test_support) for the
- * crypto-shim X25519 and — in the label-required probe — the internal request
- * path (the public API cannot emit a label-less update body by design).
+ * crypto-shim X25519, the internal portable sleep (the roundtrip's clock
+ * wait) and — in the label-required probe — the internal request path (the
+ * public API refuses an update body with neither field by design).
  * EHEMTEST key hygiene per REQ-TEST-003.
  */
 #include <stdarg.h>
@@ -108,85 +112,233 @@ static void find_key_meta(ehem_ctx *ctx, const char *kid, char *label_out,
 }
 
 /* -------------------------------------------------------------------------- */
-/* REQ-KEY-007: update round-trip                                             */
+/* REQ-KEY-007: update field by field (firmware 1.3.x, DEV-519)               */
 /* -------------------------------------------------------------------------- */
 
+/* Read `kid` with ehem_key_get (caller frees). */
+static ehem_key_details *get_rec(ehem_ctx *ctx, const char *kid)
+{
+    ehem_key_details *d = NULL;
+    assert_int_equal(ehem_key_get(ctx, kid, &d), EHEM_OK);
+    assert_non_null(d);
+    return d;
+}
+
+/* Wait until the wall clock is at least 2 s past `since`, so a device
+ * timestamp taken after it is strictly later than one taken before (the
+ * device keeps whole seconds). Sleeps in 100 ms steps through the SDK's
+ * internal portable sleep (ehem_proto_sleep_ms, proto_common.h — this file
+ * links the static library already), no device traffic. */
+static void wait_clock_past(time_t since)
+{
+    while (difftime(time(NULL), since) < 2.0) {
+        ehem_proto_sleep_ms(100);
+    }
+}
+
+/* One full list walk: the positions of `kid` and `other` in the list order
+ * (-1 when absent) and the envelope's deleted-record count. */
+static void list_scan(ehem_ctx *ctx, const char *kid, const char *other,
+                      long *at, long *at_other, int64_t *deleted)
+{
+    ehem_key_page *page = NULL;
+    size_t i;
+
+    *at = -1;
+    *at_other = -1;
+    assert_int_equal(ehem_key_list_all(ctx, 0, &page), EHEM_OK);
+    for (i = 0; i < page->listed; i++) {
+        if (strcmp(page->entries[i].kid, kid) == 0) {
+            *at = (long)i;
+        } else if (strcmp(page->entries[i].kid, other) == 0) {
+            *at_other = (long)i;
+        }
+    }
+    *deleted = page->deleted;
+    ehem_key_page_free(page);
+}
+
+/* Whether a prefix search for `prefix` lists `kid`. */
+static int search_finds(ehem_ctx *ctx, const uint8_t *prefix, size_t len,
+                        const char *kid)
+{
+    ehem_key_search_params sp;
+    ehem_key_page *hits = NULL;
+    size_t i;
+    int found = 0;
+
+    memset(&sp, 0, sizeof sp);
+    sp.pattern = prefix;
+    sp.pattern_len = len;
+    sp.match = EHEM_KEY_SEARCH_PREFIX;
+    assert_int_equal(ehem_key_search_all(ctx, &sp, &hits), EHEM_OK);
+    for (i = 0; i < hits->listed; i++) {
+        if (strcmp(hits->entries[i].kid, kid) == 0) {
+            found = 1;
+        }
+    }
+    ehem_key_page_free(hits);
+    return found;
+}
+
+/* Each field on its own (OAS 1.3.1 478-483, 4889-4896): a key created with a
+ * 12-byte descr → a label-only update keeps the descr (get and list); a
+ * SET-only update keeps the label and replaces the descr (a search by the
+ * new prefix finds the key, the old prefix no longer does); REMOVE clears it
+ * (get returns none, list too); `updated` moves on, `created` stays. The
+ * update rewrites the record — the old copy is wiped, so the list's deleted
+ * count grows (OAS 4898-4900). Its list position is only printed: firmware
+ * 1.3.1 appends the new copy (it lists after a key created later), the
+ * virtual HEM keeps the position (docs/FW-1.3.1-DIFFERENCES.md; the physical
+ * validation settles it — REQ-TEST-009, no pin on a target's quirk).
+ * verifies: REQ-KEY-007 */
 static void test_update_roundtrip(void **state)
 {
     ui_state *s = *state;
     ehem_key_create_params cp;
-    char kid[EHEM_KID_HEX_SIZE];
-    char label1[32], label2[40];
-    static const uint8_t descr1[] = "M7-UPD-PROBE";
-    uint8_t got_descr[64];
+    ehem_key_details *d;
+    char kid[EHEM_KID_HEX_SIZE], kid_later[EHEM_KID_HEX_SIZE];
+    char label1[32], label2[40], label_later[32];
+    static const uint8_t descr1[] = "M14-UPD-KEEP";   /* 12 bytes */
+    static const uint8_t descr2[] = "M14-UPD-SET2";
+    uint8_t got_descr[EHEM_KEY_DESCR_MAX];
     size_t got_descr_len = 0;
     char got[64];
-    ehem_key_page *hits = NULL;
+    int64_t created0, updated0, updated1, deleted0, deleted1;
+    long at0, at_later0, at1, at_later1;
 
     memset(&cp, 0, sizeof cp);
     ehem_test_label(label1, sizeof label1);
     cp.type = "ED25519";
     cp.label = label1;
+    cp.descr = descr1;
+    cp.descr_len = sizeof descr1 - 1;
     assert_int_equal(ehem_key_create(s->ctx, &cp, kid), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 
-    /* Rename (still EHEMTEST-prefixed per REQ-TEST-003) + set descr. */
-    snprintf(label2, sizeof label2, "%s-upd", label1);
-    assert_true(strlen(label2) <= 32);
-    assert_int_equal(ehem_key_update(s->ctx, kid, label2,
-                                     descr1, sizeof descr1 - 1), EHEM_OK);
+    d = get_rec(s->ctx, kid);
+    assert_string_equal(d->label, label1);
+    assert_int_equal((int)d->descr_len, 12);
+    created0 = d->created;
+    updated0 = d->updated;
+    printf("[test_update_roundtrip] created %lld, updated %lld after create\n",
+           (long long)created0, (long long)updated0);
+    assert_true(created0 > 0);
+    ehem_key_details_free(d);
 
-    /* list reflects the new label AND the new descr. */
+    /* A second key, stored after ours. */
+    memset(&cp, 0, sizeof cp);
+    ehem_test_label(label_later, sizeof label_later);
+    cp.type = "AES128";
+    cp.label = label_later;
+    assert_int_equal(ehem_key_create(s->ctx, &cp, kid_later), EHEM_OK);
+    ehem_test_track(&s->reg, kid_later);
+    list_scan(s->ctx, kid, kid_later, &at0, &at_later0, &deleted0);
+    assert_true(at0 >= 0);
+    assert_true(at_later0 > at0);
+    wait_clock_past(time(NULL));
+
+    /* 1. label only (EHEM_KEY_DESCR_KEEP): the new label, the descr kept —
+     * in get and in list (rename stays EHEMTEST-prefixed, REQ-TEST-003). */
+    snprintf(label2, sizeof label2, "%s-upd", label1);
+    assert_int_equal(ehem_key_update(s->ctx, kid, label2, EHEM_KEY_DESCR_KEEP,
+                                     NULL, 0), EHEM_OK);
+    d = get_rec(s->ctx, kid);
+    assert_string_equal(d->label, label2);
+    assert_non_null(d->descr);
+    assert_int_equal((int)d->descr_len, 12);
+    assert_memory_equal(d->descr, descr1, 12);
+    assert_int_equal(d->created, created0);
+    updated1 = d->updated;
+    printf("[test_update_roundtrip] label-only: label renamed, descr kept "
+           "(%d B), created %lld, updated %lld\n", (int)d->descr_len,
+           (long long)d->created, (long long)updated1);
+    assert_true(updated1 > updated0);
+    ehem_key_details_free(d);
     find_key_meta(s->ctx, kid, got, got_descr, &got_descr_len);
     assert_string_equal(got, label2);
-    assert_int_equal((int)got_descr_len, (int)(sizeof descr1 - 1));
-    assert_memory_equal(got_descr, descr1, sizeof descr1 - 1);
+    assert_int_equal((int)got_descr_len, 12);
+    assert_memory_equal(got_descr, descr1, 12);
+    /* the record was rewritten: the old copy wiped (deleted grows); the
+     * position is printed, not pinned (see above) */
+    list_scan(s->ctx, kid, kid_later, &at1, &at_later1, &deleted1);
+    printf("[test_update_roundtrip] list position before / after the update: "
+           "ours %ld / %ld, the later key %ld / %ld (%s); deleted %lld -> "
+           "%lld\n", at0, at1, at_later0, at_later1,
+           at1 > at_later1 ? "moved to the end" : "kept its position",
+           (long long)deleted0, (long long)deleted1);
+    assert_true(at1 >= 0);
+    assert_true(at_later1 >= 0);
+    assert_true(deleted1 >= deleted0 + 1);
 
-    /* search by the new descr prefix finds the key (REQ-KEY-002 interop). */
-    {
-        ehem_key_search_params sp;
-        memset(&sp, 0, sizeof sp);
-        sp.pattern = descr1;
-        sp.pattern_len = 6;
-        sp.match = EHEM_KEY_SEARCH_PREFIX;
-        assert_int_equal(ehem_key_search_all(s->ctx, &sp, &hits), EHEM_OK);
-    }
-    assert_true(hits->listed >= 1);
-    ehem_key_page_free(hits);
+    /* 2. descr only (label NULL, EHEM_KEY_DESCR_SET): the label kept, the
+     * descr replaced; a search by the new prefix finds the key, by the old
+     * one it does not (REQ-KEY-002 interop). */
+    assert_int_equal(ehem_key_update(s->ctx, kid, NULL, EHEM_KEY_DESCR_SET,
+                                     descr2, sizeof descr2 - 1), EHEM_OK);
+    d = get_rec(s->ctx, kid);
+    assert_string_equal(d->label, label2);
+    assert_non_null(d->descr);
+    assert_int_equal((int)d->descr_len, (int)(sizeof descr2 - 1));
+    assert_memory_equal(d->descr, descr2, sizeof descr2 - 1);
+    assert_int_equal(d->created, created0);
+    assert_true(d->updated >= updated1);
+    ehem_key_details_free(d);
+    assert_true(search_finds(s->ctx, descr2, 11, kid));      /* "M14-UPD-SET" */
+    assert_false(search_finds(s->ctx, descr1, 12, kid));
 
-    /* FINDING (2026-07-18, device > doc): a label-only update CLEARS the
-     * stored descr — the firmware rewrites the whole metadata record, so an
-     * omitted descr means EMPTY, not "keep" (the doc's "left untouched" note
-     * is wrong; recorded in REQ-KEY-007 rev2). Pin the real semantics. */
-    assert_int_equal(ehem_key_update(s->ctx, kid, label1, NULL, 0), EHEM_OK);
+    /* 3. REMOVE (label NULL): "descr":"" — get and list carry no descr, the
+     * label stays. */
+    assert_int_equal(ehem_key_update(s->ctx, kid, NULL, EHEM_KEY_DESCR_REMOVE,
+                                     NULL, 0), EHEM_OK);
+    d = get_rec(s->ctx, kid);
+    assert_string_equal(d->label, label2);
+    assert_null(d->descr);
+    assert_int_equal((int)d->descr_len, 0);
+    assert_int_equal(d->created, created0);
+    ehem_key_details_free(d);
     got_descr_len = 99;
     find_key_meta(s->ctx, kid, got, got_descr, &got_descr_len);
-    assert_string_equal(got, label1);
-    assert_int_equal((int)got_descr_len, 0);   /* descr wiped by the rewrite */
+    assert_string_equal(got, label2);
+    assert_int_equal((int)got_descr_len, 0);
+    printf("[test_update_roundtrip] descr-only SET kept the label; REMOVE "
+           "cleared the descr\n");
 }
 
-/* PROBE (REQ-KEY-007 open criterion): a well-formed kid the device does not
- * hold — doc says 406 → SDK NOT_FOUND. */
+/* A well-formed kid the device does not hold → 404 (OAS 1.3.1 4977-4980;
+ * firmware 1.2.2 answered 406) → EHEM_ERR_NOT_FOUND, for a rename and for a
+ * descr removal alike.
+ * verifies: REQ-KEY-007, REQ-API-013 */
 static void test_update_unknown_kid_probe(void **state)
 {
     ui_state *s = *state;
     ehem_rc rc = ehem_key_update(s->ctx, "00112233445566778899aabbccddeeff",
-                                 "EHEMTEST-nope", NULL, 0);
+                                 "EHEMTEST-nope", EHEM_KEY_DESCR_KEEP, NULL, 0);
     printf("[probe] update unknown kid: rc=%s http=%ld\n",
            ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status);
     assert_int_equal(rc, EHEM_ERR_NOT_FOUND);
-    assert_int_equal(ehem_last_error(s->ctx)->http_status, 406);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 404);
+    rc = ehem_key_update(s->ctx, "00112233445566778899aabbccddeeff", NULL,
+                         EHEM_KEY_DESCR_REMOVE, NULL, 0);
+    assert_int_equal(rc, EHEM_ERR_NOT_FOUND);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 404);
 }
 
-/* PROBE (REQ-KEY-007 open criterion): a descr-only update body (no label) is
- * a firmware parse 400 — driven through the internal request path because the
- * public API refuses to build such a body. */
+/* A descr-only update (no label member — a firmware 1.2.2 400) is accepted
+ * by 1.3.x through the public API: OK, the label kept, the descr set. A
+ * request with neither field is refused locally (label NULL + KEEP →
+ * EHEM_ERR_ARG, http_status 0) — the device's own answer to such a body,
+ * sent raw through the internal request path, is 400 (OAS 1.3.1 4894), which
+ * is why the SDK refuses it first (decision D8).
+ * verifies: REQ-KEY-007 */
 static void test_update_label_required_probe(void **state)
 {
     ui_state *s = *state;
     ehem_key_create_params cp;
+    ehem_key_details *d;
     char kid[EHEM_KID_HEX_SIZE];
     char label[32], body[128];
+    static const uint8_t descr[] = {0x01, 0x02, 0x03};
     char *resp = NULL;
     ehem_rc rc;
 
@@ -197,15 +349,38 @@ static void test_update_label_required_probe(void **state)
     assert_int_equal(ehem_key_create(s->ctx, &cp, kid), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 
-    snprintf(body, sizeof body, "{\"kid\":\"%s\",\"descr\":\"AQID\"}", kid);
+    rc = ehem_key_update(s->ctx, kid, NULL, EHEM_KEY_DESCR_SET, descr,
+                         sizeof descr);
+    printf("[probe] descr-only update: rc=%s http=%ld\n", ehem_rc_str(rc),
+           ehem_last_error(s->ctx)->http_status);
+    assert_int_equal(rc, EHEM_OK);
+    d = get_rec(s->ctx, kid);
+    assert_string_equal(d->label, label);
+    assert_int_equal((int)d->descr_len, (int)sizeof descr);
+    assert_memory_equal(d->descr, descr, sizeof descr);
+    ehem_key_details_free(d);
+
+    /* Neither field: local refusal, nothing sent. */
+    assert_int_equal(ehem_key_update(s->ctx, kid, NULL, EHEM_KEY_DESCR_KEEP,
+                                     NULL, 0), EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(s->ctx)->http_status, 0);
+
+    /* ... and the device's answer to the raw {kid} body. */
+    snprintf(body, sizeof body, "{\"kid\":\"%s\"}", kid);
     rc = ehem_proto_request_raw(s->ctx, EHEM_HTTP_POST, "/api/keymgmt/update",
                                 body, "keymgmt:upd", EHEM_TLS_REQ_DEFAULT,
                                 &resp);
-    printf("[probe] update without label: rc=%s http=%ld\n",
+    printf("[probe] raw update with neither field: rc=%s http=%ld\n",
            ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status);
     free(resp);
-    assert_int_equal(rc, EHEM_ERR_DEVICE);
+    assert_int_equal(rc, EHEM_ERR_ARG);
     assert_int_equal(ehem_last_error(s->ctx)->http_status, 400);
+
+    /* nothing was written by the refusals */
+    d = get_rec(s->ctx, kid);
+    assert_string_equal(d->label, label);
+    assert_int_equal((int)d->descr_len, (int)sizeof descr);
+    ehem_key_details_free(d);
 }
 
 /* -------------------------------------------------------------------------- */

@@ -17,6 +17,10 @@
  *           already-paired detail and no second key; mac verifies locally
  *           against HMAC-SHA256(nonce, ECDH(ephemeral, EIDkey)); code /
  *           nonce / mac / eid are standard base64 with padding),
+ *           REQ-KEY-007 (keymgmt/update on the pairing record: a rename to
+ *           another EHEMTEST label → EHEM_OK; a descr SET, a REMOVE and a
+ *           label + SET → EHEM_ERR_STATE / 409 with nothing written — get
+ *           shows the new label and the unchanged EXTAID + pid descr),
  *           REQ-TEST-006 (the simulated-authenticator cycle runs unattended
  *           with zero broker traffic; EHEMTEST-labeled, tracked, cleaned)
  *
@@ -251,6 +255,64 @@ static void test_pair_validate_mac_cycle(void **state)
         assert_int_equal(count_extaid(val->kid, pid_src.pub, pid2.pub,
                                       &with_pid2), extaid_before);
         assert_int_equal(with_pid2, 0);
+    }
+
+    /* --- keymgmt/update on the pairing record (REQ-KEY-007) --------------- */
+    /* A pairing record (descr "EXTAID" + pid) takes a new label, but any
+     * descr in the request — a new one, "" (REMOVE), with or without a label
+     * — is 409 → EHEM_ERR_STATE, and the record is read first, so nothing is
+     * written (OAS 1.3.1 4911-4915, 4989-4995; api_keymgmt.c:1661-1668,
+     * DEV-519). Runs after the label / descr / dedup pins above, which check
+     * what validate stored; the rename keeps the EHEMTEST prefix (REQ-TEST-003)
+     * and the record stays tracked for the teardown's delete.
+     * verifies: REQ-KEY-007 */
+    {
+        static const uint8_t other_descr[] = "EHEMTEST-descr";
+        char renamed[48];
+        ehem_rc urc;
+
+        snprintf(renamed, sizeof renamed, "%s-renamed", SIM_LABEL);
+        urc = ehem_key_update(g_ctx, val->kid, renamed, EHEM_KEY_DESCR_KEEP,
+                              NULL, 0);
+        printf("[test_ext_pair_live] rename of the pairing record: %s, HTTP "
+               "%ld\n", ehem_rc_str(urc), ehem_last_error(g_ctx)->http_status);
+        assert_int_equal(urc, EHEM_OK);
+
+        urc = ehem_key_update(g_ctx, val->kid, NULL, EHEM_KEY_DESCR_SET,
+                              other_descr, sizeof other_descr - 1);
+        printf("[test_ext_pair_live] descr SET on the pairing record: %s, "
+               "HTTP %ld\n", ehem_rc_str(urc),
+               ehem_last_error(g_ctx)->http_status);
+        assert_int_equal(urc, EHEM_ERR_STATE);
+        assert_int_equal(ehem_last_error(g_ctx)->http_status, 409);
+
+        urc = ehem_key_update(g_ctx, val->kid, NULL, EHEM_KEY_DESCR_REMOVE,
+                              NULL, 0);
+        printf("[test_ext_pair_live] descr REMOVE on the pairing record: %s, "
+               "HTTP %ld\n", ehem_rc_str(urc),
+               ehem_last_error(g_ctx)->http_status);
+        assert_int_equal(urc, EHEM_ERR_STATE);
+        assert_int_equal(ehem_last_error(g_ctx)->http_status, 409);
+
+        /* a label WITH a descr: refused as a whole — the label not taken */
+        urc = ehem_key_update(g_ctx, val->kid, SIM_LABEL, EHEM_KEY_DESCR_SET,
+                              other_descr, sizeof other_descr - 1);
+        assert_int_equal(urc, EHEM_ERR_STATE);
+        assert_int_equal(ehem_last_error(g_ctx)->http_status, 409);
+
+        /* the record: the new label, the pairing descr and key unchanged */
+        det = NULL;
+        assert_int_equal(ehem_key_get(g_ctx, val->kid, &det), EHEM_OK);
+        assert_non_null(det->label);
+        assert_string_equal(det->label, renamed);
+        assert_non_null(det->descr);
+        assert_int_equal(det->descr_len, 6 + 32);
+        assert_memory_equal(det->descr, "EXTAID", 6);
+        assert_memory_equal(det->descr + 6, pid_src.pub, 32);
+        assert_int_equal(det->pubkey_len, 32);
+        assert_memory_equal(det->pubkey, identity.pub, 32);
+        ehem_key_details_free(det);
+        det = NULL;
     }
 
     /* --- mac: liveness proof verified locally ----------------------------- */

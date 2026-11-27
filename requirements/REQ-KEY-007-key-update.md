@@ -90,35 +90,111 @@ encedo-hem-tool's `keys update` (its REQ-TOOL-011 re-sends the descr,
 which is no longer needed); the 2.0 migration notes list it (REQ-API-012).
 
 **Acceptance criteria:**
-- [ ] Rev 3, unit (fake transport): byte-exact bodies — label only →
+- [x] Rev 3, unit (fake transport): byte-exact bodies — label only →
       `{"kid":…,"label":…}`; label + SET → `{"kid":…,"label":…,"descr":"AQID"}`;
       SET only → `{"kid":…,"descr":"AQID"}`; REMOVE only →
       `{"kid":…,"descr":""}`; label + REMOVE → `{"kid":…,"label":…,"descr":""}`;
       empty 200 → `EHEM_OK`; scope `keymgmt:upd` declared.
-- [ ] Rev 3, unit: every pre-validation case above → `EHEM_ERR_ARG` with
+      — 2026-11-27 (STEP-M14-110): tests/unit/test_keymgmt.c
+      `test_update_label_only` (body exactly `{"kid":…,"label":"new name"}`,
+      empty 200 → OK with `http_status` 0, token scope `keymgmt:upd`),
+      `test_update_label_and_descr` (`{"kid":…,"label":"k","descr":"AQID"}`,
+      a 200 with a body → OK), `test_update_descr_only`
+      (`{"kid":…,"descr":"AQID"}`, no `label` member, scope `keymgmt:upd`),
+      `test_update_descr_remove` (`{"kid":…,"descr":""}` and
+      `{"kid":…,"label":"renamed","descr":""}`); `test_update_success_is_route_2xx`
+      (an empty 2xx of the route's own reply is success, as the statement
+      says: an empty 204 → `EHEM_OK` with a clean detail and the update
+      sent; a token-less login 200 → the login's PROTOCOL with the update
+      never sent). Mutation (scratchpad step-m14-110/mut: REMOVE without the
+      member, a NULL label sent as `""`; step-m14-110/fix/mut: only a 200
+      accepted, the 1.x reading of PROTOCOL / 200 as success): the
+      descr_remove, descr_only and route_2xx cases fail.
+- [x] Rev 3, unit: every pre-validation case above → `EHEM_ERR_ARG` with
       zero transport calls (label NULL + KEEP, a 65-byte label, SET with a
       NULL / empty / 129-byte / `EXTAID…` descr, REMOVE with a descr, an
       out-of-range `descr_op`, a bad kid); a 64-byte label and a 128-byte
       SET reach the device.
-- [ ] Rev 3, unit: 400 → `EHEM_ERR_ARG`, 404 → `EHEM_ERR_NOT_FOUND`, 406 →
+      — 2026-11-27 (STEP-M14-110): `test_update_nothing_arg` (label NULL +
+      KEEP → ARG, `http_status` 0, "nothing to change", 0 requests — no
+      login either); `test_update_arg_guards` (NULL ctx; kid NULL / `xyz` /
+      33 chars; KEEP with a descr, a length or both; REMOVE with a descr or
+      a length; SET with NULL / 0, NULL / 3, a descr / 0; ops 3, -1 and 7;
+      a 65-byte, an empty and a TAB label; a 129-byte, an `EXTAID-x` and an
+      `EXTAID` SET → ARG, `http_status` 0, each its own "keymgmt/update"
+      detail, 0 requests; then a 64-byte label with KEEP and a 64-byte label
+      + 128-byte SET sent byte-exact — the 172-char base64);
+      `test_update_arg_refusal_clears_detail` (after a device 409 every
+      refusal reads `http_status` 0, no payload, its own message, nothing
+      sent — REQ-API-004). Mutation: KEEP accepting a descr, the
+      nothing-to-change check removed, SET without check_descr → the guard
+      cases fail.
+- [x] Rev 3, unit: 400 → `EHEM_ERR_ARG`, 404 → `EHEM_ERR_NOT_FOUND`, 406 →
       `EHEM_ERR_DEVICE`, 409 → `EHEM_ERR_STATE`, 403 →
       `EHEM_ERR_SCOPE_DENIED`, each with `http_status` set.
-- [ ] Rev 3, live on the virtual HEM (`EHEMTEST` key, cleanup per
+      — 2026-11-27 (STEP-M14-110): `test_update_400_arg_403_scope` (400 →
+      ARG / 400 "HTTP 400 (rejected input)", 403 → SCOPE_DENIED / 403
+      naming the declared scope 'keymgmt:upd'),
+      `test_update_404_not_found_406_device` (404 → NOT_FOUND / 404, 406 →
+      DEVICE / 406 with the payload), `test_update_409_state` (a rename of a
+      system record and a SET / REMOVE on a pairing record → STATE / 409
+      "HTTP 409 (device state", one request each — no retry, no extra get).
+- [x] Rev 3, live on the virtual HEM (`EHEMTEST` key, cleanup per
       REQ-TEST-003): create with a descr → a label-only update keeps the
       descr (get and list); a SET-only update keeps the label and replaces
       the descr (a search by the new descr prefix finds the key); REMOVE
       clears the descr (get returns none); `updated` changes and `created`
       stays; an unknown well-formed KID → `EHEM_ERR_NOT_FOUND` with
       http_status 404.
-- [ ] Rev 3, live: on the simulated authenticator's pairing record
+      — 2026-11-27 (STEP-M14-110, `v1.3.1-sim`, alone under the hem.lock
+      14:42:51-14:43:59Z, scratchpad step-m14-110/live/update_import3.log):
+      tests/integration/test_update_import_live.c 5/5 —
+      `test_update_roundtrip` (ED25519 created with the 12-byte descr
+      `M14-UPD-KEEP`; label-only → get and list show the new label and the
+      12-byte descr; `created` unchanged, `updated` 6 s later; the list's
+      `deleted` grew by one — the rewrite; SET-only → get shows the label
+      kept and `M14-UPD-SET2`, a prefix search `M14-UPD-SET` finds the key
+      and `M14-UPD-KEEP` no longer does; REMOVE → get `descr` NULL / 0, list
+      descr_len 0, label kept), `test_update_unknown_kid_probe` (rename and
+      REMOVE of an unknown KID → NOT_FOUND / 404),
+      `test_update_label_required_probe` (a descr-only update → OK, label
+      kept, descr set; label NULL + KEEP → the local ARG / 0; a raw `{kid}`
+      body → the device's 400 → ARG / 400; nothing written). Also green in
+      the full `./dev test it --virtual` run of the step. The record's list
+      position after an update is printed, not pinned (the virtual HEM keeps
+      it, firmware 1.3.1 lists it last — docs/FW-1.3.1-DIFFERENCES.md).
+- [x] Rev 3, live: on the simulated authenticator's pairing record
       (REQ-TEST-006, label `EHEMTEST-extsim…`) a rename to another
       `EHEMTEST` label → `EHEM_OK`, and a SET or REMOVE of its descr →
       `EHEM_ERR_STATE` with http_status 409; the record is deleted by the
       pairing test's cleanup. The `GENERIC_DER` 409 stays unit-only — no
       test touches the module's TLS records (REQ-TEST-003).
-- [ ] Rev 3: the public header documents the three operations, the 409
+      — 2026-11-27 (STEP-M14-110, `v1.3.1-sim`, alone under the hem.lock
+      14:44:06-14:44:20Z, step-m14-110/live/ext_pair2.log):
+      tests/integration/test_ext_pair_live.c `test_pair_validate_mac_cycle`
+      1/1 — after the validate / get / dedup pins, a rename to
+      `EHEMTEST-extsim-renamed` → OK; a descr SET, a REMOVE and a label +
+      SET → STATE / 409 each; a get afterwards: the new label, the 38-byte
+      `EXTAID` + pid descr and the public key unchanged (the refused
+      request's label not applied). The teardown deleted the record: a
+      read-only list right after (14:44:20Z) held the two system records
+      only — no `EHEMTEST`, no `EXTAID` record. The `GENERIC_DER` 409 is
+      `test_update_409_state` (unit).
+- [x] Rev 3: the public header documents the three operations, the 409
       causes and the record move to the end of the list; docs/API-GUIDE.md
       "Migrating from 1.x" names the signature change.
+      — 2026-11-27 (STEP-M14-110): include/ehem/keymgmt.h — the
+      `ehem_key_descr_op` block (KEEP / SET / REMOVE and what each sends),
+      the `ehem_key_update` block (per field, the ARG rules, the status
+      paragraph with both read-only 409 cases, the rewrite: the old copy
+      uses space until a reclaim and firmware 1.3.1 lists the key last — "do
+      not rely on the list order", since the virtual HEM keeps the
+      position); docs/API-GUIDE.md — the keymgmt index row (the enum and its
+      three values), the binding row (an empty 2xx of the route's own
+      reply), and the "Migrating from 1.x" rows `ehem_key_update()`
+      signature and
+      `ehem_key_update()` semantics (an omitted descr now kept, REMOVE, the
+      409 cases, encedo-hem-tool's `keys update`). docs_coverage Passed.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): body carries exactly `{kid, label}` +

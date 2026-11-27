@@ -419,33 +419,69 @@ EHEM_API void ehem_key_details_free(ehem_key_details *details);
  * ========================================================================== */
 
 /*
- * Rewrite a key's LABEL and (optionally) DESCR: POST /api/keymgmt/update
- * (scope "keymgmt:upd"). Does not rotate key material.
+ * What ehem_key_update() does with the stored DESCR — firmware 1.3.x updates
+ * each field on its own (OAS 1.3.1 478-483, 4889-4896):
+ *   - EHEM_KEY_DESCR_KEEP (0) — leave it as stored: no `descr` member is sent
+ *     (`descr` NULL, `descr_len` 0);
+ *   - EHEM_KEY_DESCR_SET — replace it with `descr` / `descr_len` (1..
+ *     EHEM_KEY_DESCR_MAX raw bytes, not starting with the reserved "EXTAID";
+ *     the SDK base64-encodes them);
+ *   - EHEM_KEY_DESCR_REMOVE — remove it: `"descr":""` is sent (`descr` NULL,
+ *     `descr_len` 0).
+ */
+typedef enum ehem_key_descr_op {
+    EHEM_KEY_DESCR_KEEP = 0,
+    EHEM_KEY_DESCR_SET,
+    EHEM_KEY_DESCR_REMOVE
+} ehem_key_descr_op;
+
+/*
+ * Change a key's LABEL and / or DESCR: POST /api/keymgmt/update (scope
+ * "keymgmt:upd"), body {kid[, label][, descr]} in that order. Each field
+ * changes on its own: a non-NULL `label` replaces the stored one (a label
+ * cannot be removed) and a NULL `label` keeps it; `descr_op` keeps, replaces
+ * or removes the DESCR (ehem_key_descr_op above). Does not rotate key
+ * material: the KID, the type, the material and `created` stay, `updated`
+ * becomes the device time.
  *
- * `label` is REQUIRED — the firmware's parse rejects a body without it (400),
- * even for a descr-only intent (fw v1.2.2 api_post_keymgmt_update; the
- * label-or-descr fallback in the handler is dead code). It follows the same
- * 1..EHEM_KEY_LABEL_MAX printable-bytes policy as create. `descr`/`descr_len`
- * set the stored DESCR (raw bytes, SDK base64-encodes, at most
- * EHEM_KEY_DESCR_MAX and not starting with the reserved "EXTAID", like
- * create).
+ * The device rewrites the record — it appends the updated copy, then wipes
+ * the old one (a failed wipe keeps the old attributes) — so the old copy uses
+ * storage space until a reclaim (ehem_system_defrag_start()) and the key can
+ * change its position in ehem_key_list()'s order: firmware 1.3.1 lists it at
+ * the END after an update. Do not rely on the list order.
  *
- * WARNING — whole-record semantics (live-proven 2026-07-18, device > doc):
- * the firmware REWRITES the key's metadata record, so passing NULL / 0 for
- * descr CLEARS any stored DESCR rather than leaving it unchanged (the API
- * doc's "omitted fields left untouched" note is wrong). A caller that wants
- * to keep the existing DESCR must read it first and resend it.
+ * EHEM_ERR_ARG with no network I/O and http_status 0: a NULL ctx; a NULL kid
+ * or one that is not 32 hex chars; a non-NULL `label` that is not 1..
+ * EHEM_KEY_LABEL_MAX printable bytes (as create); a NULL `label` with
+ * EHEM_KEY_DESCR_KEEP (nothing to change — the device would answer 400); a
+ * `descr_op` outside the enum; EHEM_KEY_DESCR_SET with a NULL `descr`, a
+ * `descr_len` of 0 or above EHEM_KEY_DESCR_MAX, or bytes starting with
+ * "EXTAID"; EHEM_KEY_DESCR_KEEP or _REMOVE with a non-NULL `descr` or a
+ * nonzero `descr_len`.
  *
- * Returns EHEM_OK on the device's empty 200. EHEM_ERR_ARG (no network I/O) on
- * a NULL ctx/kid/label, a kid that is not 32 hex chars, or a label / descr
- * outside the policy. A kid the device does not hold is HTTP 406 →
- * EHEM_ERR_NOT_FOUND; 400 → EHEM_ERR_DEVICE with payload; 401/403 map per
- * REQ-AUTH-003. NOTE for hem-tool-style consumers: renaming a key can add or
- * remove its protected-set classification (hem-tool's REQ-TOOL-005) — the SDK applies no
- * such policy itself.
+ * Returns EHEM_OK on an empty 2xx of the update request itself (the device
+ * answers an empty 200; a body is tolerated) — never on a 2xx the login met
+ * while acquiring the bearer. Device statuses (the 2.0 table,
+ * docs/API-GUIDE.md "Error model"; the record is read first, so a refusal
+ * writes nothing): 400 → EHEM_ERR_ARG with http_status 400; 404 (no record
+ * with this KID) → EHEM_ERR_NOT_FOUND; 406 (out of memory, a failed flash
+ * write or wipe, an unreadable record, a failed cleanup of a leftover copy
+ * after the new attributes were written) → EHEM_ERR_DEVICE; 409 →
+ * EHEM_ERR_STATE: self-test failure state, busy, not initialised, repository
+ * not ready, no room for the rewritten record, and two read-only cases the
+ * SDK does not pre-check (that would cost a get):
+ *   - a "GENERIC_DER" system record (the TLS key and certificate, the
+ *     attestation key and certificate) — its label and descr are read-only;
+ *   - a paired authenticator's record (descr "EXTAID" + pid) — it takes a new
+ *     label, but any descr change, EHEM_KEY_DESCR_REMOVE included, is 409
+ *     (unpair with ehem_key_delete()).
+ * 401/403 map per REQ-AUTH-003. NOTE for hem-tool-style consumers: renaming
+ * a key can add or remove its protected-set classification (hem-tool's
+ * REQ-TOOL-005) — the SDK applies no such policy itself.
  */
 EHEM_API ehem_rc ehem_key_update(ehem_ctx *ctx, const char *kid,
-                                 const char *label,
+                                 const char *label /* NULL = keep */,
+                                 ehem_key_descr_op descr_op,
                                  const uint8_t *descr, size_t descr_len);
 
 /* ==========================================================================

@@ -23,10 +23,20 @@
  *     → DEVICE, 409 → STATE, 500 → DEVICE;
  *   - ehem_key_delete: DELETE + empty-200, malformed kid, 404 → NOT_FOUND,
  *     406 → DEVICE, 409 → STATE, 403 → SCOPE_DENIED, 401 after the retry;
- *   - ehem_key_update / ehem_key_get: 404 → NOT_FOUND, 406 → DEVICE (the 2.0
- *     device table, REQ-API-013 — map_406_not_found removed); get: the four
- *     1.3.1 record shapes (label, created, flag-set type), 409 → STATE, 500
- *     → DEVICE, per-kid scope cache;
+ *   - ehem_key_update (field by field, ehem_key_descr_op): byte-exact bodies
+ *     for label only, label + SET, SET only (no label member), REMOVE
+ *     ("descr":"") alone and with a label; label NULL + KEEP → ARG with no
+ *     I/O; every op / descr / label / kid refusal → ARG with no I/O and a
+ *     fresh detail after a device 409 (REQ-API-004); the 64-byte label and
+ *     128-byte SET sent; an empty 2xx of the route's own reply is success
+ *     (an empty 204 → OK; a token-less login 200 → the login's PROTOCOL,
+ *     the update never sent); 400 → ARG, 403 → SCOPE_DENIED,
+ *     404 → NOT_FOUND, 406 → DEVICE, 409 (system record, pairing descr) →
+ *     STATE;
+ *   - ehem_key_get: 404 → NOT_FOUND, 406 → DEVICE (the 2.0 device table,
+ *     REQ-API-013 — map_406_not_found removed); the four 1.3.1 record shapes
+ *     (label, created, flag-set type), 409 → STATE, 500 → DEVICE, per-kid
+ *     scope cache;
  *   - ehem_key_import: body bytes, the 2592-byte pubkey cap, the label / descr
  *     policy, 409 (duplicate) → STATE, 400 → ARG, 406 → DEVICE, 500 → DEVICE;
  *   - ehem_key_derive (the params struct): body bytes for an ext_kid peer, a
@@ -38,8 +48,8 @@
  *     / 129, malformed kid / ext_kid); neither peer, a 67-byte pubkey and a
  *     128-byte salt sent; 409 (duplicate) → STATE, 400 → ARG, 406 → DEVICE,
  *     500 → DEVICE, 403 → SCOPE_DENIED;
- *   - create / import / search / search_all pre-check refusals clear the
- *     previous call's detail (http_status 0, their own message);
+ *   - create / import / search / search_all / update pre-check refusals
+ *     clear the previous call's detail (http_status 0, their own message);
  *   - ehem_key_page_free / ehem_key_details_free NULL-safe.
  *
  * Every call is authenticated, so it is preceded by a login exchange (challenge
@@ -1409,8 +1419,11 @@ static void test_delete_403_scope(void **state)
 /* update (REQ-KEY-007)                                                       */
 /* -------------------------------------------------------------------------- */
 
-/* Label-only update: body is exactly {kid,label}; empty 200 == success;
- * scope is keymgmt:upd. */
+/* Label-only update (label + EHEM_KEY_DESCR_KEEP): body is exactly
+ * {kid,label} — no descr member, so the device keeps the stored descr
+ * (firmware 1.3.x, OAS 1.3.1 4891-4896); empty 200 == success; scope is
+ * keymgmt:upd.
+ * verifies: REQ-KEY-007 */
 static void test_update_label_only(void **state)
 {
     (void)state;
@@ -1422,7 +1435,8 @@ static void test_update_label_only(void **state)
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, "new name", NULL, 0),
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "new name",
+                                     EHEM_KEY_DESCR_KEEP, NULL, 0),
                      EHEM_OK);
 
     const fake_captured_request *post = fake_transport_request(fake, 2);
@@ -1433,13 +1447,15 @@ static void test_update_label_only(void **state)
     assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
     assert_token_scope(fake, 1, "keymgmt:upd");
     assert_int_equal(ehem_last_error(ctx)->http_status, 0);   /* left clean */
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Label+descr update: descr rides as std base64; a 200 WITH a body is
- * tolerated as success too. */
+/* Label + EHEM_KEY_DESCR_SET: descr rides as std base64 after the label; a
+ * 200 WITH a body is tolerated as success too.
+ * verifies: REQ-KEY-007 */
 static void test_update_label_and_descr(void **state)
 {
     (void)state;
@@ -1453,46 +1469,257 @@ static void test_update_label_and_descr(void **state)
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     const uint8_t descr[] = {0x01, 0x02, 0x03};
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, "k", descr, sizeof descr),
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "k", EHEM_KEY_DESCR_SET,
+                                     descr, sizeof descr),
                      EHEM_OK);
     assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
         "{\"kid\":\"" TEST_KID "\",\"label\":\"k\",\"descr\":\"AQID\"}");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* 404 (kid not in repo, 1.3.1) → EHEM_ERR_NOT_FOUND; 406 (a storage failure)
- * → EHEM_ERR_DEVICE — no longer remapped to NOT_FOUND.
- * verifies: REQ-API-013 */
-static void test_update_404_not_found_406_device(void **state)
+/* Descr-only update (label NULL + EHEM_KEY_DESCR_SET): body {kid,descr} with
+ * NO label member — the device keeps the stored label (firmware 1.3.x; a
+ * 1.2.2 400).
+ * verifies: REQ-KEY-007 */
+static void test_update_descr_only(void **state)
 {
     (void)state;
     set_now(EJWT_FX_NOW);
 
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
-    push_login(fake, "ku6");
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 404, NULL), 0);
-    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 406,
-        "{\"error\":\"flash write\"}"), 0);
+    push_login(fake, "kuo");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, "n", NULL, 0),
-                     EHEM_ERR_NOT_FOUND);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 404);
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, "n", NULL, 0),
-                     EHEM_ERR_DEVICE);
-    assert_int_equal(ehem_last_error(ctx)->http_status, 406);
-    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "flash write"));
+    const uint8_t descr[] = {0x01, 0x02, 0x03};
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, NULL, EHEM_KEY_DESCR_SET,
+                                     descr, sizeof descr),
+                     EHEM_OK);
+    const char *body = (const char *)fake_transport_request(fake, 2)->body;
+    assert_string_equal(body, "{\"kid\":\"" TEST_KID "\",\"descr\":\"AQID\"}");
+    assert_null(strstr(body, "label"));
+    assert_token_scope(fake, 1, "keymgmt:upd");
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Pre-validation → EHEM_ERR_ARG with NO transport call: NULL/malformed kid,
- * NULL label (firmware requires it), the REQ-KEY-005 label / descr policy
- * (65-byte label, 129-byte descr, the reserved EXTAID prefix).
+/* EHEM_KEY_DESCR_REMOVE sends "descr":"" — alone ({kid,descr:""}, the label
+ * kept) and after a new label ({kid,label,descr:""}).
+ * verifies: REQ-KEY-007 */
+static void test_update_descr_remove(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kur");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, NULL,
+                                     EHEM_KEY_DESCR_REMOVE, NULL, 0),
+                     EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+        "{\"kid\":\"" TEST_KID "\",\"descr\":\"\"}");
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "renamed",
+                                     EHEM_KEY_DESCR_REMOVE, NULL, 0),
+                     EHEM_OK);
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+        "{\"kid\":\"" TEST_KID "\",\"label\":\"renamed\",\"descr\":\"\"}");
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* label NULL + EHEM_KEY_DESCR_KEEP changes nothing (the device would answer
+ * 400, OAS 1.3.1 4894) → EHEM_ERR_ARG, http_status 0, its own detail, ZERO
+ * requests — no login either.
+ * verifies: REQ-KEY-007 */
+static void test_update_nothing_arg(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, NULL, EHEM_KEY_DESCR_KEEP,
+                                     NULL, 0),
+                     EHEM_ERR_ARG);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_null(ehem_last_error(ctx)->device_payload);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "keymgmt/update: nothing to change"));
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* One update answered `status` (`payload` as the body): the rc, the
+ * http_status, the message class of the device table, one request after the
+ * login (no retry). */
+static void update_status_case(long status, const char *payload,
+                               ehem_rc expect, const char *cls)
+{
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kus");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status,
+                                                  payload), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "n", EHEM_KEY_DESCR_KEEP,
+                                     NULL, 0),
+                     expect);
+    assert_int_equal(ehem_last_error(ctx)->http_status, status);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, cls));
+    if (payload != NULL) {
+        assert_non_null(ehem_last_error(ctx)->device_payload);
+        assert_non_null(strstr(ehem_last_error(ctx)->device_payload, payload));
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* 404 (no record with this kid, 1.3.1 — OAS 4977-4980) → EHEM_ERR_NOT_FOUND;
+ * 406 (a storage failure, OAS 4981-4988) → EHEM_ERR_DEVICE — no longer
+ * remapped to NOT_FOUND.
+ * verifies: REQ-KEY-007, REQ-API-013 */
+static void test_update_404_not_found_406_device(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    update_status_case(404, NULL, EHEM_ERR_NOT_FOUND, "HTTP 404 (not found)");
+    update_status_case(406, "{\"error\":\"flash write\"}", EHEM_ERR_DEVICE,
+                       "HTTP 406 (operation failed)");
+}
+
+/* 409 → EHEM_ERR_STATE, http_status 409, nothing retried: the GENERIC_DER
+ * system record (read-only even for a label-only update, OAS 4906-4909) and
+ * a descr change on an EXTAID pairing record (SET and REMOVE, OAS
+ * 4911-4915) — the SDK does not pre-check either; the device decides.
+ * verifies: REQ-KEY-007, REQ-API-013 */
+static void test_update_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "ku9");
+    for (int i = 0; i < 3; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL),
+                         0);
+    }
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    const uint8_t descr[] = {0x01, 0x02, 0x03};
+    /* a system record renamed */
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "tls key",
+                                     EHEM_KEY_DESCR_KEEP, NULL, 0),
+                     EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "HTTP 409 (device state"));
+    /* a pairing record's descr: replaced, then removed */
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, NULL, EHEM_KEY_DESCR_SET,
+                                     descr, sizeof descr),
+                     EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, NULL,
+                                     EHEM_KEY_DESCR_REMOVE, NULL, 0),
+                     EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "/api/keymgmt/update"));
+    /* the login exchange + one request per call (no retry, no extra get) */
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* 400 → EHEM_ERR_ARG with http_status 400 (the device's validation, told
+ * apart from the SDK's http_status 0); 403 → EHEM_ERR_SCOPE_DENIED naming the
+ * declared scope (REQ-AUTH-003).
+ * verifies: REQ-KEY-007, REQ-API-013 */
+static void test_update_400_arg_403_scope(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    update_status_case(400, NULL, EHEM_ERR_ARG, "HTTP 400 (rejected input)");
+    update_status_case(403, NULL, EHEM_ERR_SCOPE_DENIED,
+                       "declared scope 'keymgmt:upd'");
+}
+
+/* Success is an empty 2xx of the update route's OWN reply (the REQ-KEY-007
+ * statement): an empty 204 from the route is EHEM_OK with a clean detail,
+ * while a token-less 200 from the bearer acquisition is the login's
+ * EHEM_ERR_PROTOCOL — never read as an update that succeeded (the update
+ * request is not sent at all).
+ * verifies: REQ-KEY-007 */
+static void test_update_success_is_route_2xx(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    /* an empty 204 from the route */
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "ku2");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 204, NULL), 0);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "n", EHEM_KEY_DESCR_KEEP,
+                                     NULL, 0),
+                     EHEM_OK);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_int_equal(ehem_last_error(ctx)->message[0], '\0');
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/keymgmt/update");
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* the token POST answers 200 without a token */
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, "n", EHEM_KEY_DESCR_KEEP,
+                                     NULL, 0),
+                     EHEM_ERR_PROTOCOL);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+    assert_null(strstr(ehem_last_error(ctx)->message, "keymgmt/update"));
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_string_not_equal(fake_transport_request(fake, 1)->path,
+                            "/api/keymgmt/update");
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Pre-validation → EHEM_ERR_ARG with http_status 0 and NO transport call:
+ * NULL ctx / kid, a malformed kid, the descr_op / descr combinations (KEEP or
+ * REMOVE with a descr or a length, SET with a NULL / empty descr, an op
+ * outside the enum), the REQ-KEY-005 label / descr policy (65-byte, empty and
+ * non-printable label, 129-byte descr, the reserved EXTAID prefix — also with
+ * a NULL label). The bounds reach the device byte-exact: a 64-byte label and
+ * a 128-byte SET.
  * verifies: REQ-KEY-005, REQ-KEY-007 */
 static void test_update_arg_guards(void **state)
 {
@@ -1502,29 +1729,76 @@ static void test_update_arg_guards(void **state)
     ehem_transport *fake = fake_transport_new();
     assert_non_null(fake);
     ehem_ctx *ctx = logged_in_ctx(fake);
-    uint8_t big[129] = {0};
+    uint8_t big[129];
+    const uint8_t one[] = {0x01};
+    char b64[200];
+    char expect[512];
+    size_t w;
 
-    assert_int_equal(ehem_key_update(NULL, TEST_KID, "l", NULL, 0), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_update(ctx, NULL, "l", NULL, 0), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_update(ctx, "xyz", "l", NULL, 0), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, NULL, NULL, 0), EHEM_ERR_ARG);
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, LABEL65, NULL, 0),
-                     EHEM_ERR_ARG);                                   /* 65 */
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, "l", big, sizeof big),
-                     EHEM_ERR_ARG);                                   /* 129 */
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, "l",
-                                     (const uint8_t *)"EXTAID-x", 8),
-                     EHEM_ERR_ARG);                                   /* EXTAID */
-    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
-    assert_non_null(strstr(ehem_last_error(ctx)->message, "EXTAID"));
+    memset(big, 0x41, sizeof big);
+    assert_int_equal(ehem_key_update(NULL, TEST_KID, "l", EHEM_KEY_DESCR_KEEP,
+                                     NULL, 0), EHEM_ERR_ARG);
+
+#define UPDATE_ARG(kid_, label_, op_, d_, n_, what_)                          \
+    do {                                                                      \
+        assert_int_equal(ehem_key_update(ctx, (kid_), (label_), (op_), (d_),  \
+                                         (n_)), EHEM_ERR_ARG);                \
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);               \
+        assert_non_null(strstr(ehem_last_error(ctx)->message,                 \
+                               "keymgmt/update"));                            \
+        assert_non_null(strstr(ehem_last_error(ctx)->message, (what_)));      \
+    } while (0)
+
+    UPDATE_ARG(NULL, "l", EHEM_KEY_DESCR_KEEP, NULL, 0, "32 hex");
+    UPDATE_ARG("xyz", "l", EHEM_KEY_DESCR_KEEP, NULL, 0, "32 hex");
+    UPDATE_ARG(TEST_KID "0", "l", EHEM_KEY_DESCR_KEEP, NULL, 0, "32 hex");
+    /* the op / descr combinations */
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_KEEP, one, 1, "NULL / 0");
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_KEEP, NULL, 1, "NULL / 0");
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_KEEP, one, 0, "NULL / 0");
+    UPDATE_ARG(TEST_KID, NULL, EHEM_KEY_DESCR_REMOVE, one, 1, "NULL / 0");
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_REMOVE, NULL, 3, "NULL / 0");
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_SET, NULL, 0, "1..128");
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_SET, NULL, 3, "1..128");
+    UPDATE_ARG(TEST_KID, NULL, EHEM_KEY_DESCR_SET, one, 0, "1..128");
+    UPDATE_ARG(TEST_KID, "l", (ehem_key_descr_op)3, NULL, 0, "descr_op");
+    UPDATE_ARG(TEST_KID, "l", (ehem_key_descr_op)-1, NULL, 0, "descr_op");
+    UPDATE_ARG(TEST_KID, NULL, (ehem_key_descr_op)7, NULL, 0, "descr_op");
+    /* the shared label / descr policy */
+    UPDATE_ARG(TEST_KID, LABEL65, EHEM_KEY_DESCR_KEEP, NULL, 0,
+               "label must be");
+    UPDATE_ARG(TEST_KID, "", EHEM_KEY_DESCR_REMOVE, NULL, 0, "label must be");
+    UPDATE_ARG(TEST_KID, "tab\there", EHEM_KEY_DESCR_KEEP, NULL, 0,
+               "label must be");
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_SET, big, sizeof big,
+               "at most 128");
+    UPDATE_ARG(TEST_KID, "l", EHEM_KEY_DESCR_SET,
+               (const uint8_t *)"EXTAID-x", 8, "EXTAID");
+    UPDATE_ARG(TEST_KID, NULL, EHEM_KEY_DESCR_SET,
+               (const uint8_t *)"EXTAID", 6, "EXTAID");
+#undef UPDATE_ARG
     assert_int_equal((int)fake_transport_request_count(fake), 0);
 
-    /* The 64-byte label and 128-byte descr bounds pass (the request is sent). */
+    /* The 64-byte label (KEEP) and the 128-byte SET pass, byte-exact. */
     push_login(fake, "kug");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
-    assert_int_equal(ehem_key_update(ctx, TEST_KID, LABEL64, big, 128),
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, LABEL64,
+                                     EHEM_KEY_DESCR_KEEP, NULL, 0),
                      EHEM_OK);
-    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+        "{\"kid\":\"" TEST_KID "\",\"label\":\"" LABEL64 "\"}");
+    assert_int_equal(ehem_key_update(ctx, TEST_KID, LABEL64,
+                                     EHEM_KEY_DESCR_SET, big, 128),
+                     EHEM_OK);
+    w = ehem_b64_std_encode(big, 128, b64, sizeof b64);
+    assert_int_equal((int)w, 172);
+    snprintf(expect, sizeof expect,
+             "{\"kid\":\"" TEST_KID "\",\"label\":\"" LABEL64 "\","
+             "\"descr\":\"%s\"}", b64);
+    assert_string_equal((const char *)fake_transport_request(fake, 3)->body,
+                        expect);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1847,6 +2121,55 @@ static void test_arg_refusal_clears_detail(void **state)
 
     /* The login exchange (2) and the seven 409 creates; no refusal sent. */
     assert_int_equal((int)fake_transport_request_count(fake), 2 + 7);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Error-detail hygiene of ehem_key_update (REQ-API-004): with a non-NULL ctx
+ * every EHEM_ERR_ARG refusal clears the previous call's detail first — after
+ * a device 409, each refusal reads http_status 0, no payload, its own
+ * "keymgmt/update" message, never the stale "HTTP 409"; nothing is sent.
+ * verifies: REQ-KEY-007, REQ-API-004 */
+static void test_update_arg_refusal_clears_detail(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "kuc");
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    const uint8_t one[] = {0x01};
+    int n = 0;
+
+#define UPDATE_FRESH(kid_, label_, op_, d_, n_)                               \
+    do {                                                                      \
+        leave_stale_409(fake, ctx);                                           \
+        assert_int_equal(ehem_key_update(ctx, (kid_), (label_), (op_), (d_),  \
+                                         (n_)), EHEM_ERR_ARG);                \
+        assert_fresh_arg_detail(ctx, "keymgmt/update");                       \
+        n++;                                                                  \
+    } while (0)
+
+    UPDATE_FRESH(NULL, "l", EHEM_KEY_DESCR_KEEP, NULL, 0);          /* kid */
+    UPDATE_FRESH("xyz", "l", EHEM_KEY_DESCR_KEEP, NULL, 0);
+    UPDATE_FRESH(TEST_KID, NULL, EHEM_KEY_DESCR_KEEP, NULL, 0);     /* nothing */
+    UPDATE_FRESH(TEST_KID, "l", (ehem_key_descr_op)3, NULL, 0);     /* op */
+    UPDATE_FRESH(TEST_KID, "l", EHEM_KEY_DESCR_KEEP, one, 1);
+    UPDATE_FRESH(TEST_KID, "l", EHEM_KEY_DESCR_REMOVE, one, 1);
+    UPDATE_FRESH(TEST_KID, "l", EHEM_KEY_DESCR_SET, NULL, 0);
+    UPDATE_FRESH(TEST_KID, LABEL65, EHEM_KEY_DESCR_KEEP, NULL, 0);  /* label */
+    UPDATE_FRESH(TEST_KID, NULL, EHEM_KEY_DESCR_SET,
+                 (const uint8_t *)"EXTAID", 6);                     /* descr */
+#undef UPDATE_FRESH
+
+    /* The login exchange (2) and the 409 creates; no update sent. */
+    assert_int_equal((int)fake_transport_request_count(fake), 2 + n);
+    for (int i = 0; i < 2 + n; i++) {
+        assert_string_not_equal(fake_transport_request(fake, (size_t)i)->path,
+                                "/api/keymgmt/update");
+    }
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -3082,7 +3405,13 @@ int main(void)
         /* REQ-KEY-007: update. */
         cmocka_unit_test(test_update_label_only),
         cmocka_unit_test(test_update_label_and_descr),
+        cmocka_unit_test(test_update_descr_only),
+        cmocka_unit_test(test_update_descr_remove),
+        cmocka_unit_test(test_update_nothing_arg),
         cmocka_unit_test(test_update_404_not_found_406_device),
+        cmocka_unit_test(test_update_409_state),
+        cmocka_unit_test(test_update_400_arg_403_scope),
+        cmocka_unit_test(test_update_success_is_route_2xx),
         cmocka_unit_test(test_update_arg_guards),
         /* REQ-KEY-008: import. */
         cmocka_unit_test(test_import_minimal),
@@ -3092,6 +3421,7 @@ int main(void)
         cmocka_unit_test(test_import_pubkey_cap),
         cmocka_unit_test(test_import_arg_guards),
         cmocka_unit_test(test_arg_refusal_clears_detail),
+        cmocka_unit_test(test_update_arg_refusal_clears_detail),
         /* REQ-KEY-009: derive. */
         cmocka_unit_test(test_derive_ext_kid_body),
         cmocka_unit_test(test_derive_pubkey_full_body),
