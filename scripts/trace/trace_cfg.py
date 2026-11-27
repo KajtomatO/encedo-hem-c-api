@@ -8,17 +8,19 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-285 DONE — inserted chore, a test defect: test_ext_login_live's 'tampered "
-    "signature' leg swapped the LAST character of the authreply JWT, whose HS256 tag segment is 43 base64url "
-    "characters with 4 data and 2 padding bits in the last one — for an original A-D the decoded tag stayed the "
-    "same and the device rightly issued a token, a pass-through one run in 16 (seen in STEP-M14-180's hosted run "
-    "and the STEP-M14-280 local replay). The leg now swaps the second-to-last character (6 data bits; an "
-    "exhaustive check over the 64 characters: 0 / 64 unchanged, against 4 / 64 at the last). Proof: ./dev ci "
-    "green, MinGW -fsyntax-only clean, test_ext_login_live 3 / 3 on each backend on the hosted virtual HEM, the "
-    "tamper → 401 every time. The device ignoring non-zero base64url padding bits is a difference-log row (no SDK "
-    "change). No status change. STEP-M14-240 is in doing (its own worktree). Same day, earlier: STEP-M14-280, "
-    "070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, "
-    "020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-28 (STEP-M14-240 DONE — keymgmt extras on firmware 1.3.1: ehem_key_list / "
+    "ehem_key_list_all with EHEM_KEY_LIST_PUBKEY read /api/keymgmt/list/{offset}/{limit}/pubkey and decode each "
+    "entry's pubkey (NULL without the device policy pubkey_in_list; the PQC page cut walked), "
+    "ehem_key_search_params gain the type / mode filters and with_pubkey (pubkey_in_search), ehem_key_create / "
+    "ehem_key_derive gain record_out (+ return_pubkey) with the record or kid-only reply; ehem_key_entry grows "
+    "pubkey / pubkey_len (a 2.0.0 layout change). Proof: ./dev ci gcc + clang 48/48 on both backends, ASan 48/48, "
+    "the gates, MinGW -fsyntax-only, 13 mutants killed; the hosted virtual HEM (policy 0x7): the four live "
+    "binaries green on both backends — the policy-on branches; a fresh local hem-playground module (policy 0x0, "
+    "the lead): the full integration label 27/27 and the policy-off branches of list, search and raw ECDH (the "
+    "REQ-OPS-004 403 leg carried from STEP-M14-170, now ticked). Status changes: REQ-KEY-010 / 011 / 012 → "
+    "implemented; REQ-KEY-002 / 005 / 009 → implemented (re-verified on the 2.0.0 signatures). STEP-M14-090 is in "
+    "doing (its own worktree). Earlier (2026-11-27): STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, "
+    "190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

@@ -1,9 +1,9 @@
 ---
 id: REQ-KEY-011
 title: Key search filters (type, mode) and public keys
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-240 done): approved → implemented — every criterion ticked (6ec6723: search filters type / mode sent verbatim, device 400 → ARG, with_pubkey under pubkey_in_search on the hosted module; 94b3375: the policy-off branch on a fresh local module). Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decisions D3 — keymgmt search filters (type, mode) and public keys in search are in 2.0.0, anonymous key search is not (BACKLOG) — and D16 — `ehem_key_search` takes `const ehem_key_search_params *` with `type`, `mode`, `with_pubkey`; ehem_key_entry gains pubkey / pubkey_len); ARCHITECTURE.md §11 M14 phase 4 (new endpoint features, step STEP-M14-240) and its decomposition record (2.0.0 binds "search filters and public keys"); OAS 1.3.1 380-384 (device policy), 472-474 (ECDH_RAW in the search mode filter), 4416-4460 (search: filters, anonymous access, check order, paging, public keys and the PQC cut), 4508-4517 (400 causes incl. `mode` / `type`), 11453-11473 (KeymgmtSearchRequest `mode`, `type`, `return_pubkey`), 11417-11420 (KeymgmtTypeName) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:369-408 (mode filter literals), :410-426 (type filter), :428-432 (return_pubkey only with POLICY_PUBKEY_IN_SEARCH) and Firmware/src/repo.c:3426-3441 (subtype exact, every requested flag set) at tag 1.3.1; the M14 keymgmt study 2026-11-26 (item search-filters-pubkey; SDK src/proto_keymgmt.c:852-866, src/json.c:171); baseline run 2026-11-26 on the virtual HEM (`policy: []`)
 depends_on: ["REQ-KEY-002", "REQ-KEY-010", "REQ-KEY-006", "REQ-SYS-004"]
 supersedes: null

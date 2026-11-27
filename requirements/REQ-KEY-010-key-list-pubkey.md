@@ -1,9 +1,9 @@
 ---
 id: REQ-KEY-010
 title: Key list with public keys (/list/{o}/{l}/pubkey)
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-240 done): approved → implemented — every criterion ticked (6ec6723: EHEM_KEY_LIST_PUBKEY over /list/{o}/{l}/pubkey, entry pubkey byte-identical to ehem_key_get, the PQC page cut walked live on the hosted module with policy 0x7; 94b3375: the policy-off branch on a fresh local module with policy 0x0). Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decisions D3 — public keys in search / list are in 2.0.0 — and D16 — `ehem_key_list` / `ehem_key_list_all` gain `unsigned flags` with EHEM_KEY_LIST_PUBKEY (1u << 0) → /list/<o>/<l>/pubkey, ehem_key_entry gains pubkey / pubkey_len); ARCHITECTURE.md §11 M14 phase 4 ("`keymgmt/list/…/pubkey`"); OAS 1.3.1 380-384 (device policy set once at auth/init), 403-404 (new route), 4331-4409 (list with public keys: which records, the pubkey_in_list policy, the PQC page limit, access, statuses), 11296-11308 (KeyObject.pubkey formats and presence), 11358-11362 (`listed`: next page at offset + listed) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:640-684 (third segment `pubkey` honoured with policy_get(POLICY_PUBKEY_IN_LIST), any other segment → 400), Firmware/src/repo.h:53 (REPO_LIST_PQC_PUBKEY_MAX 3) and Firmware/src/repo.c:3650-3660 (the page ends after 3 PQC public keys) at tag 1.3.1; the M14 keymgmt study 2026-11-26 (item list-pubkey; SDK src/proto_keymgmt.c:121-157, :251-257, include/ehem/keymgmt.h:37-49); baseline run 2026-11-26 on the virtual HEM (`GET /api/system/config` reports `policy: []`)
 depends_on: ["REQ-KEY-001", "REQ-KEY-003", "REQ-SYS-004"]
 supersedes: null

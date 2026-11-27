@@ -1,9 +1,9 @@
 ---
 id: REQ-KEY-012
 title: Create and derive return the stored record
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-240 done): approved → implemented — every criterion ticked (6ec6723: ehem_key_create / ehem_key_derive record_out + return_pubkey, the record equal to ehem_key_get, the kid-only fallback unit-proven). Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decisions D3 — create / derive returning the stored record are in 2.0.0 — and D16 — `ehem_key_create` / `ehem_key_derive` gain an optional `ehem_key_details **record_out` and `return_pubkey`; ehem_key_details gains `label`, `created`); ARCHITECTURE.md §11 M14 phase 4 (new endpoint features, step STEP-M14-240) and its decomposition record (2.0.0 binds "create / derive returning the record"); OAS 1.3.1 4735-4740 (create: the reply carries the KID and the attributes read back from flash), 4822-4838 (create 200: `kid` always, the other attributes when the read-back succeeds, `pubkey` only with `return_pubkey: true`), 4875-4879 (500: the key is stored already), 5137-5140 and 5225-5239 (derive 200, the same rule), 5283-5286 (derive 500), 11388-11395 (KeymgmtCreateReply), 11504-11507 and 11637-11640 (`return_pubkey`, a non-boolean counts as false) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:1320-1325 and :2148-2152 (return_pubkey parse), :1484-1503 (create reply: kid, then `__keymgmt_key2json`, kid only on a failed read-back), :2390-2411 (derive reply, the same) at tag 1.3.1; the M14 keymgmt study 2026-11-26 (item create-derive-record-reply; SDK src/proto_keymgmt.c:485-495, :786-796); baseline run 2026-11-26 on the virtual HEM (new finding N7: keymgmt/create returns {kid, created, updated, type, label, descr})
 depends_on: ["REQ-KEY-003", "REQ-KEY-005", "REQ-KEY-009"]
 supersedes: null
