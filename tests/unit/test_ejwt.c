@@ -3,7 +3,9 @@
  *
  * verifies: REQ-AUTH-001 (base64/base64url round-trip + rejection; the eJWT
  *           reproduces the python-client fixture byte-for-byte),
- *           REQ-SYS-004 (the strict base64 check ehem_b64_std_is_canonical)
+ *           REQ-SYS-004 (the strict base64 check ehem_b64_std_is_canonical),
+ *           REQ-AUTH-014 (the scope claim: one value → the 1.x JSON string,
+ *           a set → a JSON array in the caller's order, exact payload bytes)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -252,6 +254,63 @@ static void test_ejwt_exp_and_args(void **state)
     ehem_ejwt_free(NULL);  /* NULL-safe */
 }
 
+/* The whole payload a fixed set of builder inputs yields: `iss` is the
+ * standard base64 of 32 zero bytes. */
+#define ZERO_ISS "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+#define PAYLOAD_HEAD \
+    "{\"jti\":\"J\",\"aud\":\"A\",\"exp\":1700003600,\"iat\":1700000000," \
+    "\"iss\":\"" ZERO_ISS "\",\"scope\":"
+
+/* --- the scope claim of a scope set (REQ-AUTH-014) ------------------------- *
+ * One value → a JSON string, the 1.x bytes (the python fixture above is
+ * unchanged); the set "keymgmt:list keymgmt:gen" → a JSON array in that
+ * order; a set with an empty value cannot be built.
+ * verifies: REQ-AUTH-014 */
+static void test_ejwt_scope_set_claim(void **state)
+{
+    (void)state;
+    uint8_t pub[32] = {0}, shared[32] = {0};
+    char *ejwt = NULL;
+    char payload[300];
+    static const char *const empty_value[] = {
+        " keymgmt:list", "keymgmt:list ", "keymgmt:list  keymgmt:gen", " ",
+    };
+
+    assert_int_equal(ehem_ejwt_build("J", "A", "keymgmt:list", pub, shared,
+                                     1700000000, 1700003600, &ejwt), EHEM_OK);
+    decode_payload(ejwt, payload, sizeof payload);
+    assert_string_equal(payload, PAYLOAD_HEAD "\"keymgmt:list\"}");
+    ehem_ejwt_free(ejwt);
+
+    ejwt = NULL;
+    assert_int_equal(ehem_ejwt_build("J", "A", "keymgmt:list keymgmt:gen",
+                                     pub, shared, 1700000000, 1700003600,
+                                     &ejwt), EHEM_OK);
+    decode_payload(ejwt, payload, sizeof payload);
+    assert_string_equal(payload,
+                        PAYLOAD_HEAD "[\"keymgmt:list\",\"keymgmt:gen\"]}");
+    ehem_ejwt_free(ejwt);
+
+    /* The caller's order, three values. */
+    ejwt = NULL;
+    assert_int_equal(ehem_ejwt_build("J", "A",
+                                     "keymgmt:gen system:config keymgmt:list",
+                                     pub, shared, 1700000000, 1700003600,
+                                     &ejwt), EHEM_OK);
+    decode_payload(ejwt, payload, sizeof payload);
+    assert_string_equal(payload, PAYLOAD_HEAD "[\"keymgmt:gen\","
+                                 "\"system:config\",\"keymgmt:list\"]}");
+    ehem_ejwt_free(ejwt);
+
+    for (size_t i = 0; i < sizeof empty_value / sizeof empty_value[0]; i++) {
+        ejwt = (char *)0x1;
+        assert_int_equal(ehem_ejwt_build("J", "A", empty_value[i], pub, shared,
+                                         1700000000, 1700003600, &ejwt),
+                         EHEM_ERR_ARG);
+        assert_null(ejwt);
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -261,6 +320,7 @@ int main(void)
         cmocka_unit_test(test_b64_std_strict_check),
         cmocka_unit_test(test_ejwt_matches_python_fixture),
         cmocka_unit_test(test_ejwt_exp_and_args),
+        cmocka_unit_test(test_ejwt_scope_set_claim),
     };
     /* wolfCrypt's process-global init: without it the X25519-based fixture
      * test crashes on Windows (uninitialized RNG mutex behind blinding). */

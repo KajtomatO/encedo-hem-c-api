@@ -10,6 +10,7 @@
 #include "json.h"
 
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "vendor/cjson/cJSON.h"
@@ -224,4 +225,59 @@ ehem_json *ehem_json_add_object(ehem_json *obj, const char *key)
         return NULL;
     }
     return cJSON_AddObjectToObject(obj, key);
+}
+
+/* implements: REQ-AUTH-014 (the wire form of a scope set: one value → a JSON
+ *             string, the 1.x bytes; more → a JSON array in the caller's
+ *             order) */
+bool ehem_json_add_word_list(ehem_json *obj, const char *key,
+                             const char *list)
+{
+    const char *p, *sp;
+    cJSON *arr;
+
+    if (obj == NULL || key == NULL || list == NULL) {
+        return false;
+    }
+    if (strchr(list, ' ') == NULL) {
+        return ehem_json_add_string(obj, key, list);
+    }
+    arr = cJSON_CreateArray();
+    if (arr == NULL) {
+        return false;
+    }
+    for (p = list;; p = sp + 1) {
+        size_t len;
+        char *word;
+        cJSON *item;
+
+        sp = strchr(p, ' ');
+        len = (sp != NULL) ? (size_t)(sp - p) : strlen(p);
+        if (len == 0) {
+            cJSON_Delete(arr);       /* leading, trailing or double space */
+            return false;
+        }
+        word = malloc(len + 1);
+        if (word == NULL) {
+            cJSON_Delete(arr);
+            return false;
+        }
+        memcpy(word, p, len);
+        word[len] = '\0';
+        item = cJSON_CreateString(word);
+        free(word);
+        if (item == NULL || !cJSON_AddItemToArray(arr, item)) {
+            cJSON_Delete(item);      /* NULL-safe */
+            cJSON_Delete(arr);
+            return false;
+        }
+        if (sp == NULL) {
+            break;
+        }
+    }
+    if (!cJSON_AddItemToObject(obj, key, arr)) {
+        cJSON_Delete(arr);           /* `obj` stays as it was */
+        return false;
+    }
+    return true;
 }

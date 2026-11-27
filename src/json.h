@@ -127,4 +127,19 @@ bool ehem_json_add_bool  (ehem_json *obj, const char *key, bool val);
  */
 ehem_json *ehem_json_add_object(ehem_json *obj, const char *key);
 
+/*
+ * Add `list` — one or more words separated by single ASCII spaces — under
+ * `key`: one word as a JSON string (byte-identical to ehem_json_add_string),
+ * several as a JSON array of strings in the list's order (the only array
+ * builder here; an array of objects is not built yet). This is the wire
+ * form of a requested scope set (REQ-AUTH-014: the eJWT `scope` claim of
+ * POST /api/auth/token and the `scope` member of POST
+ * /api/auth/ext/request). An empty word (a leading, trailing or double
+ * space) returns false; so do a NULL argument and an allocation failure —
+ * `obj` is unchanged then. The caller validates the words themselves (the
+ * scope grammar, REQ-AUTH-013).
+ */
+bool ehem_json_add_word_list(ehem_json *obj, const char *key,
+                             const char *list);
+
 #endif /* EHEM_JSON_H */

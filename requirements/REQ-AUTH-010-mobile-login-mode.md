@@ -85,10 +85,23 @@ string when a set is acquired.
 - [x] Unit: pairing-trio call in mobile mode fails fast with the
       documented sub!=U outcome (no push fired for an endpoint that
       cannot accept the resulting token).
-- [ ] Docs (rev 4): the `ehem_login_mobile` comment in
+- [x] Docs (rev 4): the `ehem_login_mobile` comment in
       include/ehem/auth.h names `ehem_auth_prefetch` as the way to fewer
       pushes, states the bearer-lifetime rule above, and gives no
-      "broader scopes" advice (grep-checked).
+      "broader scopes" advice (grep-checked). — 2026-11-27 (STEP-M14-160):
+      the consequences list says one push per acquisition under exact
+      matching (no scope stands in for another, keymgmt:use:<kid> has no
+      wider form) and names `ehem_auth_prefetch(ctx, "keymgmt:list
+      keymgmt:use:<kid>")` — ONE push for up to 8 values; the bearer lives
+      as long as the authreply `exp` (the Encedo app 15 min, device cap
+      12 h, 5 min when absent; the 900 s of a keymgmt:use authreq is the
+      authreq's); `ehem_login` says the same for logins; grep of
+      include/ehem/auth.h: 0 hits for `broader` and `15-minute bearer`.
+      API-GUIDE "Authentication" and the "Migrating from 1.x" row "Fewer
+      logins and pushes" carry it. The mobile set path itself:
+      test_mobile `test_prefetch_set_one_push` (REQ-AUTH-014's criterion;
+      one push for the set, the device and phone simulated with ext_sim —
+      the phone opens the space-joined set from the relayed authreq).
 - [ ] Attended (real phone, fw 1.3.1 — physical validation STEP-M14-310):
       `ehem_login_mobile` + `ehem_system_config` → push approved → config
       data returned; deny → `EHEM_ERR_USER_REJECTED`; unanswered →

@@ -128,10 +128,18 @@ decision D4 (REQ-AUTH-014); the RTC-403 and 409 mapping is D2
 (REQ-AUTH-003, REQ-API-013).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, tests/unit/test_ext.c): request / token
+- [x] Unit (fake transport, tests/unit/test_ext.c): request / token
       shapes — a one-value `scope` is a JSON string, a two-value scope a
       JSON array; token returned verbatim; no Authorization header and no
-      login exchange on the wire. — 2026-11-27 (STEP-M14-150; not ticked:
+      login exchange on the wire. — 2026-11-27 (STEP-M14-160, the array):
+      test_ext `test_request_scope_set_array` — whole bodies
+      `{"epk":…,"scope":["keymgmt:list","system:config"],"ctx":"my-ctx"}`,
+      the eight-value array of `keymgmt:list … storage:disk1:rw` in the
+      caller's order, and `{"epk":…,"scope":"system:config"}` for one value;
+      3 requests, none with an Authorization header, on a never-logged-in
+      context (src/proto_ext.c through `ehem_json_add_word_list`). Mutation:
+      the body scope always a string → this test, test_confirm's and
+      test_mobile's set tests fail. — 2026-11-27 (STEP-M14-150; not ticked:
       the two-value JSON array arrives with STEP-M14-160):
       `test_request_happy_unauthenticated` (one request, no Authorization,
       `"scope":"system:config"`), `test_request_arg_bounds` and
@@ -223,10 +231,17 @@ decision D4 (REQ-AUTH-014); the RTC-403 and 409 mapping is D2
       (STEP-M14-150, `v1.3.1-sim`): AUTH_FAILED / 406, the detail naming
       the scope rules (the correct ctx echoed, so the reply got past the jti
       check).
-- [ ] Live (same run): `ehem_ext_request` with the scope
+- [x] Live (same run): `ehem_ext_request` with the scope
       `keymgmt:list system:config` → the decrypted entry is
       `keymgmt:list system:config`; the redeemed bearer's `scope` claim is
-      the JSON array of both values.
+      the JSON array of both values. — 2026-11-27 (STEP-M14-160,
+      `v1.3.1-sim`, under the hem.lock, alone and in the suite):
+      test_ext_login_live `test_full_login_roundtrip` 1/1 — the
+      authreq's own entry decrypts to `keymgmt:list system:config`
+      (`exp − iat` 3600), the authreply sealing it redeems (200, ~1.8 s
+      padded), the bearer's `scope` claim is
+      `["keymgmt:list","system:config"]`, and that one bearer answers
+      `GET /api/system/config` 200 and `GET /api/keymgmt/list` 200.
 - [x] Live (same run): `keymgmt:use:<kid>` rewrite observed — decrypted
       entry = `<scope>#<base64 {"t":…,"l":…}>` (label matched), authreq
       `exp−iat` = 900 s; plain scope = 3600 s. (re-prove on fw 1.3.1,
@@ -243,14 +258,22 @@ decision D4 (REQ-AUTH-014); the RTC-403 and 409 mapping is D2
       hem.lock) with 0 EXTAID records on the module → `ext/request` 200 with
       the authreq `scope` claim `{}`, and `ext/token` with a junk reply →
       401 on the same anonymous context.
-- [ ] Docs (rev 3): the include/ehem/auth.h comments of `ehem_ext_request`
+- [x] Docs (rev 3): the include/ehem/auth.h comments of `ehem_ext_request`
       and `ehem_ext_token` state the scope rule (REQ-AUTH-013: one value
       or a space-separated set), the `ctx_str` / `note` limits in bytes
       with the device 400 pre-empted, the `ctx` binding, the 900 / 3600 s
       as the authreq's lifetime (not the bearer's) and the bearer `exp`
       rule (authreply `exp` capped at 12 h, 5 min when absent); no
       "≤ 1023 bytes", "silently DROP" or "60 to 15 minutes" text remains
-      (grep-checked). — 2026-11-27 (STEP-M14-150; not ticked: the
+      (grep-checked). — 2026-11-27 (STEP-M14-160, the set form): the
+      `ehem_ext_request` `scope` is "one value or a set of up to 8 values
+      separated by single spaces" under "Scopes", sent as a JSON string /
+      array, sealed space-joined so every authenticator is asked once;
+      `ehem_ext_token` says the bearer's `scope` is a string for one value,
+      an array for more; `ehem_login_mobile`'s "15-minute bearer" line is
+      the authreply-`exp` rule now; grep of auth.h: 0 hits for `1023`,
+      `silently DROP`, `60 to 15`, `15-minute bearer`, `one scope value`.
+      — 2026-11-27 (STEP-M14-150; not ticked: the
       space-separated set form of the scope rule arrives with STEP-M14-160 —
       the comment says one value today): `ehem_ext_request` (strict epk, the
       device's own epk 400, ctx 1..64 / note 1..128 BYTES with the device

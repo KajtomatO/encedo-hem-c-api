@@ -112,9 +112,33 @@ device-issued bearers and none on unauthenticated bindings.
       `test_delete_401_after_retry`. The set clause (the re-login's array
       `scope`, the entry dropped for every member) has no code yet: scope
       sets arrive with STEP-M14-160, which proves it with the two-value
-      criterion below.
-- [ ] A binding that declares a two-value set obtains one bearer for the
-      set in one acquisition and sends it (unit test).
+      criterion below. — 2026-11-27 (STEP-M14-160, the set clause):
+      test_auth `test_set_401_reacquires_dropped_set` — a 401 on a
+      `keymgmt:list` request served by the prefetched `keymgmt:list
+      keymgmt:gen` bearer: the re-login's eJWT `scope` is
+      `["keymgmt:list","keymgmt:gen"]`, the single retry runs on a fresh
+      connection with the new bearer, and both members then return the new
+      bearer with no request (`ehem_auth_reacquire`, src/proto_common.c);
+      the entry gone for every member — shown where no new entry replaces
+      it, the re-acquisition failing — by test_auth
+      `test_set_401_failed_reacquire_drops_every_member` (retention off:
+      the other member, the set and the other member's binding →
+      AUTH_EXPIRED with no request, the rejected bearer sent once; the
+      re-login's challenge 500: the other member's binding logs in for
+      itself and sends the new bearer; a mutant keeping the rejected entry
+      fails only this test); test_mobile
+      `test_401_retry_composes_with_mobile` (one new confirmation, 12
+      requests) and the single-scope tests above stay green.
+- [x] A binding that declares a two-value set obtains one bearer for the
+      set in one acquisition and sends it (unit test). — 2026-11-27
+      (STEP-M14-160): test_auth `test_set_binding_one_acquisition` — a
+      POST through `ehem_proto_request_json` declaring
+      `keymgmt:use:<kid A> keymgmt:use:<kid B>` (the internal
+      space-separated set form, proto_auth.h): 3 requests — GET, POST with
+      the claim `["keymgmt:use:<A>","keymgmt:use:<B>"]`, the call with that
+      bearer; each member alone is then a hit; the same call declaring the
+      set in the other order reuses the bearer (no acquisition) and its
+      403 names the declared set in the detail; one acquisition counted.
 - [x] 403 on an ordinary authenticated request → `EHEM_ERR_SCOPE_DENIED`
       with `http_status` 403 and a detail naming the declared scope (unit
       test). — 2026-11-27: test_auth `test_scoped_403_scope_denied`

@@ -70,14 +70,27 @@ no longer carries a second RFC 2119 keyword (one per statement,
 REQUIREMENTS-MANAGEMENT §3.3); its meaning is unchanged.
 
 **Acceptance criteria:**
-- [ ] Two requests needing the same scope perform one token acquisition
-      (fake-transport unit test asserting request counts).
-- [ ] Requests needing different scopes that no cached set covers acquire
+- [x] Two requests needing the same scope perform one token acquisition
+      (fake-transport unit test asserting request counts). — 2026-11-27
+      (STEP-M14-160, the set-keyed cache): test_auth
+      `test_cache_same_scope_reuse` (2 requests, the second ensure a hit
+      returning the same token); for a set, `test_prefetch_set_one_login`
+      (one GET + one POST serve every member).
+- [x] Requests needing different scopes that no cached set covers acquire
       and cache independently (unit test); the set behaviour itself is
-      REQ-AUTH-014's criteria.
-- [ ] A token whose `exp` is within the skew window is re-acquired before
+      REQ-AUTH-014's criteria. — 2026-11-27 (STEP-M14-160): test_auth
+      `test_cache_per_scope_isolation` (`keymgmt:gen` then `keymgmt:list` →
+      4 requests, two tokens, the first still a hit) and
+      `test_prefetch_set_one_login` (`keymgmt:del`, no member of the
+      prefetched set → an entry of its own; the set entry keeps serving).
+- [x] A token whose `exp` is within the skew window is re-acquired before
       use; the cache honors a shorter device-issued `exp` over the
-      requested lifetime (unit tests with crafted token payloads).
+      requested lifetime (unit tests with crafted token payloads). —
+      2026-11-27 (STEP-M14-160): test_auth `test_cache_skew_window_reacquire`
+      (exp now + 30 → re-acquired on the next use),
+      `test_cache_device_shortened_exp` (exp now + 120 → re-acquired at
+      now + 90), and for a set entry `test_set_skew_window_member_reacquires`
+      (a hit at now + 59, the member alone re-acquired at now + 60).
 - [x] A crafted bearer whose payload segment is about 1500 base64url
       characters (and one at the 2048-character bearer limit) is cached
       until its own `exp` minus the skew, not the fallback (unit test). —
@@ -99,11 +112,24 @@ REQUIREMENTS-MANAGEMENT §3.3); its meaning is unchanged.
       re-acquisition at +3540 s); clock seam `ehem_auth_test_set_clock`.
       Mutation check: with the seeded fallback back at 3600 s the first
       fails.
-- [ ] With retention disabled, post-expiry requests fail
+- [x] With retention disabled, post-expiry requests fail
       `EHEM_ERR_AUTH_EXPIRED` without a network re-login attempt (unit test).
-- [ ] `ehem_logout` drops the cache and zeroizes credentials; subsequent
+      — 2026-11-27 (STEP-M14-160): test_auth
+      `test_retention_off_expired_no_network` (a stale token after the
+      first login → AUTH_EXPIRED, still 2 requests) and
+      `test_prefetch_arg_and_no_session` (retention off: a covered set →
+      OK, an uncovered one → AUTH_EXPIRED, no request).
+- [x] `ehem_logout` drops the cache and zeroizes credentials; subsequent
       authenticated calls fail `EHEM_ERR_AUTH_FAILED` (or `AUTH_EXPIRED`)
       without sending Authorization headers (unit test); ASan/LSan clean.
+      — 2026-11-27 (STEP-M14-160): test_auth `test_logout_drops_cache`
+      (after logout AUTH_EXPIRED with no request — so no Authorization
+      header — and `test_prefetch_arg_and_no_session` the same for
+      `ehem_auth_prefetch`), test_mobile `test_mode_switching_and_logout`
+      (mobile logout → AUTH_EXPIRED, no request); `./dev test asan`
+      (gcc ASan/LSan) 40/40 with no sanitizer report — the entries are
+      scrubbed by `entry_free` on logout, replacement, expiry pruning and
+      the 401 drop.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Requests needing different scopes acquire and cache independently

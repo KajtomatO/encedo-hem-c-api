@@ -2,7 +2,25 @@
  * proto_auth.h — internal session engine: login, token cache, ensure-token.
  *
  * implements: REQ-AUTH-001 (the eJWT challenge–response), REQ-AUTH-002 (the
- *             scope-keyed cache with silent refresh + credential retention)
+ *             cache keyed by scope set, with silent refresh + credential
+ *             retention), REQ-AUTH-014 (scope sets: the internal set form)
+ *
+ * SCOPE SETS (REQ-AUTH-014). Everywhere this header (and proto_common.h)
+ * takes a `scope`, it is ONE value or a SET in the public space-separated
+ * form: 1..8 values joined by single spaces ("keymgmt:list keymgmt:gen"),
+ * the form the firmware itself seals (OAS 1342). A binding that needs two
+ * scopes in ONE token — X-Wing, and HPKE with `ext_kid`, need both
+ * keymgmt:use values (OAS 7197-7198, 7275-7276, 7376-7377, 7507-7508) —
+ * declares the set as its scope:
+ *     ehem_proto_request_json(ctx, EHEM_HTTP_POST, path, body,
+ *         "keymgmt:use:<kid> keymgmt:use:<ext_kid>", ...)
+ * and gets one bearer for both. The cache holds one entry per acquired set
+ * and serves a lookup (one value or a set) from any unexpired entry whose
+ * set contains every looked-up value, in any order — the newest such entry
+ * first; on a miss exactly the looked-up set is acquired. On the wire a
+ * one-value set is a JSON string (the 1.x bytes) and a larger set a JSON
+ * array in the caller's order (the eJWT `scope` claim, the ext/request
+ * `scope` member).
  *
  * INTERNAL header. The public entry points (ehem_login/ehem_logout) live in
  * <ehem/auth.h>; this header adds the pieces other internal components use:
@@ -41,11 +59,15 @@ bool ehem_scope_list_is_valid(const char *s);
 /*
  * The client-side scope check every entry point that sends a requested scope
  * runs before any network I/O (REQ-AUTH-013): ehem_auth_ensure_token,
- * ehem_ext_request and ehem_ext_confirm_begin. Each takes ONE scope value
- * (the wire form of a set — a JSON array — is REQ-AUTH-014's). A violation
- * is recorded on `ctx` as EHEM_ERR_ARG, http_status 0, with a detail naming
- * the value (cut to its first 48 characters) and prefixed `what`. Returns
- * EHEM_OK or EHEM_ERR_ARG.
+ * ehem_auth_prefetch, ehem_ext_request and ehem_ext_confirm_begin. Each takes
+ * one value or a set — the list grammar of ehem_scope_list_is_valid (the
+ * wire form of a set, a JSON array, is REQ-AUTH-014's). A violation is
+ * recorded on `ctx` as EHEM_ERR_ARG, http_status 0, with a detail prefixed
+ * `what` that quotes the scope as given (cut to its first 48 characters)
+ * and, for a list, names the offending value and the rule it breaks (the
+ * invalid member, the repeated value, the ninth value, the second storage:*
+ * value) — for a spacing fault, which has no value, the spacing rule.
+ * Returns EHEM_OK or EHEM_ERR_ARG.
  */
 ehem_rc ehem_scope_check(ehem_ctx *ctx, const char *what, const char *scope);
 
@@ -65,42 +87,59 @@ bool ehem_jwt_payload_int64(const char *jwt, const char *claim,
 #define EHEM_BEARER_MAX 2048
 
 /*
- * Ensure a valid bearer token for `scope` is available and hand back a borrowed
- * pointer to it in *token_out (owned by the context's cache; valid until the
- * next auth operation on the same context — the caller copies it into an
- * Authorization header immediately and does not retain it).
+ * Ensure a valid bearer token covering `scope` — one value or a set (above)
+ * — is available and hand back a borrowed pointer to it in *token_out (owned
+ * by the context's cache; valid until the next auth operation on the same
+ * context — the caller copies it into an Authorization header immediately
+ * and does not retain it).
  *
- * `scope` is first checked by ehem_scope_check (one scope value): an invalid
- * one is EHEM_ERR_ARG (http_status 0, the value in the detail) with no
- * network traffic. Returns a cached token when one is present and outside the
- * 60 s expiry skew; otherwise runs the REQ-AUTH-001 flow (challenge GET →
- * derive → POST eJWT) and caches the result. With no retained credential
- * (never logged in, logged out, or the passphrase was scrubbed under
- * no_credential_retention) a cache miss is EHEM_ERR_AUTH_EXPIRED with no
- * network traffic. Other failures map per REQ-API-013 (POST 401 →
- * EHEM_ERR_AUTH_FAILED; POST 400 → EHEM_ERR_ARG, http_status 400, the
- * requested scope named) with ehem_last_error detail. EHEM_ERR_ARG on a NULL
- * argument.
+ * `scope` is first checked by ehem_scope_check (the list grammar): an
+ * invalid one is EHEM_ERR_ARG (http_status 0, the value in the detail) with
+ * no network traffic. Returns the bearer of the newest unexpired entry
+ * (outside the 60 s skew) whose set contains every value of `scope`, in any
+ * order; otherwise acquires ONE bearer for exactly `scope` — the
+ * REQ-AUTH-001 flow (challenge GET → derive → POST eJWT with the set's
+ * scope claim), or one push confirmation in mobile mode — and caches it as
+ * one entry for the set. With no retained credential (never logged in,
+ * logged out, or the passphrase was scrubbed under no_credential_retention)
+ * a cache miss is EHEM_ERR_AUTH_EXPIRED with no network traffic. Other
+ * failures map per REQ-API-013 (POST 401 → EHEM_ERR_AUTH_FAILED; POST 400 →
+ * EHEM_ERR_ARG, http_status 400, the requested scope named) with
+ * ehem_last_error detail. EHEM_ERR_ARG on a NULL argument. The public
+ * ehem_auth_prefetch (<ehem/auth.h>) is this lookup without the token.
  */
 ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
                                const char **token_out);
 
 /*
- * Drop the cached token for `scope` (all scopes when `scope` is NULL), scrubbing
- * it. Used by the authenticated request path (REQ-AUTH-003) when the device
- * rejects a token with 401: the next ehem_auth_ensure_token then re-acquires.
+ * The REQ-AUTH-003 401 retry for a request that declared `scope` and was
+ * sent with the bearer `sent_token` (REQ-AUTH-014's 401 rule): every cache
+ * entry holding that bearer is dropped — for all members of its set at once
+ * — and ONE acquisition requests the dropped (newest) entry's whole set, or
+ * `scope` when no entry holds the bearer any more. Never a cache hit: the
+ * retry always gets a fresh bearer. *token_out as ehem_auth_ensure_token (a
+ * bearer covering `scope`). Failures as ehem_auth_ensure_token's
+ * acquisition; EHEM_ERR_ARG on a NULL ctx / scope / token_out.
+ */
+ehem_rc ehem_auth_reacquire(ehem_ctx *ctx, const char *scope,
+                            const char *sent_token, const char **token_out);
+
+/*
+ * Drop, scrubbing them, every cached entry whose set contains every value of
+ * `scope` (the whole cache when `scope` is NULL — the reboot / wipe paths).
  * NULL-safe on ctx / an unlogged-in context (no-op).
  */
 void ehem_auth_invalidate(ehem_ctx *ctx, const char *scope);
 
 /*
- * Seed the scope-keyed cache with an externally-acquired bearer (the ExtAuth
- * confirm engine, REQ-AUTH-009; the ehem_device_init bearer, REQ-AUTH-011).
- * Entry expiry from the bearer's own exp claim minus skew; when the exp
- * cannot be read, the firmware's default lifetime of 300 s minus skew (never
- * the 3600 s a passphrase login requests — REQ-AUTH-002). Creates the auth
- * state if absent — mobile mode holds no passphrase. EHEM_ERR_ARG /
- * EHEM_ERR_NOMEM.
+ * Seed the set-keyed cache with an externally-acquired bearer (the ExtAuth
+ * confirm engine, REQ-AUTH-009; the ehem_device_init bearer, REQ-AUTH-011)
+ * as the newest entry for the value or set `scope` (an entry for the same
+ * set, in any order, is replaced). Entry expiry from the bearer's own exp
+ * claim minus skew; when the exp cannot be read, the firmware's default
+ * lifetime of 300 s minus skew (never the 3600 s a passphrase login requests
+ * — REQ-AUTH-002). Creates the auth state if absent — mobile mode holds no
+ * passphrase. EHEM_ERR_ARG / EHEM_ERR_NOMEM.
  */
 ehem_rc ehem_auth_cache_seed(ehem_ctx *ctx, const char *scope,
                              const char *token);
@@ -135,5 +174,16 @@ void ehem_auth_test_set_clock(int64_t (*fn)(void));
  * unit-test use only.
  */
 void ehem_auth_test_set_kdf_iters(uint32_t iters);
+
+/*
+ * Test-only acquisition counter (never exported; hidden visibility): the
+ * number of bearers the session engine of `ctx` has acquired — successful
+ * passphrase logins and mobile confirmations through ensure-token, prefetch
+ * and the 401 retry — since its session state was created (ehem_logout
+ * resets it; a bearer seeded by a direct ehem_ext_confirm_* call is not
+ * counted). 0 for a NULL ctx or one without session state. Lets a live test
+ * count logins without wrapping the transport.
+ */
+unsigned long ehem_auth_test_acquisitions(const ehem_ctx *ctx);
 
 #endif /* EHEM_PROTO_AUTH_H */

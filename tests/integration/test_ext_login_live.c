@@ -22,7 +22,12 @@
  *           consumed), a second redeem → 401 (single use); the bearer
  *           lifetime — an authreply exp of now + 2 days → a bearer capped at
  *           now + 12 h, no exp → now + 5 min; a sealed scope that breaks the
- *           scope rules ("bogus") → 406 → EHEM_ERR_AUTH_FAILED),
+ *           scope rules ("bogus") → 406 → EHEM_ERR_AUTH_FAILED; a scope SET
+ *           "keymgmt:list system:config" → the decrypted entry is that
+ *           string, the redeemed bearer's scope claim the JSON array of
+ *           both, and the bearer serves both GET /api/system/config and
+ *           GET /api/keymgmt/list),
+ *           REQ-AUTH-014 (the set path through ext/request and ext/token),
  *           REQ-TEST-006 (the full simulated login cycle runs unattended
  *           with zero broker traffic; the sim only echoes the request's ctx)
  *
@@ -240,6 +245,34 @@ static ehem_rc timed_token(ehem_ctx *c, const char *what,
             "%ld ms\n", what, ehem_rc_str(rc), ehem_last_error(c)->http_status,
             ms);
     return rc;
+}
+
+/* GET `path` on the device with `Authorization: Bearer <token>` (the raw
+ * transport, as the config leg below); returns the HTTP status. */
+static long get_with_bearer(const char *token, const char *path)
+{
+    char authz[2100];
+    int m = snprintf(authz, sizeof authz, "Bearer %s", token);
+    ehem_header hdr;
+    ehem_request req;
+    ehem_response resp;
+    long status;
+
+    assert_true(m > 0 && (size_t)m < sizeof authz);
+    hdr.name = "Authorization";
+    hdr.value = authz;
+    memset(&req, 0, sizeof req);
+    req.method = EHEM_HTTP_GET;
+    req.path = path;
+    req.headers = &hdr;
+    req.header_count = 1;
+    memset(&resp, 0, sizeof resp);
+    assert_int_equal(ehem_transport_send(g_ctx->transport, &req, &resp),
+                     EHEM_OK);
+    status = resp.status;
+    ehem_response_free(&resp);
+    ehem_zeroize(authz, sizeof authz);
+    return status;
 }
 
 /* A bearer's iat / exp claims. */
@@ -466,6 +499,61 @@ static void test_full_login_roundtrip(void **state)
                                "breaks the scope rules"));
         assert_null(tok);
         free(ar);
+        ehem_json_free(pl);
+    }
+
+    /* --- a scope SET (REQ-AUTH-007, REQ-AUTH-014): ehem_ext_request with
+     *     two values sends the JSON array; the device seals them joined by
+     *     one space (OAS 1342) and ext/token issues an array scope for more
+     *     than one value (OAS 1446-1448) — one approval, both scopes ------- */
+    {
+        static const char set2[] = "keymgmt:list system:config";
+        uint8_t jti_s[32];
+        int64_t s_iat = 0, s_exp = 0;
+        char *tok = NULL;
+        const char *v0 = NULL, *v1 = NULL;
+        const ehem_json *sc;
+        ehem_json *pl = run_request(anon, set2, "ehemtest-set", NULL, eid_raw,
+                                    jti_s);
+        assert_true(ehem_json_get_int64(pl, "iat", &s_iat));
+        assert_true(ehem_json_get_int64(pl, "exp", &s_exp));
+        assert_int_equal(s_exp - s_iat, 3600);   /* no keymgmt:use rewrite */
+        char *plain_s = decrypt_own_entry(pl, pid_b64, &identity, eid_raw,
+                                          jti_s);
+        fprintf(stderr, "[test_ext_login_live] ext/request [\"keymgmt:list\","
+                "\"system:config\"]: the sealed entry decrypts to \"%s\"\n",
+                plain_s);
+        assert_string_equal(plain_s, set2);
+        char *ar = build_authreply(&identity, eid_raw, jti_s, pid_b64, plain_s,
+                                   "ehemtest-set", 1, s_exp);
+        assert_int_equal(timed_token(anon, "scope set (2 values)", ar, &tok),
+                         EHEM_OK);
+        ehem_json *bj = ehem_sim_jwt_peek(tok);
+        assert_non_null(bj);
+        sc = ehem_json_get(bj, "scope");
+        assert_true(ehem_json_is_array(sc));
+        assert_int_equal((int)ehem_json_array_size(sc), 2);
+        assert_true(ehem_json_as_string(ehem_json_array_get(sc, 0), &v0));
+        assert_true(ehem_json_as_string(ehem_json_array_get(sc, 1), &v1));
+        assert_string_equal(v0, "keymgmt:list");
+        assert_string_equal(v1, "system:config");
+        fprintf(stderr, "[test_ext_login_live] the redeemed bearer's scope "
+                "claim: [\"%s\",\"%s\"] (array)\n", v0, v1);
+        /* Both scopes work with the one bearer. */
+        {
+            long st_cfg = get_with_bearer(tok, "/api/system/config");
+            long st_list = get_with_bearer(tok, "/api/keymgmt/list");
+            fprintf(stderr, "[test_ext_login_live] set bearer: GET "
+                    "/api/system/config -> %ld, GET /api/keymgmt/list -> "
+                    "%ld\n", st_cfg, st_list);
+            assert_int_equal(st_cfg, 200);
+            assert_int_equal(st_list, 200);
+        }
+        ehem_json_free(bj);
+        ehem_zeroize(tok, strlen(tok));
+        ehem_ext_token_free(tok);
+        free(ar);
+        free(plain_s);
         ehem_json_free(pl);
     }
 

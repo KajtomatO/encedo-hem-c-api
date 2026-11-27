@@ -1,4 +1,5 @@
 ehem_attestation_free
+ehem_auth_prefetch
 ehem_build_info_get
 ehem_cert_info_free
 ehem_cert_inspect

@@ -1,9 +1,10 @@
 /*
  * proto_auth.c — the session engine: passphrase login, the eJWT challenge
- * exchange, and a scope-keyed bearer-token cache with silent refresh.
+ * exchange, and a bearer-token cache keyed by scope SET with silent refresh.
  *
  * implements: REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-004, REQ-AUTH-005,
- *             REQ-AUTH-010, REQ-AUTH-011, REQ-AUTH-012, REQ-AUTH-013
+ *             REQ-AUTH-010, REQ-AUTH-011, REQ-AUTH-012, REQ-AUTH-013,
+ *             REQ-AUTH-014
  *
  * Mirrors the reference python client's Auth (encedo-hem-python-api auth.py):
  * ehem_login() records the credential (lazily, no network); the first
@@ -44,12 +45,14 @@
 /* Session state                                                              */
 /* -------------------------------------------------------------------------- */
 
-/* One cached bearer token, keyed by its scope string. */
+/* One cached bearer token, keyed by the scope SET it was requested for
+ * (REQ-AUTH-014): 1..8 values joined by single spaces, in the order they were
+ * requested. The entry serves every lookup whose values are all members. */
 struct token_entry {
-    char               *scope;   /* owned */
+    char               *scope;   /* owned: the set as requested */
     char               *token;   /* owned, NUL-terminated */
     int64_t             exp;     /* cache expiry (unix), skew already applied */
-    struct token_entry *next;
+    struct token_entry *next;    /* newest first */
 };
 
 struct ehem_auth {
@@ -58,6 +61,7 @@ struct ehem_auth {
     bool    retain;           /* false → scrub passphrase after first use */
     char   *username;         /* last challenge `lbl`, or NULL (debug only) */
     bool    mobile;           /* REQ-AUTH-010: acquire via push-confirm */
+    unsigned long acquisitions;   /* bearers the engine acquired (test seam) */
     struct token_entry *cache;
 };
 
@@ -116,14 +120,87 @@ static void scrub_passphrase(struct ehem_auth *a)
 }
 
 /* -------------------------------------------------------------------------- */
-/* Token cache                                                                */
+/* Token cache (keyed by scope set, REQ-AUTH-014)                             */
 /* -------------------------------------------------------------------------- */
 
-static struct token_entry *cache_find(struct ehem_auth *a, const char *scope)
+/* True iff the value `v` (`vlen` bytes, no space) is a member of `set` (values
+ * joined by single spaces) — an exact, case-sensitive comparison. */
+static bool set_has(const char *set, const char *v, size_t vlen)
+{
+    const char *p = set;
+    for (;;) {
+        const char *sp = strchr(p, ' ');
+        size_t len = (sp != NULL) ? (size_t)(sp - p) : strlen(p);
+        if (len == vlen && memcmp(p, v, vlen) == 0) {
+            return true;
+        }
+        if (sp == NULL) {
+            return false;
+        }
+        p = sp + 1;
+    }
+}
+
+/* True iff every value of `lookup` is a member of `set`, in any order (a
+ * superset match — lead decision L5). */
+static bool set_covers(const char *set, const char *lookup)
+{
+    const char *p = lookup;
+    for (;;) {
+        const char *sp = strchr(p, ' ');
+        size_t len = (sp != NULL) ? (size_t)(sp - p) : strlen(p);
+        if (!set_has(set, p, len)) {
+            return false;
+        }
+        if (sp == NULL) {
+            return true;
+        }
+        p = sp + 1;
+    }
+}
+
+/* The same members in any order (a valid set holds no value twice, so the
+ * mutual cover is equality). */
+static bool set_equal(const char *a, const char *b)
+{
+    return set_covers(a, b) && set_covers(b, a);
+}
+
+/* Scrub and free one entry (a bearer token is sensitive material). */
+static void entry_free(struct token_entry *e)
+{
+    free(e->scope);
+    if (e->token != NULL) {
+        ehem_zeroize(e->token, strlen(e->token));
+        free(e->token);
+    }
+    free(e);
+}
+
+/*
+ * The newest unexpired entry whose set contains every value of `lookup` (one
+ * value or a set, any order), or NULL — so one bearer serves every member of
+ * the set it was acquired for, and a value may belong to several entries.
+ * implements: REQ-AUTH-002 (the set-keyed lookup), REQ-AUTH-014
+ */
+static struct token_entry *cache_find(struct ehem_auth *a, const char *lookup,
+                                      int64_t now)
 {
     struct token_entry *e;
     for (e = a->cache; e != NULL; e = e->next) {
-        if (strcmp(e->scope, scope) == 0) {
+        if (e->exp > now && set_covers(e->scope, lookup)) {
+            return e;
+        }
+    }
+    return NULL;
+}
+
+/* The entry acquired for exactly the set `set` (any order), expired or not. */
+static struct token_entry *cache_find_set(struct ehem_auth *a, const char *set)
+{
+    struct token_entry *e;
+    for (e = a->cache; e != NULL; e = e->next) {
+        if (set_equal(e->scope, set)) {
             return e;
         }
     }
@@ -135,51 +212,46 @@ static void cache_clear(struct ehem_auth *a)
     struct token_entry *e = a->cache;
     while (e != NULL) {
         struct token_entry *next = e->next;
-        free(e->scope);
-        /* A bearer token is sensitive material — scrub before releasing. */
-        if (e->token != NULL) {
-            ehem_zeroize(e->token, strlen(e->token));
-            free(e->token);
-        }
-        free(e);
+        entry_free(e);
         e = next;
     }
     a->cache = NULL;
 }
 
-/* Insert or replace the cached token for `scope`. Returns the stored entry, or
- * NULL on allocation failure (the cache is left unchanged on failure). */
-static struct token_entry *cache_put(struct ehem_auth *a, const char *scope,
-                                     const char *token, int64_t exp)
+/*
+ * Cache `token` as the NEWEST entry for the set `set` (head of the list): an
+ * entry for the same set in any order is replaced, and entries already
+ * expired at `now` are scrubbed — they can serve nothing. Returns the stored
+ * entry, or NULL on allocation failure (the cache is left unchanged then).
+ */
+static struct token_entry *cache_put(struct ehem_auth *a, const char *set,
+                                     const char *token, int64_t exp,
+                                     int64_t now)
 {
-    struct token_entry *e = cache_find(a, scope);
-    char *tok_copy = auth_strdup(token);
-    if (tok_copy == NULL) {
-        return NULL;
-    }
-    if (e != NULL) {
-        /* Replace the token in place; scrub the old one first. */
-        ehem_zeroize(e->token, strlen(e->token));
-        free(e->token);
-        e->token = tok_copy;
-        e->exp   = exp;
-        return e;
-    }
+    struct token_entry *e, **pp;
+
     e = calloc(1, sizeof *e);
     if (e == NULL) {
-        ehem_zeroize(tok_copy, strlen(tok_copy));
-        free(tok_copy);
         return NULL;
     }
-    e->scope = auth_strdup(scope);
-    if (e->scope == NULL) {
-        ehem_zeroize(tok_copy, strlen(tok_copy));
-        free(tok_copy);
-        free(e);
+    e->scope = auth_strdup(set);
+    e->token = auth_strdup(token);
+    if (e->scope == NULL || e->token == NULL) {
+        entry_free(e);
         return NULL;
     }
-    e->token = tok_copy;
-    e->exp   = exp;
+    e->exp = exp;
+
+    pp = &a->cache;
+    while (*pp != NULL) {
+        struct token_entry *cur = *pp;
+        if (cur->exp <= now || set_equal(cur->scope, set)) {
+            *pp = cur->next;
+            entry_free(cur);
+        } else {
+            pp = &cur->next;
+        }
+    }
     e->next  = a->cache;
     a->cache = e;
     return e;
@@ -243,53 +315,85 @@ bool ehem_scope_value_is_valid(const char *v)
     return false;
 }
 
+/* Why a scope list fails the grammar (SCOPE_OK: it does not). */
+enum scope_fault {
+    SCOPE_OK = 0,
+    SCOPE_BAD_VALUE,     /* NULL, "" or a value outside the value grammar */
+    SCOPE_SPACING,       /* an empty value: leading, trailing, double space */
+    SCOPE_TOO_MANY,      /* more than EHEM_SCOPE_LIST_MAX values */
+    SCOPE_DUPLICATE,     /* a value twice */
+    SCOPE_TWO_STORAGE    /* more than one storage:* value */
+};
+
 /*
  * A scope list: 1..8 values joined by exactly one ASCII space — the form
  * ext/request seals (OAS 1342, 9983-9985) — each a valid value, none twice,
  * at most one storage:* value (scope_parse, api_auth.c:223-274; AuthScope,
- * OAS 9209-9226). The longest valid list is 8 x 44 + 7 = 359 bytes.
- * implements: REQ-AUTH-013 (the list grammar)
+ * OAS 9209-9226). The longest valid list is 8 x 44 + 7 = 359 bytes. On a
+ * fault naming one value, *bad / *bad_len point at it inside `s`.
  */
-bool ehem_scope_list_is_valid(const char *s)
+static enum scope_fault scope_list_diagnose(const char *s, const char **bad,
+                                            size_t *bad_len)
 {
     char vals[EHEM_SCOPE_LIST_MAX][EHEM_SCOPE_VALUE_MAX + 1];
     size_t n = 0, i, len;
     int storage = 0;
     const char *p, *sp;
 
+    *bad = s;
+    *bad_len = 0;
     if (s == NULL || s[0] == '\0') {
-        return false;
+        return SCOPE_BAD_VALUE;
     }
     p = s;
     for (;;) {
         sp = strchr(p, ' ');
         len = (sp != NULL) ? (size_t)(sp - p) : strlen(p);
-        /* An empty value is a leading, trailing or double space. */
-        if (len == 0 || len > EHEM_SCOPE_VALUE_MAX ||
-            n == EHEM_SCOPE_LIST_MAX) {
-            return false;
+        *bad = p;
+        *bad_len = len;
+        if (len == 0) {
+            return SCOPE_SPACING;
+        }
+        if (n == EHEM_SCOPE_LIST_MAX) {
+            return SCOPE_TOO_MANY;
+        }
+        if (len > EHEM_SCOPE_VALUE_MAX) {
+            return SCOPE_BAD_VALUE;
         }
         memcpy(vals[n], p, len);
         vals[n][len] = '\0';
         if (!ehem_scope_value_is_valid(vals[n])) {
-            return false;
+            return SCOPE_BAD_VALUE;
         }
         for (i = 0; i < n; i++) {
             if (strcmp(vals[i], vals[n]) == 0) {
-                return false;   /* duplicate */
+                return SCOPE_DUPLICATE;
             }
         }
         if (strncmp(vals[n], SCOPE_STORAGE_FAMILY,
                     sizeof SCOPE_STORAGE_FAMILY - 1) == 0 && storage++ > 0) {
-            return false;       /* one disk per token */
+            return SCOPE_TWO_STORAGE;   /* one disk per token */
         }
         n++;
         if (sp == NULL) {
-            return true;
+            return SCOPE_OK;
         }
         p = sp + 1;
     }
 }
+
+/* implements: REQ-AUTH-013 (the list grammar) */
+bool ehem_scope_list_is_valid(const char *s)
+{
+    const char *bad;
+    size_t bad_len;
+    return scope_list_diagnose(s, &bad, &bad_len) == SCOPE_OK;
+}
+
+/* The value rule every refusal of a value explains (REQ-AUTH-013). */
+#define SCOPE_VALUE_RULE "a fixed name such as keymgmt:list, " \
+                         "keymgmt:use:<32 hex> or storage:disk<0|1>[:ro|:rw] " \
+                         "(at most 44 chars)"
 
 /*
  * The check before any I/O: on the login the device detects a refused scope
@@ -297,25 +401,65 @@ bool ehem_scope_list_is_valid(const char *s)
  * login counts toward the device-wide login failure delay (OAS 734-739);
  * ext/request (not delayed, no challenge, OAS 1309) would still answer 400
  * after the confirm paths opened a broker session — so a scope the firmware
- * rules reject never leaves the SDK. One value per entry point; the wire
- * form of a set is REQ-AUTH-014's.
+ * rules reject never leaves the SDK. Every entry point takes one value or a
+ * set (the list grammar); the wire form of a set — a JSON array — is
+ * REQ-AUTH-014's. The detail quotes the scope as given (its first 48
+ * characters) and, for a list, names the offending value — the invalid
+ * member, the repeated value, the ninth value or the second storage:* value
+ * — or, for a spacing fault (an empty value), the spacing rule.
  * implements: REQ-AUTH-013 (EHEM_ERR_ARG before any network I/O)
  */
 ehem_rc ehem_scope_check(ehem_ctx *ctx, const char *what, const char *scope)
 {
-    size_t len;
+    const char *bad;
+    size_t bad_len, len;
+    int cut;
+    enum scope_fault f = scope_list_diagnose(scope, &bad, &bad_len);
+    const char *shown = (scope != NULL) ? scope : "(null)";
+    const char *more;
 
-    if (ehem_scope_value_is_valid(scope)) {
+    if (f == SCOPE_OK) {
         return EHEM_OK;
     }
     len = (scope != NULL) ? strlen(scope) : 0;
+    more = (len > 48) ? "..." : "";
+    cut = (int)(bad_len > EHEM_SCOPE_VALUE_MAX ? EHEM_SCOPE_VALUE_MAX : bad_len);
+
+    switch (f) {
+    case SCOPE_SPACING:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: invalid scope '%.48s%s' - values are "
+                             "separated by exactly one space (no leading, "
+                             "trailing or double space)", what, shown, more);
+    case SCOPE_TOO_MANY:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: invalid scope '%.48s%s' - value '%.*s%s' "
+                             "is a ninth value (at most 8)", what, shown,
+                             more, cut, bad,
+                             bad_len > EHEM_SCOPE_VALUE_MAX ? "..." : "");
+    case SCOPE_DUPLICATE:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: invalid scope '%.48s%s' - value '%.*s' "
+                             "appears twice", what, shown, more, cut, bad);
+    case SCOPE_TWO_STORAGE:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: invalid scope '%.48s%s' - value '%.*s' is "
+                             "a second storage:* value (one disk per token)",
+                             what, shown, more, cut, bad);
+    default:
+        break;
+    }
+    if (scope != NULL && strchr(scope, ' ') != NULL) {
+        /* One value of a list: name it. */
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: invalid scope '%.48s%s' - value '%.*s%s' is "
+                             "not " SCOPE_VALUE_RULE, what, shown, more, cut,
+                             bad, bad_len > EHEM_SCOPE_VALUE_MAX ? "..." : "");
+    }
     return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                         "%s: invalid scope '%.48s%s' - expected one exact "
-                         "value of at most 44 chars: a fixed name such as "
-                         "keymgmt:list, keymgmt:use:<32 hex> or "
-                         "storage:disk<0|1>[:ro|:rw]",
-                         what, scope != NULL ? scope : "(null)",
-                         len > 48 ? "..." : "");
+                         "%s: invalid scope '%.48s%s' - expected 1..8 values "
+                         "separated by single spaces, each " SCOPE_VALUE_RULE,
+                         what, shown, more);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -390,14 +534,17 @@ static bool decode_bearer_exp(const char *token, int64_t *out)
  * exp claim minus skew; an unreadable exp falls back to the firmware default
  * of 300 s (an ext/token bearer lives as long as the authreply's exp — 5 min
  * when absent, OAS 1455-1458), so an unreadable mobile bearer is never served
- * past its likely expiry.
- * implements: REQ-AUTH-002 (the 300 s seeded fallback)
+ * past its likely expiry. The entry is keyed by `scope` — the REQUESTED value
+ * or set (the device does not compare the approved scope with the request,
+ * OAS 1452-1454), so one confirmation of a set serves every member.
+ * implements: REQ-AUTH-002 (the 300 s seeded fallback), REQ-AUTH-014 (the
+ *             bearer seeded under the requested set)
  */
 ehem_rc ehem_auth_cache_seed(ehem_ctx *ctx, const char *scope,
                              const char *token)
 {
     struct ehem_auth *a;
-    int64_t real_exp;
+    int64_t real_exp, now;
 
     if (ctx == NULL || scope == NULL || token == NULL) {
         return EHEM_ERR_ARG;
@@ -410,10 +557,11 @@ ehem_rc ehem_auth_cache_seed(ehem_ctx *ctx, const char *scope,
         }
     }
     a = ctx->auth;
+    now = auth_now();
     if (!decode_bearer_exp(token, &real_exp)) {
-        real_exp = auth_now() + AUTH_SEEDED_LIFETIME;
+        real_exp = now + AUTH_SEEDED_LIFETIME;
     }
-    if (cache_put(a, scope, token, real_exp - AUTH_TOKEN_SKEW) == NULL) {
+    if (cache_put(a, scope, token, real_exp - AUTH_TOKEN_SKEW, now) == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     return EHEM_OK;
@@ -686,11 +834,12 @@ static ehem_rc acquire_token(ehem_ctx *ctx, struct ehem_auth *a,
     }
 
     /* Cache the token honoring its own exp claim when readable (the device
-     * shortens some scopes), else the requested lifetime; minus the skew. */
+     * shortens some scopes), else the requested lifetime; minus the skew.
+     * One entry for the whole requested set: it serves every member. */
     if (!decode_bearer_exp(token, &real_exp)) {
         real_exp = now + AUTH_TOKEN_LIFETIME;
     }
-    entry = cache_put(a, scope, token, real_exp - AUTH_TOKEN_SKEW);
+    entry = cache_put(a, scope, token, real_exp - AUTH_TOKEN_SKEW, now);
     ehem_json_free(result);
     if (entry == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
@@ -707,45 +856,32 @@ static ehem_rc acquire_token(ehem_ctx *ctx, struct ehem_auth *a,
 }
 
 /* -------------------------------------------------------------------------- */
-/* ensure-token chokepoint                                                    */
+/* Acquisition and the ensure-token chokepoint                                */
 /* -------------------------------------------------------------------------- */
 
-ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
-                               const char **token_out)
+/*
+ * ONE acquisition for exactly the value or set `scope` (already validated),
+ * whatever the cache holds: passphrase mode runs the REQ-AUTH-001 exchange
+ * once — one challenge GET and one token POST, with the REQ-AUTH-004 /
+ * REQ-AUTH-005 check-ins — and mobile mode one confirmation (REQ-AUTH-009
+ * begin / wait / cancel; one ext/request for the whole set, so one push and
+ * one confirm_notice call with the set string). The bearer lands in the
+ * cache as ONE entry for the whole set, serving every member.
+ * implements: REQ-AUTH-014 (one acquisition per set), REQ-AUTH-010 (the
+ *             mobile set path: one push per set)
+ */
+static ehem_rc acquire_set(ehem_ctx *ctx, const char *scope,
+                           const char **token_out)
 {
-    struct ehem_auth *a;
+    struct ehem_auth *a = ctx->auth;
     struct token_entry *e;
-    int64_t now;
+    int64_t now = auth_now();
     bool recovery_spent = false;   /* one recovery check-in per call, total */
     bool drift_evident  = false;
     bool proactive_failed = false;
     ehem_rc rc;
 
-    if (ctx == NULL || scope == NULL || token_out == NULL) {
-        return EHEM_ERR_ARG;
-    }
     *token_out = NULL;
-
-    /* The token chokepoint of every authenticated binding, passphrase and
-     * mobile mode: a scope the firmware 1.3.x rules reject is EHEM_ERR_ARG
-     * here, before the cache, a check-in or any request.
-     * implements: REQ-AUTH-013 */
-    rc = ehem_scope_check(ctx, "auth", scope);
-    if (rc != EHEM_OK) {
-        return rc;
-    }
-
-    a = ctx->auth;
-    now = auth_now();
-
-    /* Fresh cache hit → no network. */
-    if (a != NULL) {
-        e = cache_find(a, scope);
-        if (e != NULL && e->exp > now) {
-            *token_out = e->token;
-            return EHEM_OK;
-        }
-    }
 
     /*
      * Mobile mode (REQ-AUTH-010): a miss acquires via the push-confirm
@@ -776,12 +912,14 @@ ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
         if (rc != EHEM_OK) {
             return rc;   /* USER_REJECTED / CONFIRM_TIMEOUT / broker error */
         }
-        e = cache_find(a, scope);
+        /* The approval seeded one entry under the REQUESTED set. */
+        e = cache_find_set(a, scope);
         if (e == NULL) {
             return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, NULL,
                                  "mobile login: confirmation succeeded but "
                                  "no bearer was cached for scope '%s'", scope);
         }
+        a->acquisitions++;
         *token_out = e->token;
         return EHEM_OK;
     }
@@ -847,6 +985,9 @@ ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
         }
     }
 
+    if (rc == EHEM_OK) {
+        a->acquisitions++;
+    }
     /* A successful login after a failed proactive check-in: leave a breadcrumb
      * in the (otherwise idle) last-error message so the failure is observable
      * without failing anything. rc/http_status stay untouched. */
@@ -858,34 +999,132 @@ ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
     return rc;
 }
 
+/*
+ * The lookup every token entry point shares: `scope` — one value or a set —
+ * is checked against the firmware 1.3.x grammar first (`what` prefixes the
+ * detail); an unexpired entry whose set contains every value serves it with
+ * no I/O; otherwise ONE acquisition for exactly `scope` — values that some
+ * other entry already covers are not dropped from it.
+ * implements: REQ-AUTH-013 (the token chokepoint of every authenticated
+ *             binding, passphrase and mobile mode: EHEM_ERR_ARG before the
+ *             cache, a check-in or any request), REQ-AUTH-014 (the lookup
+ *             rule, the miss acquires the looked-up set)
+ */
+static ehem_rc ensure_set(ehem_ctx *ctx, const char *what, const char *scope,
+                          const char **token_out)
+{
+    struct token_entry *e;
+    ehem_rc rc;
+
+    *token_out = NULL;
+    rc = ehem_scope_check(ctx, what, scope);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    /* Fresh cache hit → no network. */
+    if (ctx->auth != NULL) {
+        e = cache_find(ctx->auth, scope, auth_now());
+        if (e != NULL) {
+            *token_out = e->token;
+            return EHEM_OK;
+        }
+    }
+    return acquire_set(ctx, scope, token_out);
+}
+
+ehem_rc ehem_auth_ensure_token(ehem_ctx *ctx, const char *scope,
+                               const char **token_out)
+{
+    if (ctx == NULL || scope == NULL || token_out == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    return ensure_set(ctx, "auth", scope, token_out);
+}
+
+/*
+ * Public (REQ-AUTH-014, D4): one bearer for up to 8 scope values — one
+ * passphrase login, or one phone confirmation in mobile mode — seeding the
+ * cache for every member; with exact scope matching on firmware 1.3.x this is
+ * the way to fewer logins and pushes. The bearer never crosses the API.
+ * implements: REQ-AUTH-014 (ehem_auth_prefetch), REQ-AUTH-013 (its entry
+ *             point: a grammar failure is EHEM_ERR_ARG with no I/O)
+ */
+ehem_rc ehem_auth_prefetch(ehem_ctx *ctx, const char *scopes)
+{
+    const char *token = NULL;
+
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    return ensure_set(ctx, "prefetch", scopes, &token);
+}
+
+/*
+ * The 401 retry on sets: every entry that holds the rejected bearer is
+ * dropped — for all the members of its set at once — and ONE acquisition
+ * requests the dropped entry's whole set, so a prefetched set comes back
+ * with one login or one confirmation, not one per member.
+ * implements: REQ-AUTH-003 (the set retry), REQ-AUTH-014 (the 401 rule)
+ */
+ehem_rc ehem_auth_reacquire(ehem_ctx *ctx, const char *scope,
+                            const char *sent_token, const char **token_out)
+{
+    struct token_entry **pp;
+    char *set = NULL;
+    ehem_rc rc;
+
+    if (ctx == NULL || scope == NULL || token_out == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    *token_out = NULL;
+    if (ctx->auth != NULL && sent_token != NULL) {
+        pp = &ctx->auth->cache;
+        while (*pp != NULL) {
+            struct token_entry *cur = *pp;
+            if (strcmp(cur->token, sent_token) == 0) {
+                if (set == NULL) {
+                    set = cur->scope;        /* the newest holder's set */
+                    cur->scope = NULL;
+                }
+                *pp = cur->next;
+                entry_free(cur);
+            } else {
+                pp = &cur->next;
+            }
+        }
+    }
+    rc = acquire_set(ctx, (set != NULL) ? set : scope, token_out);
+    free(set);
+    return rc;
+}
+
 void ehem_auth_invalidate(ehem_ctx *ctx, const char *scope)
 {
-    struct ehem_auth *a;
-    struct token_entry *e, *prev;
+    struct token_entry **pp;
 
     if (ctx == NULL || ctx->auth == NULL) {
         return;
     }
-    a = ctx->auth;
     if (scope == NULL) {
-        cache_clear(a);
+        cache_clear(ctx->auth);
         return;
     }
-    prev = NULL;
-    for (e = a->cache; e != NULL; prev = e, e = e->next) {
-        if (strcmp(e->scope, scope) == 0) {
-            if (prev == NULL) {
-                a->cache = e->next;
-            } else {
-                prev->next = e->next;
-            }
-            free(e->scope);
-            ehem_zeroize(e->token, strlen(e->token));
-            free(e->token);
-            free(e);
-            return;
+    pp = &ctx->auth->cache;
+    while (*pp != NULL) {
+        struct token_entry *cur = *pp;
+        if (set_covers(cur->scope, scope)) {
+            *pp = cur->next;
+            entry_free(cur);
+        } else {
+            pp = &cur->next;
         }
     }
+}
+
+unsigned long ehem_auth_test_acquisitions(const ehem_ctx *ctx)
+{
+    return (ctx != NULL && ctx->auth != NULL) ? ctx->auth->acquisitions : 0;
 }
 
 /* -------------------------------------------------------------------------- */

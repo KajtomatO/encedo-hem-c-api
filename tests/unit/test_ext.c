@@ -15,7 +15,9 @@
  *           keeps the login's detail; 409 on init / mac → STATE; frees
  *           NULL-safe),
  *           REQ-AUTH-007 (request/token: UNAUTHENTICATED wire shape — no
- *           Authorization header, no login exchange; scope/ctx/note bounds
+ *           Authorization header, no login exchange; a one-value scope is a
+ *           JSON string, a scope set a JSON array in the caller's order
+ *           (REQ-AUTH-014); scope/ctx/note bounds
  *           pre-validated EHEM_ERR_ARG — the scope by the REQ-AUTH-013
  *           grammar, ctx 1..64 / note 1..128 BYTES (a 64-byte multi-byte
  *           UTF-8 ctx accepted), a device 400 → ARG / 400 naming the scope
@@ -713,12 +715,13 @@ static void test_request_arg_bounds(void **state)
 
     /* The firmware 1.3.x scope grammar replaces the 1.x <= 1023-byte rule
      * (verifies: REQ-AUTH-013): a 45-char value (keymgmt:use: + 33 hex), a
-     * DEBUG-only disk, another case, a two-value list (one value here) and
-     * "" → ARG, http_status 0, the value named, nothing sent. */
+     * DEBUG-only disk, another case and "" → ARG, http_status 0, the value
+     * named, nothing sent. (A valid two-value list is a scope set since
+     * STEP-M14-160 — sent as a JSON array, test_request_scope_set_array.) */
     {
         static const char *const bad[] = {
             "keymgmt:use:00112233445566778899aabbccddeeff0",
-            "storage:disk2", "KEYMGMT:LIST", "keymgmt:list keymgmt:gen", "",
+            "storage:disk2", "KEYMGMT:LIST", "",
         };
         assert_int_equal((int)strlen(bad[0]), 45);
         for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
@@ -734,10 +737,10 @@ static void test_request_arg_bounds(void **state)
 
     /* The lists REQ-AUTH-013 refuses (test_auth test_scope_list_grammar's
      * cases): nine values, a duplicate, two storage values, a leading /
-     * trailing / double space, a tab, an invalid member, " ". Today the
-     * one-value rule refuses every list; these stay invalid under the list
-     * grammar of the scope sets (STEP-M14-160), so the prefix alone is
-     * asserted — ARG, http_status 0, nothing sent (verifies: REQ-AUTH-007,
+     * trailing / double space, a tab, an invalid member, " " — refused by
+     * the list grammar of the scope sets: ARG, http_status 0, nothing sent;
+     * the prefix is asserted here, the whole details per fault in test_auth
+     * test_prefetch_arg_and_no_session (verifies: REQ-AUTH-007,
      * REQ-AUTH-013). */
     {
         /* Named, so the split literal is no -Wstring-concatenation case. */
@@ -767,6 +770,14 @@ static void test_request_arg_bounds(void **state)
             assert_int_equal(strncmp(ehem_last_error(ctx)->message, prefix,
                                      sizeof prefix - 1), 0);
         }
+        /* The list detail names the offending member. */
+        assert_int_equal(ehem_ext_request(ctx, B64_32,
+                                          "keymgmt:list storage:disk2", NULL,
+                                          NULL, &info), EHEM_ERR_ARG);
+        assert_non_null(strstr(ehem_last_error(ctx)->message,
+                               "ext/request: invalid scope 'keymgmt:list "
+                               "storage:disk2' - value 'storage:disk2' is "
+                               "not a fixed name"));
     }
     assert_int_equal(fake_transport_request_count(fake), 0);
     assert_null(info);
@@ -832,6 +843,67 @@ static void test_request_400_names_scope_and_epk(void **state)
                         "/api/auth/ext/request: HTTP 400 (device refused the "
                         "request: scope 'keymgmt:derive', or the epk - not a "
                         "valid X25519 key, or a low-order point)");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A scope set on ext/request (REQ-AUTH-014): the body's `scope` is a JSON
+ * array of the values in the caller's order — two and eight values, the
+ * longest list included — while one value stays the 1.x JSON string; whole
+ * bodies, one unauthenticated request each, no login exchange.
+ * verifies: REQ-AUTH-007, REQ-AUTH-014 */
+static void test_request_scope_set_array(void **state)
+{
+    static const char eight[] =
+        "keymgmt:list keymgmt:gen keymgmt:del keymgmt:upd keymgmt:imp "
+        "logger:get system:config storage:disk1:rw";
+    static const char eight_json[] =
+        "[\"keymgmt:list\",\"keymgmt:gen\",\"keymgmt:del\",\"keymgmt:upd\","
+        "\"keymgmt:imp\",\"logger:get\",\"system:config\","
+        "\"storage:disk1:rw\"]";
+    char want[600];
+    (void)state;
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_ctx *ctx = ctx_with(fake);   /* never logged in */
+    ehem_ext_request_info *info = NULL;
+
+    for (int i = 0; i < 3; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+            "{\"authreq\":\"a.b.c\",\"epk\":\"" B64_32 "\"}"), 0);
+    }
+
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "keymgmt:list system:config",
+                                      "my-ctx", NULL, &info), EHEM_OK);
+    ehem_ext_request_free(info);
+    info = NULL;
+    assert_string_equal((const char *)fake_transport_request(fake, 0)->body,
+                        "{\"epk\":\"" B64_32 "\",\"scope\":[\"keymgmt:list\","
+                        "\"system:config\"],\"ctx\":\"my-ctx\"}");
+
+    assert_int_equal(ehem_ext_request(ctx, B64_32, eight, NULL, NULL, &info),
+                     EHEM_OK);
+    ehem_ext_request_free(info);
+    info = NULL;
+    snprintf(want, sizeof want, "{\"epk\":\"" B64_32 "\",\"scope\":%s}",
+             eight_json);
+    assert_string_equal((const char *)fake_transport_request(fake, 1)->body,
+                        want);
+
+    assert_int_equal(ehem_ext_request(ctx, B64_32, "system:config", NULL, NULL,
+                                      &info), EHEM_OK);
+    ehem_ext_request_free(info);
+    assert_string_equal((const char *)fake_transport_request(fake, 2)->body,
+                        "{\"epk\":\"" B64_32 "\",\"scope\":\"system:config\"}");
+
+    assert_int_equal(fake_transport_request_count(fake), 3);
+    for (size_t i = 0; i < 3; i++) {
+        assert_string_equal(fake_transport_request(fake, i)->path,
+                            "/api/auth/ext/request");
+        assert_null(fake_transport_request_header(fake, i, "Authorization"));
+    }
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
@@ -1168,6 +1240,7 @@ int main(void)
         cmocka_unit_test(test_request_happy_unauthenticated),
         cmocka_unit_test(test_request_arg_bounds),
         cmocka_unit_test(test_request_400_names_scope_and_epk),
+        cmocka_unit_test(test_request_scope_set_array),
         cmocka_unit_test(test_request_rtc_403_recovery),
         cmocka_unit_test(test_request_403_no_auto_checkin),
         cmocka_unit_test(test_token_happy_and_failures),

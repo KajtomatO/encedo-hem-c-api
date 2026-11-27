@@ -4,7 +4,7 @@
  * token, and the confirm engine composing them with the broker client.
  *
  * implements: REQ-AUTH-006, REQ-AUTH-007, REQ-AUTH-009, REQ-AUTH-013,
- *             REQ-API-005
+ *             REQ-AUTH-014, REQ-API-005
  *
  * Firmware ground truth (firmware 1.3.1, OAS 1068-1075, 1144-1147,
  * 1243-1247): the pairing trio checks FLS, initialised and busy (else 409)
@@ -499,8 +499,8 @@ ehem_rc ehem_ext_request(ehem_ctx *ctx, const char *epk_b64, const char *scope,
     }
     /* The firmware 1.3.x scope grammar replaces the 1.x free-text rule
      * (<= 1023 bytes): ext/request validates the scope like auth/token and
-     * answers 400 (OAS 1374-1379), so it is checked here, before any I/O
-     * (one value; scope sets with the JSON-array body are STEP-M14-160's).
+     * answers 400 (OAS 1374-1379), so it is checked here, before any I/O —
+     * one value or a set of up to 8 space-separated values.
      * implements: REQ-AUTH-013, REQ-AUTH-007 (the ext/request scope rule) */
     rc = ehem_scope_check(ctx, "ext/request", scope);
     if (rc != EHEM_OK) {
@@ -516,9 +516,14 @@ ehem_rc ehem_ext_request(ehem_ctx *ctx, const char *epk_b64, const char *scope,
         return rc;
     }
 
+    /* `scope` is a JSON string for one value (the 1.x bytes) and a JSON
+     * array of the values in the caller's order for a set (OAS 1361,
+     * 9209-9226); the device seals the values joined by single spaces (OAS
+     * 1342), so one confirmation covers the whole set.
+     * implements: REQ-AUTH-007 (the ext/request array body), REQ-AUTH-014 */
     obj = ehem_json_new_object();
     if (obj != NULL && ehem_json_add_string(obj, "epk", epk_b64) &&
-        ehem_json_add_string(obj, "scope", scope) &&
+        ehem_json_add_word_list(obj, "scope", scope) &&
         (ctx_str == NULL || ehem_json_add_string(obj, "ctx", ctx_str)) &&
         (note == NULL || ehem_json_add_string(obj, "note", note))) {
         body = ehem_json_print(obj);
@@ -679,7 +684,8 @@ void ehem_ext_test_set_poll_interval(long ms)
 
 struct ehem_ext_confirm {
     char *notify_url;   /* owned copy, or NULL for the default base */
-    char *scope;        /* the cache key the bearer will be seeded under */
+    char *scope;        /* the requested value or set: the cache key the
+                         * bearer will be seeded under */
     char *eventid;
     int   terminal;     /* approved, denied, or token-redemption failed */
 };
@@ -752,7 +758,9 @@ ehem_rc ehem_ext_confirm_begin(ehem_ctx *ctx, const char *notify_url,
     *out = NULL;
 
     /* A refused scope, ctx or note fires no leg — no broker session, no
-     * device authreq, no push (the device would 400 the ext/request).
+     * device authreq, no push (the device would 400 the ext/request). A set
+     * (up to 8 space-separated values) is one ext/request with the array
+     * body, so ONE push asks for all of it (REQ-AUTH-014).
      * implements: REQ-AUTH-013, REQ-AUTH-007 (the ctx / note byte limits) */
     rc = ehem_scope_check(ctx, "confirm", scope);
     if (rc == EHEM_OK) {
@@ -860,8 +868,10 @@ ehem_rc ehem_ext_confirm_poll(ehem_ctx *ctx, ehem_ext_confirm *c,
     }
 
     /* Approved: redeem the authreply and seed the ordinary token cache under
-     * the scope the caller asked to confirm (the pre-rewrite string — the
-     * cache key bindings look up). */
+     * the scope the caller asked to confirm (the pre-rewrite string, one
+     * value or the whole set — one entry serving every member; the device
+     * does not compare the approved scope with the request, OAS 1452-1454).
+     * implements: REQ-AUTH-014 (seeded under the requested set) */
     rc = ehem_ext_token(ctx, r->authreply, &token);
     ehem_notify_event_result_free(r);
     if (rc != EHEM_OK) {

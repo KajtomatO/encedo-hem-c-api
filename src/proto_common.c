@@ -292,8 +292,10 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
     }
 
     /* Authenticated request (REQ-AUTH-003): acquire a bearer for the declared
-     * scope up front so it rides on every attempt (incl. a cert-recovery
-     * resend). A NULL scope is an unauthenticated binding / the login itself. */
+     * scope — one value, or the set an operation needs in one token
+     * (REQ-AUTH-014) — up front so it rides on every attempt (incl. a
+     * cert-recovery resend). A NULL scope is an unauthenticated binding / the
+     * login itself. */
     if (scope != NULL) {
         const char *token = NULL;
         rc = ehem_auth_ensure_token(ctx, scope, &token);
@@ -380,19 +382,25 @@ ehem_rc ehem_proto_request_raw(ehem_ctx *ctx, ehem_http_method method,
     /*
      * Sanctioned auth retry (REQ-AUTH-003): a 401 on an authenticated request
      * means the device rejected the token we sent (typically invalidated
-     * server-side, e.g. after a reboot). Drop the cache entry, re-acquire once,
-     * and retry once — fresh connection, and WITHOUT re-running cert recovery,
-     * so it composes with (does not multiply) the REQ-NET-005 retry. A second
-     * 401 falls through to the mapping below → EHEM_ERR_AUTH_FAILED.
+     * server-side, e.g. after a reboot). Drop the cache entry that served it
+     * — for every member of its scope set — re-acquire once for that entry's
+     * whole set, and retry once — fresh connection, and WITHOUT re-running
+     * cert recovery, so it composes with (does not multiply) the REQ-NET-005
+     * retry. A second 401 falls through to the mapping below →
+     * EHEM_ERR_AUTH_FAILED.
+     * implements: REQ-AUTH-003 (the 401 set retry), REQ-AUTH-014 (the 401
+     *             rule: the dropped entry's set comes back in one
+     *             acquisition)
      */
     if (resp.status == 401 && scope != NULL) {
         const char *token = NULL;
         ehem_response_free(&resp);
+
+        /* `bearer` is "Bearer <token>": the cache entry is found by the
+         * token it sent. */
+        rc = ehem_auth_reacquire(ctx, scope, bearer + 7, &token);
         free(bearer);
         bearer = NULL;
-
-        ehem_auth_invalidate(ctx, scope);
-        rc = ehem_auth_ensure_token(ctx, scope, &token);
         if (rc != EHEM_OK) {
             return rc;
         }

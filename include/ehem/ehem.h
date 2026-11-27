@@ -237,8 +237,10 @@ typedef struct ehem_options {
      * a mobile-mode token acquisition (see ehem_login_mobile in
      * <ehem/auth.h>) blocks waiting for the user to answer the push on their
      * phone before failing with EHEM_ERR_CONFIRM_TIMEOUT. Applies per
-     * acquisition (per scope needing a bearer), not per API call. 0 (the
-     * default, per the abi_size discipline) selects the built-in 60 000 ms.
+     * acquisition, not per API call: one push for one scope value, or for a
+     * whole scope set (ehem_auth_prefetch, or an operation that needs two
+     * scopes in one token). 0 (the default, per the abi_size discipline)
+     * selects the built-in 60 000 ms.
      */
     long           confirm_timeout_ms;  /* 0 = default 60 s */
 
@@ -246,10 +248,13 @@ typedef struct ehem_options {
      * Mobile push notice (REQ-AUTH-010, append-only). When confirm_notice
      * is non-NULL the confirm engine calls it once per DELIVERED push —
      * right after the notification broker accepted the confirmation
-     * request, before the wait begins — with the scope being confirmed,
-     * the effective wait bound in milliseconds, and confirm_notice_arg
-     * verbatim. One call per scope acquisition, so a multi-scope command
-     * triggers one notice per push. UI hook only: called synchronously on
+     * request, before the wait begins — with the scope being confirmed
+     * (the space-separated set string when a scope set is acquired), the
+     * effective wait bound in milliseconds, and confirm_notice_arg
+     * verbatim. One call per delivered push, i.e. per acquisition: a
+     * command that acquires several scopes one by one triggers one notice
+     * per push, a prefetched set one notice for all of its values. UI hook
+     * only: called synchronously on
      * the requesting thread; it must not call back into the SDK. NULL
      * (the default) disables it.
      */

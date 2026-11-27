@@ -5,7 +5,8 @@
  *           tolerant getters honor the present/absent/wrong-type contract;
  *           the strict parse refuses trailing data, key_count sees
  *           duplicate members — the two helpers the verify result of
- *           REQ-OPS-003 / REQ-OPS-005 / REQ-OPS-008 rests on)
+ *           REQ-OPS-003 / REQ-OPS-005 / REQ-OPS-008 rests on; the word-list
+ *           builder behind the scope-set wire form of REQ-AUTH-014)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -202,6 +203,59 @@ static void test_key_count(void **state)
     ehem_json_free(root);
 }
 
+/* Serialize `obj` and compare with `expect`, then free the object. */
+static void assert_printed(ehem_json *obj, const char *expect)
+{
+    char *s = ehem_json_print(obj);
+    assert_non_null(s);
+    assert_string_equal(s, expect);
+    ehem_json_string_free(s);
+    ehem_json_free(obj);
+}
+
+/* The word-list builder behind the scope-set wire form (REQ-AUTH-014): a
+ * string for one word (the bytes of ehem_json_add_string), an array in the
+ * list's order for several; an empty word and NULL arguments are refused
+ * with the object unchanged. */
+static void test_word_list_builder(void **state)
+{
+    static const char *const empty_word[] = {
+        " a", "a ", "a  b", " ",
+    };
+    ehem_json *obj;
+    (void)state;
+
+    obj = ehem_json_new_object();
+    assert_non_null(obj);
+    assert_true(ehem_json_add_word_list(obj, "scope",
+                                        "keymgmt:list keymgmt:gen"));
+    assert_printed(obj, "{\"scope\":[\"keymgmt:list\",\"keymgmt:gen\"]}");
+
+    obj = ehem_json_new_object();
+    assert_non_null(obj);
+    assert_true(ehem_json_add_word_list(obj, "scope", "keymgmt:list"));
+    assert_printed(obj, "{\"scope\":\"keymgmt:list\"}");
+
+    obj = ehem_json_new_object();
+    assert_non_null(obj);
+    assert_true(ehem_json_add_string(obj, "a", "x"));
+    assert_true(ehem_json_add_word_list(obj, "scope",
+                                        "keymgmt:list keymgmt:gen system:config"));
+    assert_true(ehem_json_add_string(obj, "z", "y"));
+    assert_printed(obj, "{\"a\":\"x\",\"scope\":[\"keymgmt:list\","
+                        "\"keymgmt:gen\",\"system:config\"],\"z\":\"y\"}");
+
+    obj = ehem_json_new_object();
+    assert_non_null(obj);
+    for (size_t i = 0; i < sizeof empty_word / sizeof empty_word[0]; i++) {
+        assert_false(ehem_json_add_word_list(obj, "scope", empty_word[i]));
+    }
+    assert_false(ehem_json_add_word_list(obj, "scope", NULL));
+    assert_false(ehem_json_add_word_list(obj, NULL, "a"));
+    assert_false(ehem_json_add_word_list(NULL, "scope", "a"));
+    assert_printed(obj, "{}");   /* unchanged by every refusal */
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -210,6 +264,7 @@ int main(void)
         cmocka_unit_test(test_parse_failure),
         cmocka_unit_test(test_parse_strict),
         cmocka_unit_test(test_key_count),
+        cmocka_unit_test(test_word_list_builder),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

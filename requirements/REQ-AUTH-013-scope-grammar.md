@@ -102,11 +102,32 @@ src/proto_ext.c:392-395) is replaced by this grammar.
       storage:disk0:rw`, a leading, a trailing and a double space, a tab,
       an invalid member, `" "`, `""` and NULL refused
       (`ehem_scope_list_is_valid`, for the sets of STEP-M14-160).
-- [ ] Unit (fake transport): an invalid scope through each entry point —
+- [x] Unit (fake transport): an invalid scope through each entry point —
       `ehem_auth_ensure_token`, `ehem_auth_prefetch`, `ehem_ext_request`,
       `ehem_ext_confirm_begin` — returns `EHEM_ERR_ARG` with
       `http_status` 0, a detail naming the value, and zero transport
-      calls (no challenge GET, no broker leg). — 2026-11-27
+      calls (no challenge GET, no broker leg). — 2026-11-27 (STEP-M14-160,
+      the fourth entry point and the list grammar at all four): test_auth
+      `test_prefetch_arg_and_no_session` — `ehem_auth_prefetch` with NULL,
+      `""`, nine values, a duplicate, two storage values, an invalid
+      member and a leading / trailing / double space → ARG, http 0, the
+      whole detail naming the scope and, for a list, the offending value
+      (the invalid member, the repeated value, the ninth value, the second
+      storage value — also past the 48 quoted characters of a long list)
+      or, for a spacing fault (an empty value), the spacing rule,
+      in passphrase and mobile mode, 0 requests; the three other entry
+      points now run the list validator (`ehem_scope_check` →
+      `ehem_scope_list_is_valid`'s diagnosis): test_auth
+      `test_ensure_token_invalid_scope_no_io`, test_ext
+      `test_request_arg_bounds` and test_confirm
+      `test_begin_invalid_scope_no_leg` refuse invalid lists (duplicate,
+      two storage values, an invalid member, a double space) and no longer
+      refuse a valid two-value list — those 'two-value string → ARG'
+      asserts flipped to the set tests (`test_set_binding_one_acquisition`,
+      `test_request_scope_set_array`,
+      `test_begin_set_one_push_serves_members`). Mutation: the chokepoint
+      back on the one-value rule → 7 test_auth, 2 test_ext, 1 test_confirm
+      and 1 test_mobile tests fail. — 2026-11-27
       (STEP-M14-130, three of the four entry points; not ticked:
       `ehem_auth_prefetch` arrives with STEP-M14-160): test_auth
       `test_ensure_token_invalid_scope_no_io` (8 invalid values, passphrase
@@ -162,11 +183,19 @@ src/proto_ext.c:392-395) is replaced by this grammar.
       http 0. No difference from the OAS; the grammar and the reply
       padding (~500 ms on every token POST, 200 and 400 alike) are
       recorded as rows in docs/FW-1.3.1-DIFFERENCES.md.
-- [ ] Docs: include/ehem/auth.h states the scope grammar above once
+- [x] Docs: include/ehem/auth.h states the scope grammar above once
       (values, lists, `EHEM_ERR_ARG` before any I/O) and the scope
       parameters of `ehem_ext_request`, `ehem_ext_confirm_begin` and
       `ehem_auth_prefetch` refer to it; docs/API-GUIDE.md carries the same
-      rule. — 2026-11-27 (STEP-M14-130; not ticked: `ehem_auth_prefetch`
+      rule. — 2026-11-27 (STEP-M14-160, the remaining parameter): the
+      "Scopes" block names `ehem_auth_prefetch()` among the checked entry
+      points and says the three scope parameters take one value or a set
+      (a refused list's detail names the value, or the spacing rule);
+      `ehem_auth_prefetch`'s
+      `scopes` and the `scope` of `ehem_ext_request` /
+      `ehem_ext_confirm_begin` refer to "Scopes" above; API-GUIDE "Scopes"
+      lists prefetch among the checked calls and the three set-taking
+      parameters. — 2026-11-27 (STEP-M14-130; not ticked: `ehem_auth_prefetch`
       does not exist before STEP-M14-160): auth.h "Scopes (REQ-AUTH-013)"
       block after `ehem_login_mobile` (exact match, the value grammar,
       disk 0..1, the list grammar, ARG / http 0 before any I/O, the

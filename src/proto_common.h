@@ -72,11 +72,18 @@ bool ehem_proto_is_kid_hex(const char *s);
  * `scope` selects the authentication posture (REQ-AUTH-003):
  *   - NULL       → unauthenticated request (status, version, check-in, and the
  *                  login exchange itself); no Authorization header is sent.
- *   - non-NULL   → obtain a bearer token for that scope from the cache
- *                  (REQ-AUTH-002) and send `Authorization: Bearer <token>`. A
- *                  401 with that token triggers exactly one re-acquire + retry
- *                  (the token was invalidated server-side); a second 401 maps
- *                  to EHEM_ERR_AUTH_FAILED.
+ *   - non-NULL   → one scope value, or a SET of up to 8 values separated by
+ *                  single spaces for an operation that needs several scopes
+ *                  in ONE token (X-Wing, HPKE with ext_kid: "keymgmt:use:<kid>
+ *                  keymgmt:use:<ext_kid>" — REQ-AUTH-014, proto_auth.h):
+ *                  obtain a bearer covering it from the cache (REQ-AUTH-002)
+ *                  and send `Authorization: Bearer <token>`. A 401 with that
+ *                  token triggers exactly one re-acquire + retry (the token
+ *                  was invalidated server-side): the cache entry that served
+ *                  it is dropped for every member of its set and that whole
+ *                  set re-acquired once (ehem_auth_reacquire); a second 401
+ *                  maps to EHEM_ERR_AUTH_FAILED. A scope 403 names the
+ *                  declared value or set in the detail.
  *
  * Handles uniformly, recording ehem_last_error detail and returning the
  * mapped rc on every failure path:

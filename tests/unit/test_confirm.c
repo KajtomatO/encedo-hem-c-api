@@ -18,7 +18,10 @@
  *           device leg, no push notice),
  *           REQ-AUTH-007 (ctx_str 0 / 65 and note 0 / 129 bytes through
  *           ehem_ext_confirm_begin → EHEM_ERR_ARG before any leg; 64 / 128
- *           bytes sent)
+ *           bytes sent),
+ *           REQ-AUTH-014 (a two-value scope: one push, the JSON array on
+ *           ext/request, one notice with the set string; the approval seeds
+ *           one entry serving both members)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -33,6 +36,7 @@
 #include "ehem/auth.h"
 #include "ehem/system.h"
 #include "ejwt.h"             /* internal: craft bearer payloads */
+#include "proto_auth.h"       /* internal: ensure-token (the seeded set) */
 #include "proto_ext.h"        /* internal: poll-interval seam */
 #include "transport.h"
 #include "fake_transport.h"
@@ -50,7 +54,7 @@ static ehem_ctx *ctx_with(ehem_transport *fake)
 }
 
 /* Push-notice capture (REQ-AUTH-010 confirm_notice hook, STEP-M9-057). */
-static char g_notice_scope[64];
+static char g_notice_scope[400];
 static long g_notice_timeout;
 static int  g_notice_calls;
 static void capture_notice(const char *scope, long timeout_ms, void *arg)
@@ -185,6 +189,84 @@ static void test_begin_poll_approved_seeds_cache(void **state)
     assert_int_equal(ehem_ext_confirm_poll(ctx, c, &status), EHEM_ERR_ARG);
 
     ehem_ext_confirm_cancel(c);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* ehem_ext_confirm_begin with a two-value scope: ONE push — session,
+ * ext/request whose `scope` is the JSON array, event/new — announced once
+ * with the set string; the approval seeds ONE cache entry under the
+ * requested set that serves both members (and the set in the other order)
+ * with no request, and a binding for a member sends that bearer. A value
+ * outside the set is no hit (this context holds no session → AUTH_EXPIRED,
+ * nothing sent).
+ * verifies: REQ-AUTH-014, REQ-AUTH-009 */
+static void test_begin_set_one_push_serves_members(void **state)
+{
+    (void)state;
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_options opts;
+    ehem_ctx *ctx = NULL;
+    ehem_options_init(&opts);
+    opts.transport = fake;
+    opts.confirm_notice = capture_notice;
+    assert_int_equal(ehem_ctx_create("https://hem.local", &opts, &ctx),
+                     EHEM_OK);   /* NEVER logged in */
+    g_notice_calls = 0;
+
+    push_begin(fake);
+    ehem_ext_confirm *c = NULL;
+    assert_int_equal(ehem_ext_confirm_begin(ctx, NULL,
+                                            "keymgmt:list system:config", NULL,
+                                            NULL, &c), EHEM_OK);
+    assert_int_equal(fake_transport_request_count(fake), 3);
+    assert_string_equal(fake_transport_request(fake, 1)->path,
+                        "/api/auth/ext/request");
+    assert_string_equal((const char *)fake_transport_request(fake, 1)->body,
+                        "{\"epk\":\"" B64_32 "\",\"scope\":[\"keymgmt:list\","
+                        "\"system:config\"]}");
+    assert_int_equal(g_notice_calls, 1);
+    assert_string_equal(g_notice_scope, "keymgmt:list system:config");
+
+    push_approved(fake);
+    ehem_confirm_status status = EHEM_CONFIRM_PENDING;
+    assert_int_equal(ehem_ext_confirm_poll(ctx, c, &status), EHEM_OK);
+    assert_int_equal(status, EHEM_CONFIRM_APPROVED);
+    assert_int_equal(fake_transport_request_count(fake), 5);
+    ehem_ext_confirm_cancel(c);
+
+    /* One entry, both members (and the set in the other order). */
+    {
+        const char *t1 = NULL, *t2 = NULL, *t3 = NULL;
+        assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t1),
+                         EHEM_OK);
+        assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &t2),
+                         EHEM_OK);
+        assert_int_equal(ehem_auth_ensure_token(ctx,
+                                                "system:config keymgmt:list",
+                                                &t3), EHEM_OK);
+        assert_ptr_equal(t1, t2);
+        assert_ptr_equal(t2, t3);
+        assert_memory_equal(t1, "hdr.", 4);
+        assert_int_equal(fake_transport_request_count(fake), 5);
+        assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t1),
+                         EHEM_ERR_AUTH_EXPIRED);
+        assert_int_equal(fake_transport_request_count(fake), 5);
+    }
+
+    /* A binding for a member: one request, that bearer, no acquisition. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"hostname\":\"h\",\"user\":\"u\"}"), 0);
+    ehem_config_info *cfg = NULL;
+    assert_int_equal(ehem_system_config(ctx, &cfg), EHEM_OK);
+    ehem_system_config_free(cfg);
+    assert_int_equal(fake_transport_request_count(fake), 6);
+    assert_memory_equal(fake_transport_request_header(fake, 5,
+                                                      "Authorization"),
+                        "Bearer hdr.", 11);
+    assert_int_equal(g_notice_calls, 1);
+
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -431,13 +513,16 @@ static void test_begin_drift_recovery_large_authreq(void **state)
 
 /* An invalid scope fires no leg at all — no broker session, no device
  * authreq, no push and no notice — and is EHEM_ERR_ARG with http_status 0
- * and the value named.
+ * and the value named. begin takes the list grammar (scope sets,
+ * STEP-M14-160): a valid two-value list is one push for the set
+ * (test_begin_set_one_push_serves_members); invalid lists are refused.
  * verifies: REQ-AUTH-013 */
 static void test_begin_invalid_scope_no_leg(void **state)
 {
     static const char *const bad[] = {
-        "keymgmt:all", "storage:disk2", "KEYMGMT:LIST",
-        "keymgmt:list keymgmt:gen", "",
+        "keymgmt:all", "storage:disk2", "KEYMGMT:LIST", "",
+        "keymgmt:list keymgmt:gen keymgmt:list",
+        "keymgmt:list storage:disk2", "keymgmt:list  keymgmt:gen",
     };
     (void)state;
     ehem_transport *fake = fake_transport_new();
@@ -452,7 +537,7 @@ static void test_begin_invalid_scope_no_leg(void **state)
     g_notice_calls = 0;
 
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
-        char quoted[64];
+        char quoted[96];
         ehem_ext_confirm *c = (ehem_ext_confirm *)0x1;
         assert_int_equal(ehem_ext_confirm_begin(ctx, NULL, bad[i], NULL, NULL,
                                                 &c), EHEM_ERR_ARG);
@@ -591,6 +676,7 @@ int main(void)
 {
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_begin_poll_approved_seeds_cache),
+        cmocka_unit_test(test_begin_set_one_push_serves_members),
         cmocka_unit_test(test_denied_is_terminal_without_token_call),
         cmocka_unit_test(test_wait_timeout_and_resume),
         cmocka_unit_test(test_begin_drift_recovery),

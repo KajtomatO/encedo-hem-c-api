@@ -283,22 +283,35 @@ what 2.0.0 changes is listed in [Migrating from 1.x](#migrating-from-1x).
 
 Both logins are **lazy** — they store the mode; the network exchange runs
 at the first call that needs a bearer, and tokens are cached per scope
-with expiry-aware silent refresh: an entry lives until the bearer's own
-`exp` minus 60 s, read from its payload whatever its size up to the
-device's 2048-character cap; when the `exp` cannot be read, a passphrase
-login's bearer gets the 3600 s the SDK requested and a bearer placed from
-outside the passphrase exchange (the mobile confirm engine,
-`ehem_device_init()`) gets the firmware's default of 300 s.
+set (one entry per acquisition, serving every value it was requested for
+— [Scopes](#scopes)) with expiry-aware silent refresh: an entry lives
+until the bearer's own `exp` minus 60 s, read from its payload whatever
+its size up to the device's 2048-character cap; when the `exp` cannot be
+read, a passphrase login's bearer gets the 3600 s the SDK requested and a
+bearer placed from outside the passphrase exchange (the mobile confirm
+engine, `ehem_device_init()`) gets the firmware's default of 300 s.
+
+- `ehem_auth_prefetch(ctx, "keymgmt:list keymgmt:search")`: acquire ONE
+  bearer for up to 8 scope values up front — one passphrase login, or one
+  phone push in mobile mode — and serve every member from it until it
+  expires. A set an unexpired entry already covers (any order) sends
+  nothing (`EHEM_OK`); a context with no session is
+  `EHEM_ERR_AUTH_EXPIRED` and an invalid list `EHEM_ERR_ARG`, both before
+  any I/O. The bearer never crosses the API. Firmware 1.3.x matches scopes
+  exactly, so a prefetched set is the way to fewer logins and pushes.
 
 - `ehem_login(ctx, passphrase)`: eJWT challenge–response (PBKDF2-SHA256
   600k, salt = the challenge `eid`; X25519 ECDH; HMAC-SHA256-signed JWT).
   `ehem_options.no_credential_retention` scrubs the passphrase after the
   first acquisition; `ehem_logout()` drops credentials + the token cache.
 - `ehem_login_mobile(ctx)`: push confirmation on a paired phone (the
-  `auth/ext` flow + the cloud notification broker). Each scope's
-  acquisition blocks up to `ehem_options.confirm_timeout_ms` (default
-  60 s) and fails with `EHEM_ERR_USER_REJECTED` or
-  `EHEM_ERR_CONFIRM_TIMEOUT` — distinct by design. Pairing management
+  `auth/ext` flow + the cloud notification broker). Each acquisition — the
+  first use of a scope, or one `ehem_auth_prefetch()` of a whole set —
+  is ONE push and blocks up to `ehem_options.confirm_timeout_ms` (default
+  60 s); it fails with `EHEM_ERR_USER_REJECTED` or
+  `EHEM_ERR_CONFIRM_TIMEOUT` — distinct by design. The bearer lives as
+  long as the phone's authreply `exp` (the Encedo app stamps 15 min; the
+  device caps it at 12 h, 5 min when absent). Pairing management
   itself always needs a passphrase login (the device demands `sub="U"`).
   The SDK composes the QR payload the phone scans (`ehem_ext_qr_payload`:
   `hash` = base64(SHA-256(request)) — the app checks it against the request
@@ -307,7 +320,8 @@ outside the passphrase exchange (the mobile confirm engine,
 - The pollable confirm engine (`ehem_ext_confirm_begin/poll/wait/cancel`)
   serves consumers that cannot block.
 - The optional `ehem_options.confirm_notice` hook fires once per
-  DELIVERED push (scope + effective wait) so a UI can announce what is
+  DELIVERED push (scope — the space-separated set string for a set — +
+  effective wait) so a UI can announce what is
   waiting on the phone — encedo-hem-tool's `mobile:` lines use it; the
   library itself never prints.
 
@@ -324,9 +338,24 @@ per-key crypto operation uses the exact scope `keymgmt:use:<kid>`**, so one
 cached token per KID serves get + sign + verify + ECDH + cipher + PQC on
 that key. The cache handles all of this transparently.
 
+**Scope sets.** No scope stands in for another — there is no "broader"
+scope on 1.3.x — but one token can carry up to 8 values and grants each of
+them. The SDK keeps one cache entry per acquired set and serves a call
+from any unexpired entry whose set contains every value the call needs, in
+any order (the newest such entry first); a miss acquires exactly what the
+call needs. `ehem_auth_prefetch()` acquires a set up front (one login, or
+one push in mobile mode); a binding that needs two scopes in ONE token
+(X-Wing, HPKE with `ext_kid`) requests the pair itself. On the wire a
+one-value scope is a JSON string (the 1.x bytes) and a set a JSON array in
+the given order — the login eJWT's `scope` claim and the `ext/request`
+body alike; the device issues a token of the same form. A 401 on a request
+sent with a set's bearer drops it for every member and re-acquires the
+whole set once.
+
 **The scope grammar, checked before any I/O.** Every scope the SDK
 requests — through an authenticated binding (passphrase or mobile mode),
-`ehem_ext_request()` or `ehem_ext_confirm_begin()` — must pass the
+`ehem_auth_prefetch()`, `ehem_ext_request()` or `ehem_ext_confirm_begin()`
+— must pass the
 firmware 1.3.x rules (`<ehem/auth.h>`, "Scopes"); otherwise the call fails
 `EHEM_ERR_ARG` with `http_status` 0 and the offending value in
 `ehem_last_error()`, and nothing is sent. (On the login — every
@@ -347,10 +376,15 @@ with 400 and, on the confirm paths, the broker session.)
   `storage:disk1`, optionally + `:ro` or `:rw`. Everything else is
   invalid — `storage:disk2` (DEBUG firmware builds only), the x509 scopes,
   another case (`KEYMGMT:LIST`), trailing data, `""`.
-- A **list** (one token for several values) is 1..8 valid values joined by
-  exactly one ASCII space — no leading, trailing or double space — with no
-  value twice and at most one `storage:*` value.
-- `ehem_ext_request()` and `ehem_ext_confirm_begin()` take one value.
+- A **list** (one token for several values — a scope set) is 1..8 valid
+  values joined by exactly one ASCII space — no leading, trailing or double
+  space — with no value twice and at most one `storage:*` value; the detail
+  of a refused list names the offending value (the invalid member, the
+  repeated value, the ninth value or the second `storage:*` value) or, for
+  a spacing fault, the spacing rule.
+- `ehem_auth_prefetch()`, `ehem_ext_request()` and
+  `ehem_ext_confirm_begin()` take one value or a list (the confirm engine
+  then asks the phone once for the whole set).
 - A device 400 that still arrives for a requested scope (a target whose
   rules are narrower) is `EHEM_ERR_ARG` with `http_status` 400 and the scope
   named in the detail; on `ext/request` the detail names the `epk` too (the
@@ -500,7 +534,8 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 | JSON body over 7300 B | sent; the device answered 413 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, nothing sent and no login | Keep per-call inputs within the limit (for example the message of an ML-DSA-87 verify) |
 | `/api/keymgmt/` or `/api/crypto/` on an `http://` context | sent with the bearer; the device answered 418 (`EHEM_ERR_DEVICE`) | refused locally: `EHEM_ERR_ARG`, `http_status` 0, no bearer acquired or sent | Use the `https://` URL; auth and system calls (status, login, wipeout) still work over `http://` |
 | A requested scope the firmware 1.3.x rules reject (any authenticated binding, `ehem_ext_request`, `ehem_ext_confirm_begin`) | sent: firmware 1.2.2 copied any string; on 1.3.x the login (passphrase mode) consumed its challenge first and the device's 400 surfaced as `EHEM_ERR_DEVICE` "HTTP 400" (counting toward the device-wide login failure delay); `ehem_ext_request`, `ehem_ext_confirm_begin` and mobile mode got a plain device 400 from `ext/request` — `EHEM_ERR_DEVICE` "HTTP 400", no challenge consumed, no delay count (the confirm paths after opening the broker session) | `EHEM_ERR_ARG`, `http_status` 0, the value named in the detail, before any I/O — no challenge, no broker leg, no push ([Scopes](#scopes)); a device 400 that still arrives names the requested scope (`http_status` 400) | Request exact values only: a fixed name, `keymgmt:use:<32 hex>`, `storage:disk<0\|1>[:ro\|:rw]` |
-| `ehem_ext_request()` / `ehem_ext_confirm_begin()` `scope` | free text of at most 1023 bytes | one scope value by the grammar above (a 45-character value, another case, an x509 scope, a space-separated string → `EHEM_ERR_ARG`) | Pass one exact value |
+| `ehem_ext_request()` / `ehem_ext_confirm_begin()` `scope` | free text of at most 1023 bytes, sent as one JSON string | one value or a scope set of up to 8 values separated by single spaces, by the grammar above (a 45-character value, another case, an x509 scope, nine values, a duplicate, a double space → `EHEM_ERR_ARG`); a set goes out as a JSON array, so one push asks for all of it and the approval serves every member | Pass exact values; join several with single spaces to get them approved at once (signatures unchanged) |
+| Fewer logins and pushes | "request broader scopes": firmware 1.2.2 matched a required scope by prefix, so a wider scope served narrower calls | firmware 1.3.x matches exactly — a wider scope no longer serves anything else (a 403); new `ehem_auth_prefetch(ctx, "a b c")` acquires ONE bearer for up to 8 values (one passphrase login, or one phone push in mobile mode) and the cache serves every member from it; the mobile bearer lives as long as the phone's authreply `exp` (15 min from the Encedo app; device cap 12 h) | Replace broader-scope requests by a prefetched set of the exact values the session will use (encedo-pkcs11 / encedo-hem-tool mobile users get fewer pushes at their pin bumps) |
 | ExtAuth `epk` / `pid` (`ehem_ext_init`, `_validate`, `_mac`, `_request`) | standard base64 decoding to 32 bytes: 43..46 characters, the unpadded or a non-canonical form accepted and sent — firmware 1.3.x answers those with 400 | strict standard base64 of exactly 32 bytes — 44 characters ending in one `=`, canonical, no whitespace; anything else (unpadded, a URL-safe `-` / `_`, a non-canonical last character such as `…B=` for `…A=`) is `EHEM_ERR_ARG`, `http_status` 0, nothing sent (no login either) | Pass the padded standard base64 the device and the broker emit; re-encode the 32 decoded bytes when in doubt |
 | `ehem_ext_validate()` outcomes | 406 → `EHEM_ERR_DEVICE` "ExtAuth slots full (max 8) or this authenticator key is already paired" (firmware 1.2.2 answered 406 for every import failure) | a re-pair of the same authenticator key (or key storage full / not ready, or the device state) is 409 → `EHEM_ERR_STATE`; 406 → `EHEM_ERR_DEVICE` means storing failed (flash write / repository read); 400 → `EHEM_ERR_ARG`, `http_status` 400: the reply was rejected (pid, label 1..64 printable, `epk` claim, authenticator key) — a bad `epk` claim is found after the key was stored; 500 → `EHEM_ERR_DEVICE`, the key may be stored. No pairing cap at validate | Unpair (`ehem_key_delete`) before pairing the same key again; after a 400 or 500, check the `EXTAID` keys and delete a stray pairing — the SDK deletes nothing on its own |
 | `ehem_ext_request()` / `ehem_ext_confirm_begin()` `ctx_str` / `note` | documented as 1..64 / 1..128 characters (the check counted bytes); firmware 1.2.2 dropped an out-of-range value | 1..64 / 1..128 BYTES (UTF-8), refused before any I/O with `EHEM_ERR_ARG`, `http_status` 0, the byte count in the detail (firmware 1.3.x would answer 400) — by `ehem_ext_confirm_begin()` too, before its broker session, like an invalid scope; `ctx` is bound into the authreq | Count bytes: a `ctx` of multi-byte characters holds fewer than 64 of them |
@@ -553,12 +588,13 @@ removal, rename, signature change and changed outcome between 1.2.1 and
 |---|---|
 | `ehem_login`, `ehem_logout` | lazy passphrase session; logout scrubs credentials + cache |
 | `ehem_login_mobile` | lazy mobile (push-confirm) session mode |
+| `ehem_auth_prefetch` | one bearer for a scope set of up to 8 space-separated values — one login, or one push in mobile mode — cached for every member (`EHEM_OK` with no I/O when already covered; `EHEM_ERR_ARG` / `EHEM_ERR_AUTH_EXPIRED` before any I/O) |
 | `ehem_device_init`, `ehem_init_params`, `ehem_init_params_init`, `ehem_init_info`, `ehem_init_info_free` | personalise a wiped device (`/api/auth/init`: init JWT signed by the master key; the returned `system:config` bearer is cached) — attended-only verification |
 | `ehem_mnemonic_generate`, `ehem_mnemonic_free`, `ehem_master_secret_from_mnemonic`, `EHEM_MASTER_SECRET_SIZE` | Manager-compatible BIP39 master secret: 24 English words → 32 bytes, including the Manager's nibble-shift quirk |
 | `ehem_ext_init`, `ehem_ext_init_info`, `ehem_ext_init_free` | begin pairing: device emits the request JWT (`epk` strict standard base64 of 32 bytes: 44 characters, one `=`, canonical — else `EHEM_ERR_ARG` before any I/O) |
 | `ehem_ext_validate`, `ehem_ext_validate_info`, `ehem_ext_validate_free` | finalise pairing (imports the authenticator key under descr `EXTAID` + pid; strict `pid`; a re-pair of the same key is 409 → `EHEM_ERR_STATE`; no pairing cap — the first 8 pairings are offered at login) |
 | `ehem_ext_mac`, `ehem_ext_mac_info`, `ehem_ext_mac_free` | stateless device liveness/identity proof (strict `epk`) |
-| `ehem_ext_request`, `ehem_ext_request_info`, `ehem_ext_request_free` | unauthenticated: emit an `authreq` for paired phones (strict `epk`; one scope value; `ctx` 1..64 and `note` 1..128 bytes; `ctx` bound into the authreq, so the authreply must echo it) |
+| `ehem_ext_request`, `ehem_ext_request_info`, `ehem_ext_request_free` | unauthenticated: emit an `authreq` for paired phones (strict `epk`; one scope value or a set of up to 8, sent as a JSON array; `ctx` 1..64 and `note` 1..128 bytes; `ctx` bound into the authreq, so the authreply must echo it) |
 | `ehem_ext_token`, `ehem_ext_token_free` | exchange the phone's `authreply` for a bearer (the one public token return; bearer `exp` = the authreply's, capped at 12 h, 5 min when absent) |
 | `ehem_notify_session`, `ehem_notify_register_init`, `ehem_notify_register_info`, `ehem_notify_register_info_free` | broker session + pairing registration legs |
 | `ehem_ext_qr_payload` | the QR payload the phone app scans — `{link, hash, user, email, hostname}` with `hash` = base64(SHA-256(request)), Manager-identical (free with `ehem_notify_string_free`) |

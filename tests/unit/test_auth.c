@@ -36,7 +36,20 @@
  *           REQ-API-013 (a busy 409 met by the RTC-403 or the drift
  *           recovery's own check-in → EHEM_ERR_STATE / 409 once, no loop),
  *           REQ-AUTH-005 (checkin_on_login: one proactive check-in before the
- *           first acquisition only; failure non-fatal with breadcrumb)
+ *           first acquisition only; failure non-fatal with breadcrumb),
+ *           REQ-AUTH-014 (scope sets: ehem_auth_prefetch of a two-value set
+ *           is one challenge GET + one token POST with the array claim, each
+ *           member and the set in another order then hit that bearer, a
+ *           non-member gets an entry of its own; a covered prefetch sends
+ *           nothing, an extended one acquires the full new set; a binding
+ *           declaring a two-value set gets one bearer; a 401 drops the set's
+ *           entry for every member and re-acquires the dropped set — and
+ *           the drop holds when that re-acquisition fails (no later call
+ *           resends the rejected bearer); the scoped ehem_auth_invalidate
+ *           drops every set covering the value; a member
+ *           lookup inside the skew window re-acquires the value alone; the
+ *           prefetch argument / grammar / no-session refusals with zero
+ *           requests; the RTC 403 of a set login → EHEM_ERR_DEVICE)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -167,7 +180,7 @@ static void decode_payload(const char *ejwt, char *buf, size_t buf_cap)
 {
     const char *d1 = strchr(ejwt, '.');
     const char *d2;
-    uint8_t raw[512];
+    uint8_t raw[1024];
     size_t n;
     assert_non_null(d1);
     d2 = strchr(d1 + 1, '.');
@@ -177,6 +190,47 @@ static void decode_payload(const char *ejwt, char *buf, size_t buf_cap)
     assert_true(n < buf_cap);
     memcpy(buf, raw, n);
     buf[n] = '\0';
+}
+
+/* The eJWT `scope` claim that login POST `i` carried, as its JSON text —
+ * "\"keymgmt:list\"" for one value, "[\"a\",\"b\"]" for a set (the claim is
+ * the payload's last member, ejwt.h). */
+static void post_scope_claim(ehem_transport *fake, size_t i, char *out,
+                             size_t cap)
+{
+    const fake_captured_request *r = fake_transport_request(fake, i);
+    const char *q, *s;
+    char ejwt[1024], payload[1024];
+    size_t len;
+
+    assert_non_null(r);
+    assert_int_equal(r->method, EHEM_HTTP_POST);
+    assert_string_equal(r->path, "/api/auth/token");
+    assert_memory_equal(r->body, "{\"auth\":\"", 9);
+    q = (const char *)r->body + 9;
+    len = strcspn(q, "\"");
+    assert_true(len < sizeof ejwt);
+    memcpy(ejwt, q, len);
+    ejwt[len] = '\0';
+    decode_payload(ejwt, payload, sizeof payload);
+    s = strstr(payload, "\"scope\":");
+    assert_non_null(s);
+    s += 8;
+    len = strlen(s);
+    assert_true(len >= 2 && s[len - 1] == '}');
+    len--;
+    assert_true(len < cap);
+    memcpy(out, s, len);
+    out[len] = '\0';
+}
+
+/* Assert login POST `i` carried exactly the scope claim `expect_json`. */
+static void assert_post_scope(ehem_transport *fake, size_t i,
+                              const char *expect_json)
+{
+    char claim[512];
+    post_scope_claim(fake, i, claim, sizeof claim);
+    assert_string_equal(claim, expect_json);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1782,9 +1836,10 @@ static void test_scope_list_grammar(void **state)
 /* An invalid scope through the token chokepoint — the path of every
  * authenticated binding — is EHEM_ERR_ARG with http_status 0 and the value in
  * the detail, before the cache, a check-in or any request: in passphrase mode
- * (no challenge GET) and in mobile mode (no broker leg). One value per call:
- * a two-value list is refused here too (the scope-set wire form is
- * REQ-AUTH-014's).
+ * (no challenge GET) and in mobile mode (no broker leg). The chokepoint takes
+ * the list grammar (scope sets, STEP-M14-160): a valid two-value list is no
+ * longer refused here (test_set_binding_one_acquisition), the invalid lists
+ * are — each detail naming the scope and, for a list, the offending value.
  * verifies: REQ-AUTH-013 */
 static void test_ensure_token_invalid_scope_no_io(void **state)
 {
@@ -1792,7 +1847,11 @@ static void test_ensure_token_invalid_scope_no_io(void **state)
         "keymgmt:all", "KEYMGMT:LIST", "storage:disk2",
         "keymgmt:use:00112233445566778899aabbccddeef",
         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "x509:ca", "keymgmt:list keymgmt:gen", "",
+        "x509:ca", "",
+        /* invalid lists */
+        "keymgmt:list keymgmt:gen keymgmt:list",
+        "storage:disk0 storage:disk1:ro",
+        "keymgmt:list  keymgmt:gen", "keymgmt:list KEYMGMT:GEN",
     };
     (void)state;
     set_now(EJWT_FX_NOW);
@@ -1876,6 +1935,634 @@ static void test_token_post_400_names_scope(void **state)
     fake_transport_free(fake);
 }
 
+/* -------------------------------------------------------------------------- */
+/* REQ-AUTH-014: scope sets and ehem_auth_prefetch                            */
+/* -------------------------------------------------------------------------- */
+
+#define SET_LG     "keymgmt:list keymgmt:gen"
+#define SET_LG_ARR "[\"keymgmt:list\",\"keymgmt:gen\"]"
+
+/* ehem_auth_prefetch of a two-value set: ONE challenge GET + ONE token POST
+ * whose eJWT scope claim is the JSON array; afterwards each member, and the
+ * set in the other order, is a cache hit with that bearer (zero requests),
+ * and a binding for a member sends it; a non-member (keymgmt:del) acquires
+ * an entry of its own (a string claim) and the set entry keeps serving its
+ * members.
+ * verifies: REQ-AUTH-014, REQ-AUTH-002 */
+static void test_prefetch_set_one_login(void **state)
+{
+    const char *t = NULL;
+    char set_tok[256], del_tok[256];
+    ehem_json *root = NULL;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "set");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "del");
+    make_token(EJWT_FX_NOW + 100000, "set", set_tok, sizeof set_tok);
+    make_token(EJWT_FX_NOW + 100000, "del", del_tok, sizeof del_tok);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_int_equal(fake_transport_request(fake, 0)->method, EHEM_HTTP_GET);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/auth/token");
+    assert_post_scope(fake, 1, SET_LG_ARR);
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t), EHEM_OK);
+    assert_string_equal(t, set_tok);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t), EHEM_OK);
+    assert_string_equal(t, set_tok);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen keymgmt:list",
+                                            &t), EHEM_OK);
+    assert_string_equal(t, set_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    /* A binding for a member sends that bearer, with no acquisition. */
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_GET, SCOPED_PATH,
+                                             NULL, SCOPED_SCOPE,
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_OK);
+    ehem_json_free(root);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_string_equal(fake_transport_request(fake, 2)->path, SCOPED_PATH);
+    assert_bearer(fake, 2, EJWT_FX_NOW + 100000, "set");
+
+    /* A non-member: an entry of its own, one value → the string claim. */
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:del", &t), EHEM_OK);
+    assert_string_equal(t, del_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+    assert_post_scope(fake, 4, "\"keymgmt:del\"");
+
+    /* ...and the set entry still serves its members. */
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t), EHEM_OK);
+    assert_string_equal(t, set_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 2);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A second prefetch of a covered set — in the other order, or a subset —
+ * sends nothing; one that adds a value acquires the FULL new set in one
+ * exchange (the values already cached included), and the newest entry then
+ * serves the members.
+ * verifies: REQ-AUTH-014 */
+static void test_prefetch_covered_and_extended(void **state)
+{
+    const char *t = NULL;
+    char lgd_tok[256];
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "lg");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "lgd");
+    make_token(EJWT_FX_NOW + 100000, "lgd", lgd_tok, sizeof lgd_tok);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    assert_int_equal(ehem_auth_prefetch(ctx, "keymgmt:gen keymgmt:list"),
+                     EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, "keymgmt:gen"), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    assert_int_equal(ehem_auth_prefetch(ctx, "keymgmt:list keymgmt:gen "
+                                             "keymgmt:del"), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_post_scope(fake, 3,
+                      "[\"keymgmt:list\",\"keymgmt:gen\",\"keymgmt:del\"]");
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:del", &t), EHEM_OK);
+    assert_string_equal(t, lgd_tok);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t), EHEM_OK);
+    assert_string_equal(t, lgd_tok);   /* the newest covering entry */
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 2);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+#define KID_A "00112233445566778899aabbccddeeff"
+#define KID_B "ffeeddccbbaa99887766554433221100"
+#define SET_AB "keymgmt:use:" KID_A " keymgmt:use:" KID_B
+#define SET_BA "keymgmt:use:" KID_B " keymgmt:use:" KID_A
+#define XWING_PATH "/api/crypto/xwing/encaps"
+
+/* A binding that declares a two-value set (X-Wing / HPKE with ext_kid
+ * through the internal space-separated form of ehem_proto_request_json)
+ * obtains ONE bearer for the set in one acquisition — the eJWT claim the
+ * array of both values in the declared order — and sends it; each member
+ * alone is then a hit, and a later call declaring the set in the other order
+ * reuses the bearer (its 403 names the declared set).
+ * verifies: REQ-AUTH-003, REQ-AUTH-014 */
+static void test_set_binding_one_acquisition(void **state)
+{
+    const char *t = NULL;
+    char ab_tok[256];
+    ehem_json *root = NULL;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "ab");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL),
+                     0);
+    make_token(EJWT_FX_NOW + 100000, "ab", ab_tok, sizeof ab_tok);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_POST, XWING_PATH,
+                                             "{\"kid\":\"" KID_A "\"}", SET_AB,
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_OK);
+    ehem_json_free(root);
+    root = NULL;
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_post_scope(fake, 1, "[\"keymgmt:use:" KID_A "\",\"keymgmt:use:"
+                               KID_B "\"]");
+    assert_string_equal(fake_transport_request(fake, 2)->path, XWING_PATH);
+    assert_bearer(fake, 2, EJWT_FX_NOW + 100000, "ab");
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:use:" KID_B, &t),
+                     EHEM_OK);
+    assert_string_equal(t, ab_tok);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:use:" KID_A, &t),
+                     EHEM_OK);
+    assert_string_equal(t, ab_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_POST, XWING_PATH,
+                                             "{\"kid\":\"" KID_B "\"}", SET_BA,
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_ERR_SCOPE_DENIED);
+    assert_null(root);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_bearer(fake, 3, EJWT_FX_NOW + 100000, "ab");
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        XWING_PATH ": HTTP 403 (scope, role or device policy; "
+                        "declared scope '" SET_BA "')");
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* A 401 on a request sent with the set's bearer drops the entry for EVERY
+ * member and re-acquires the dropped set once — the re-login's eJWT claim is
+ * the set's array, not the declared value — and the single retry (fresh
+ * connection) carries the new bearer; afterwards both members are hits on
+ * the new bearer with no further acquisition.
+ * verifies: REQ-AUTH-003, REQ-AUTH-014 */
+static void test_set_401_reacquires_dropped_set(void **state)
+{
+    const char *t = NULL;
+    char new_tok[256];
+    ehem_json *root = NULL;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "old");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL),
+                     0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "new");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    make_token(EJWT_FX_NOW + 100000, "new", new_tok, sizeof new_tok);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_GET, SCOPED_PATH,
+                                             NULL, SCOPED_SCOPE,
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_OK);
+    ehem_json_free(root);
+    /* prefetch(2) + GET(401) + re-login(2) + retry(200) = 6. */
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_bearer(fake, 2, EJWT_FX_NOW + 100000, "old");
+    assert_int_equal(fake_transport_request(fake, 3)->method, EHEM_HTTP_GET);
+    assert_post_scope(fake, 4, SET_LG_ARR);   /* the dropped set, whole */
+    assert_string_equal(fake_transport_request(fake, 5)->path, SCOPED_PATH);
+    assert_true(fake_transport_request(fake, 5)->fresh_connection);
+    assert_bearer(fake, 5, EJWT_FX_NOW + 100000, "new");
+
+    /* The old bearer is gone for every member; the other member is a hit on
+     * the new one. */
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t), EHEM_OK);
+    assert_string_equal(t, new_tok);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t), EHEM_OK);
+    assert_string_equal(t, new_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 2);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The 401 drop does not depend on the re-acquisition succeeding: when it
+ * fails, the rejected set bearer is still gone for EVERY member, so no later
+ * call resends it. Retention off — the passphrase was scrubbed by the
+ * prefetch, the re-acquisition is AUTH_EXPIRED with no request, and the
+ * other member, the set and a binding for the other member are then
+ * AUTH_EXPIRED with no request either. Retention on, the re-login's
+ * challenge GET answered 500 — the other member's binding then runs a fresh
+ * login of its own (the string claim) and sends the new bearer, never the
+ * rejected one.
+ * verifies: REQ-AUTH-003, REQ-AUTH-014 */
+static void test_set_401_failed_reacquire_drops_every_member(void **state)
+{
+    const char *t = NULL;
+    ehem_json *root = NULL;
+    ehem_options opts;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    /* Leg 1: retention off. */
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "old");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL),
+                     0);
+    ehem_options_init(&opts);
+    opts.no_credential_retention = 1;
+    ehem_ctx *ctx = ctx_with(fake, &opts);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_GET, SCOPED_PATH,
+                                             NULL, SCOPED_SCOPE,
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_ERR_AUTH_EXPIRED);
+    assert_null(root);
+    /* prefetch(2) + GET(401); the re-acquisition sent nothing. */
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_bearer(fake, 2, EJWT_FX_NOW + 100000, "old");
+
+    t = (const char *)0x1;
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t),
+                     EHEM_ERR_AUTH_EXPIRED);
+    assert_null(t);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_ERR_AUTH_EXPIRED);
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_GET, SCOPED_PATH,
+                                             NULL, "keymgmt:gen",
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_ERR_AUTH_EXPIRED);
+    assert_null(root);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* Leg 2: retention on, the re-login fails at its challenge. */
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "old");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL),
+                     0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL),
+                     0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "fresh");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  "{\"ok\":1}"), 0);
+    ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_GET, SCOPED_PATH,
+                                             NULL, SCOPED_SCOPE,
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_ERR_DEVICE);
+    assert_null(root);
+    /* prefetch(2) + GET(401) + the re-login's challenge GET (500). */
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_int_equal(fake_transport_request(fake, 3)->method, EHEM_HTTP_GET);
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        "/api/auth/token");
+
+    assert_int_equal(ehem_proto_request_json(ctx, EHEM_HTTP_GET, SCOPED_PATH,
+                                             NULL, "keymgmt:gen",
+                                             EHEM_TLS_REQ_DEFAULT, &root),
+                     EHEM_OK);
+    ehem_json_free(root);
+    /* + a login of its own (GET, POST with the string claim) + the call. */
+    assert_int_equal((int)fake_transport_request_count(fake), 7);
+    assert_post_scope(fake, 5, "\"keymgmt:gen\"");
+    assert_bearer(fake, 6, EJWT_FX_NOW + 100000, "fresh");
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 2);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* ehem_auth_invalidate with a scope drops EVERY entry whose set contains
+ * every value of it — all the members of those sets at once — and keeps the
+ * others; a value no entry covers drops nothing; NULL ctx is a no-op.
+ * verifies: REQ-AUTH-014 */
+static void test_invalidate_scoped_drops_covering_sets(void **state)
+{
+    const char *t = NULL;
+    char lg_tok[256], gs_tok[256], del_tok[256], l2_tok[256], s2_tok[256];
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    static const char *const tags[] = { "lg", "gs", "del", "l2", "s2" };
+    for (size_t i = 0; i < sizeof tags / sizeof tags[0]; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      CHALLENGE_JSON), 0);
+        push_token(fake, EJWT_FX_NOW + 100000, tags[i]);
+    }
+    make_token(EJWT_FX_NOW + 100000, "lg", lg_tok, sizeof lg_tok);
+    make_token(EJWT_FX_NOW + 100000, "gs", gs_tok, sizeof gs_tok);
+    make_token(EJWT_FX_NOW + 100000, "del", del_tok, sizeof del_tok);
+    make_token(EJWT_FX_NOW + 100000, "l2", l2_tok, sizeof l2_tok);
+    make_token(EJWT_FX_NOW + 100000, "s2", s2_tok, sizeof s2_tok);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, "keymgmt:gen keymgmt:search"),
+                     EHEM_OK);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:del", &t), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+
+    ehem_auth_invalidate(NULL, "keymgmt:gen");              /* no-op */
+    ehem_auth_invalidate(ctx, "keymgmt:gen keymgmt:del");   /* none covers */
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t), EHEM_OK);
+    assert_string_equal(t, lg_tok);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t), EHEM_OK);
+    assert_string_equal(t, gs_tok);                         /* the newest */
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:del", &t), EHEM_OK);
+    assert_string_equal(t, del_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+
+    /* keymgmt:gen is in both sets: both entries go, keymgmt:del stays. */
+    ehem_auth_invalidate(ctx, "keymgmt:gen");
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:del", &t), EHEM_OK);
+    assert_string_equal(t, del_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t), EHEM_OK);
+    assert_string_equal(t, l2_tok);
+    assert_post_scope(fake, 7, "\"keymgmt:list\"");
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:search", &t),
+                     EHEM_OK);
+    assert_string_equal(t, s2_tok);
+    assert_post_scope(fake, 9, "\"keymgmt:search\"");
+    assert_int_equal((int)fake_transport_request_count(fake), 10);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* Once the set's entry is inside the skew window (its bearer's exp minus
+ * 60 s), a member lookup is the Lookup rule's miss: ONE acquisition for the
+ * looked-up value alone (a string claim), not the set — crafted bearer
+ * payloads, pinned clock.
+ * verifies: REQ-AUTH-014, REQ-AUTH-002 */
+static void test_set_skew_window_member_reacquires(void **state)
+{
+    const char *t = NULL;
+    char set_tok[256], gen_tok[256];
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 120, "set");      /* cache exp = now + 60 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "gen");
+    make_token(EJWT_FX_NOW + 120, "set", set_tok, sizeof set_tok);
+    make_token(EJWT_FX_NOW + 100000, "gen", gen_tok, sizeof gen_tok);
+
+    ehem_ctx *ctx = ctx_with(fake, NULL);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    set_now(EJWT_FX_NOW + 59);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t), EHEM_OK);
+    assert_string_equal(t, set_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    set_now(EJWT_FX_NOW + 60);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:gen", &t), EHEM_OK);
+    assert_string_equal(t, gen_tok);
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+    assert_post_scope(fake, 3, "\"keymgmt:gen\"");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The prefetch entry point: a NULL ctx, a NULL / "" scopes and every list
+ * fault — nine values, a duplicate, two storage values (also in a list
+ * longer than the 48 quoted characters), an invalid member, a leading /
+ * trailing / double space — are EHEM_ERR_ARG, http_status 0, the whole
+ * detail asserted (it names the ninth, the repeated, the second storage and
+ * the invalid value; the spacing rule), in passphrase and mobile mode, zero
+ * requests (not even the proactive check-in); a context with no session is
+ * EHEM_ERR_AUTH_EXPIRED with zero requests; with the passphrase scrubbed
+ * (no_credential_retention) a covered set is EHEM_OK and an uncovered one
+ * AUTH_EXPIRED, both with no request.
+ * verifies: REQ-AUTH-014, REQ-AUTH-013 (the ehem_auth_prefetch entry point) */
+static void test_prefetch_arg_and_no_session(void **state)
+{
+    static const char nine[] =
+        "keymgmt:list keymgmt:gen keymgmt:del keymgmt:upd keymgmt:imp "
+        "logger:get system:config storage:disk1:rw keymgmt:search";
+    static const char value_rule[] =
+        "a fixed name such as keymgmt:list, keymgmt:use:<32 hex> or "
+        "storage:disk<0|1>[:ro|:rw] (at most 44 chars)";
+    static const char spacing[] =
+        "values are separated by exactly one space (no leading, trailing or "
+        "double space)";
+    /* Longer than the 48 quoted characters: the detail still names the
+     * second storage value, which lies past the cut. */
+    static const char long_storage[] =
+        "keymgmt:use:00112233445566778899aabbccddeeff storage:disk0 "
+        "storage:disk1";
+    struct { const char *scopes; const char *why; } cases[] = {
+        { NULL, NULL },
+        { "", NULL },
+        { nine, "value 'keymgmt:search' is a ninth value (at most 8)" },
+        { "keymgmt:list keymgmt:gen keymgmt:list",
+          "value 'keymgmt:list' appears twice" },
+        { "storage:disk0 storage:disk1:ro",
+          "value 'storage:disk1:ro' is a second storage:* value (one disk "
+          "per token)" },
+        { long_storage,
+          "value 'storage:disk1' is a second storage:* value (one disk per "
+          "token)" },
+        { "keymgmt:list KEYMGMT:GEN", NULL },
+        { " keymgmt:list", spacing },
+        { "keymgmt:list ", spacing },
+        { "keymgmt:list  keymgmt:gen", spacing },
+    };
+    char want[300];
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    assert_int_equal(ehem_auth_prefetch(NULL, SET_LG), EHEM_ERR_ARG);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_options opts;
+    ehem_options_init(&opts);
+    opts.checkin_on_login = 1;
+    ehem_ctx *ctx = ctx_with(fake, &opts);
+
+    for (int mode = 0; mode < 2; mode++) {
+        if (mode == 0) {
+            assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+        } else {
+            assert_int_equal(ehem_login_mobile(ctx), EHEM_OK);
+        }
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            const char *s = cases[i].scopes;
+            assert_int_equal(ehem_auth_prefetch(ctx, s), EHEM_ERR_ARG);
+            assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+            if (s == NULL || s[0] == '\0') {
+                snprintf(want, sizeof want, "prefetch: invalid scope '%s' - "
+                         "expected 1..8 values separated by single spaces, "
+                         "each %s", s == NULL ? "(null)" : "", value_rule);
+            } else if (strlen(s) > 48) {
+                snprintf(want, sizeof want, "prefetch: invalid scope "
+                         "'%.48s...' - %s", s, cases[i].why);
+            } else if (cases[i].why == NULL) {
+                snprintf(want, sizeof want, "prefetch: invalid scope '%s' - "
+                         "value 'KEYMGMT:GEN' is not %s", s, value_rule);
+            } else {
+                snprintf(want, sizeof want, "prefetch: invalid scope '%s' - "
+                         "%s", s, cases[i].why);
+            }
+            assert_string_equal(ehem_last_error(ctx)->message, want);
+        }
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    /* No session: never logged in, and after a logout. */
+    assert_int_equal(ehem_logout(ctx), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_ERR_AUTH_EXPIRED);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    {
+        ehem_ctx *fresh = ctx_with(fake, NULL);
+        assert_int_equal(ehem_auth_prefetch(fresh, SET_LG),
+                         EHEM_ERR_AUTH_EXPIRED);
+        ehem_ctx_destroy(fresh);
+    }
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+    ehem_ctx_destroy(ctx);
+
+    /* Retention off: the first prefetch logs in, then the passphrase is
+     * gone — a covered set is still EHEM_OK, an uncovered one AUTH_EXPIRED,
+     * neither sends anything. */
+    ehem_options_init(&opts);
+    opts.no_credential_retention = 1;
+    ctx = ctx_with(fake, &opts);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON), 0);
+    push_token(fake, EJWT_FX_NOW + 100000, "once");
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+    assert_int_equal(ehem_auth_prefetch(ctx, "keymgmt:gen keymgmt:list"),
+                     EHEM_OK);
+    assert_int_equal(ehem_auth_prefetch(ctx, "keymgmt:del"),
+                     EHEM_ERR_AUTH_EXPIRED);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The RTC-403 rule of STEP-M14-030 holds for a set login: a challenge 403
+ * with no_auto_checkin, and a token-POST 403 (its eJWT the set's array), are
+ * EHEM_ERR_DEVICE "device RTC not set", http_status 403 — no entry cached.
+ * verifies: REQ-AUTH-003, REQ-AUTH-014 */
+static void test_set_login_rtc_403_device(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL),
+                     0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHALLENGE_JSON_SYNCED), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL),
+                     0);
+
+    ehem_options opts;
+    ehem_options_init(&opts);
+    opts.no_auto_checkin = 1;
+    ehem_ctx *ctx = ctx_with(fake, &opts);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_ERR_DEVICE);
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
+
+    assert_int_equal(ehem_auth_prefetch(ctx, SET_LG), EHEM_ERR_DEVICE);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_post_scope(fake, 2, SET_LG_ARR);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 403);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "device RTC not set"));
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 0);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1925,6 +2612,16 @@ int main(void)
         cmocka_unit_test(test_auth_and_checkin_compose_once_each),
         cmocka_unit_test(test_unscoped_no_bearer_no_retry),
         cmocka_unit_test(test_unauthenticated_bindings_no_bearer),
+        /* REQ-AUTH-014: scope sets and ehem_auth_prefetch. */
+        cmocka_unit_test(test_prefetch_set_one_login),
+        cmocka_unit_test(test_prefetch_covered_and_extended),
+        cmocka_unit_test(test_set_binding_one_acquisition),
+        cmocka_unit_test(test_set_401_reacquires_dropped_set),
+        cmocka_unit_test(test_set_401_failed_reacquire_drops_every_member),
+        cmocka_unit_test(test_invalidate_scoped_drops_covering_sets),
+        cmocka_unit_test(test_set_skew_window_member_reacquires),
+        cmocka_unit_test(test_prefetch_arg_and_no_session),
+        cmocka_unit_test(test_set_login_rtc_403_device),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

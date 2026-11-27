@@ -2,7 +2,8 @@
  * auth.h — Encedo HEM C SDK, passphrase login, session control, and the
  * ExtAuth (external-authenticator / mobile-app) surface.
  *
- * implements: REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-013 (the scope rules)
+ * implements: REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-013 (the scope rules),
+ *             REQ-AUTH-014 (scope sets, ehem_auth_prefetch)
  *
  * The HEM authenticates with a custom eJWT challenge–response: the SDK fetches
  * a per-session challenge, derives the user's X25519 keypair from the
@@ -14,7 +15,8 @@
  * (push-confirm, REQ-AUTH-010) establish a session; ehem_logout() ends it.
  * Token acquisition itself is lazy and automatic — the authenticated
  * protocol bindings acquire and cache a token for the scope they need on
- * first use, and silently refresh it before it expires. There is no public
+ * first use, and silently refresh it before it expires; ehem_auth_prefetch()
+ * acquires one token for a whole scope set up front. There is no public
  * "get token" call for the session engine; the one deliberate exception is
  * ehem_ext_token(), where returning the minted bearer to the broker-driving
  * caller is the point.
@@ -36,7 +38,12 @@ extern "C" {
  * NUL-terminated UTF-8 string). This does NOT contact the device: it records
  * the credential and returns. The first authenticated call then performs the
  * challenge→derive→token exchange lazily and caches the resulting bearer token
- * per scope (REQ-AUTH-001, REQ-AUTH-002).
+ * for the scope it was requested for (REQ-AUTH-001, REQ-AUTH-002). Firmware
+ * 1.3.x matches scopes exactly, so no other scope stands in for the one a
+ * call needs: each new scope costs one login (600 000 PBKDF2 rounds plus the
+ * device's >= 500 ms reply padding). To pay once for several, prefetch a
+ * scope set — ehem_auth_prefetch() requests up to 8 values in one login and
+ * the bearer serves every member.
  *
  * By default the passphrase is retained (as a zeroized-on-release copy) so the
  * SDK can silently re-acquire tokens for the context's lifetime. Set
@@ -88,9 +95,17 @@ EHEM_API ehem_rc ehem_logout(ehem_ctx *ctx);
  * EHEM_ERR_CONFIRM_TIMEOUT — the pinpad-reader UX.
  *
  * Consequences to know:
- *   - one push per SCOPE on first use; per-KID scopes (keymgmt:use:<kid>)
- *     mean one push per key and a 15-minute bearer (firmware rewrite) — a
- *     consumer wanting fewer pushes requests broader scopes;
+ *   - one push per acquisition: firmware 1.3.x matches scopes exactly, so no
+ *     scope stands in for another and the per-KID scope keymgmt:use:<kid>
+ *     has no wider form — the first use of each scope, each key's included,
+ *     blocks on the phone. To ask once for several, prefetch a scope set:
+ *     ehem_auth_prefetch(ctx, "keymgmt:list keymgmt:use:<kid>") fires ONE
+ *     push for up to 8 values, and the approved bearer serves every member;
+ *   - a mobile bearer lives as long as the phone's authreply `exp` says —
+ *     the Encedo phone app stamps 15 minutes; the device caps it at 12 h
+ *     and gives 5 minutes when the authreply has none (ehem_ext_token). The
+ *     900 s of a keymgmt:use:<kid> authreq is the authreq's lifetime, not
+ *     the bearer's;
  *   - the minted bearers carry the authenticator kid as `sub`, so the
  *     pairing endpoints (which demand sub="U") reject them — pairing
  *     management always needs a passphrase session; the SDK fails those
@@ -107,7 +122,8 @@ EHEM_API ehem_rc ehem_login_mobile(ehem_ctx *ctx);
  * case-sensitively (the one prefix match is storage:disk, whose disk number
  * and :ro / :rw the device reads from the value). The SDK checks every scope
  * it requests — through any authenticated binding (passphrase or mobile
- * mode), ehem_ext_request() and ehem_ext_confirm_begin() — against the
+ * mode), ehem_auth_prefetch(), ehem_ext_request() and
+ * ehem_ext_confirm_begin() — against the
  * firmware's rules BEFORE ANY NETWORK I/O and refuses a violation with
  * EHEM_ERR_ARG, http_status 0, the offending value named in
  * ehem_last_error(). On the login (every authenticated binding in
@@ -130,15 +146,57 @@ EHEM_API ehem_rc ehem_login_mobile(ehem_ctx *ctx);
  *   Everything else is invalid: the x509 scopes, another case
  *   (KEYMGMT:LIST), trailing data, NULL and "".
  *
- *   A scope LIST — the device can issue one token for up to 8 values — is
- *   1..8 valid values joined by exactly one ASCII space (no leading,
- *   trailing or double space), no value twice, at most one storage:* value.
+ *   A scope LIST — a SCOPE SET: the device issues one token for up to 8
+ *   values (REQ-AUTH-014) — is 1..8 valid values joined by exactly one ASCII
+ *   space (no leading, trailing or double space), no value twice
+ *   (case-sensitive), at most one storage:* value; the detail of a refused
+ *   list names the offending value (the invalid member, the repeated value,
+ *   the ninth value or the second storage:* value) or, for a spacing
+ *   fault, the spacing rule.
  *
- * The scope parameters of ehem_ext_request() and ehem_ext_confirm_begin()
- * take one scope value. A 400 the device still returns for a requested scope
- * (a target whose rules are narrower than these) is EHEM_ERR_ARG with
- * http_status 400 and the scope named in the detail.
+ * The scope parameters of ehem_auth_prefetch(), ehem_ext_request() and
+ * ehem_ext_confirm_begin() take one value or a set. On the wire one value is
+ * a JSON string (the 1.x bytes) and a set a JSON array of its values in the
+ * given order; the token the device issues carries the same form and grants
+ * every value. The SDK's token cache keeps one entry per acquired set and
+ * serves a call needing any member (or several members, in any order) from
+ * it until the bearer expires. A 400 the device still returns for a
+ * requested scope (a target whose rules are narrower than these) is
+ * EHEM_ERR_ARG with http_status 400 and the scope named in the detail.
  * -------------------------------------------------------------------------- */
+
+/*
+ * Acquire ONE bearer for a scope set up front (REQ-AUTH-014). `scopes` is
+ * 1..8 values separated by single spaces under the rules of "Scopes" above
+ * — e.g. "keymgmt:list keymgmt:search", or the two keys of an operation:
+ * "keymgmt:use:<kid> keymgmt:use:<kid2>". The bearer is cached as one entry
+ * serving every member: later calls needing any of the values (or several
+ * of them, in any order) use it with no further login or push until it
+ * expires (its own `exp` minus 60 s). With the exact scope matching of
+ * firmware 1.3.x this is the way to fewer logins and, in mobile mode, fewer
+ * phone pushes.
+ *
+ *   - A NULL `ctx` or `scopes`, or a grammar failure → EHEM_ERR_ARG
+ *     (http_status 0, the offending value or the spacing rule named),
+ *     nothing sent.
+ *   - One unexpired cache entry already covers every value → EHEM_OK,
+ *     nothing sent.
+ *   - Otherwise ONE acquisition for the whole set — values some other entry
+ *     already covers are requested again with it. Passphrase mode: one
+ *     challenge GET and one token POST (the eJWT `scope` claim a JSON array
+ *     for more than one value), with the check-in recoveries and outcomes of
+ *     any login (ehem_login). Mobile mode: one confirmation — one push,
+ *     blocking up to ehem_options.confirm_timeout_ms, confirm_notice called
+ *     once with `scopes` — or EHEM_ERR_USER_REJECTED /
+ *     EHEM_ERR_CONFIRM_TIMEOUT as for any mobile acquisition.
+ *   - No session (never logged in, logged out, or the passphrase scrubbed
+ *     under no_credential_retention) → EHEM_ERR_AUTH_EXPIRED, nothing sent.
+ *
+ * The bearer never crosses the API. A 401 on a later request sent with it
+ * drops it for every member and re-acquires the whole set once (one login,
+ * or one push). ehem_logout() and a new login drop it like every entry.
+ */
+EHEM_API ehem_rc ehem_auth_prefetch(ehem_ctx *ctx, const char *scopes);
 
 /* ==========================================================================
  * Device initialisation (REQ-AUTH-011) and the Manager-compatible master
@@ -443,9 +501,12 @@ typedef struct ehem_ext_request_info {
  * (strict standard base64 of exactly 32 bytes, as for the pairing trio,
  * validated client-side; it need not match any paired authenticator — the
  * device itself refuses one that is no valid X25519 key or a low-order point
- * with 400). `scope` — the scope the resulting token shall have: one scope
- * value under the rules of "Scopes" above (an invalid one is EHEM_ERR_ARG
- * with no network I/O). `ctx_str` (1..64 BYTES) and `note` (1..128 BYTES)
+ * with 400). `scope` — the scope the resulting token shall have: one value
+ * or a set of up to 8 values separated by single spaces, under the rules of
+ * "Scopes" above (an invalid one is EHEM_ERR_ARG with no network I/O). The
+ * body carries a JSON string for one value and a JSON array for a set; the
+ * device seals the values joined by single spaces, so every authenticator
+ * is asked once for the whole set. `ctx_str` (1..64 BYTES) and `note` (1..128 BYTES)
  * are optional (NULL to omit); the limits count UTF-8 bytes, not characters,
  * so a ctx of multi-byte characters holds fewer than 64 of them. Out of range
  * is a device 400 on firmware 1.3.x, refused here first with EHEM_ERR_ARG
@@ -484,7 +545,8 @@ EHEM_API void ehem_ext_request_free(ehem_ext_request_info *info);
  * POST /api/auth/ext/token. On success *token_out is the issued bearer JWT
  * (free with ehem_ext_token_free): `sub` = base64 of the approving
  * authenticator's kid (NOT "U"/"M"), `scope` = the approved scope with any
- * "#"-metadata stripped, `ctx` = the one the request named. The bearer's
+ * "#"-metadata stripped (a JSON string for one value, an array for more),
+ * `ctx` = the one the request named. The bearer's
  * `exp` is the authreply's `exp` claim capped at now + 12 h (not by the
  * authreq's lifetime); an authreply without `exp` (or with a non-number or
  * exactly -1) gives now + 5 min; any other value <= 0 is expired (401). On
@@ -668,8 +730,9 @@ EHEM_API void ehem_notify_string_free(char *s);
  *   poll   ONE broker event/check. Never sleeps, applies no deadline —
  *          cadence and deadlines belong to the caller or to wait().
  *          Terminal outcomes: approved (the authreply is redeemed via
- *          /ext/token and the bearer lands in the ordinary scope-keyed
- *          token cache, so the next binding call for `scope` just works) —
+ *          /ext/token and the bearer lands in the ordinary token cache
+ *          under the requested value or set, so the next binding call for
+ *          `scope` — or for any member of the set — just works) —
  *          or EHEM_ERR_USER_REJECTED (denied on the phone; no token call).
  *          Transport/broker errors are returned but are NOT terminal — a
  *          flaky poll may simply be retried.
@@ -696,9 +759,12 @@ typedef enum ehem_confirm_status {
 
 /*
  * Fire a push asking every paired authenticator to approve `scope` — one
- * scope value under the rules of "Scopes" above; an invalid one is
- * EHEM_ERR_ARG before any leg (no broker session, no device request, no
- * push). `notify_url` NULL → EHEM_DEFAULT_NOTIFY_URL; `ctx_str`/`note` as in
+ * value or a set of up to 8 space-separated values under the rules of
+ * "Scopes" above (a set is ONE push for all of its values, sent as a JSON
+ * array on ext/request, and the approval is cached as one entry serving
+ * every member); an invalid one is EHEM_ERR_ARG before any leg (no broker
+ * session, no device request, no push). The confirm_notice hook receives
+ * `scope` as given. `notify_url` NULL → EHEM_DEFAULT_NOTIFY_URL; `ctx_str`/`note` as in
  * ehem_ext_request (1..64 / 1..128 bytes, NULL to omit; out of range is
  * EHEM_ERR_ARG before any leg, like an invalid scope; the phone shows
  * `note`; `ctx_str` is bound into the authreq and copied into the token). On
@@ -714,7 +780,7 @@ EHEM_API ehem_rc ehem_ext_confirm_begin(ehem_ctx *ctx, const char *notify_url,
 
 /*
  * One poll. EHEM_OK + *status_out = PENDING (ask again later) or APPROVED
- * (bearer cached under the begin() scope — terminal). EHEM_ERR_USER_REJECTED
+ * (bearer cached under the begin() value or set — terminal). EHEM_ERR_USER_REJECTED
  * = denied on the phone (terminal). Other errors: the poll failed but the
  * confirmation is still live — retry or cancel. Polling a terminal handle is
  * EHEM_ERR_ARG.

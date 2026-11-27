@@ -20,6 +20,10 @@
  *           that accepts storage:disk2 is a DEBUG build: printed, that leg
  *           not asserted); the wall time of each login POST is printed (the
  *           device's reply padding, recorded in docs/FW-1.3.1-DIFFERENCES.md).
+ *           REQ-AUTH-014: ehem_auth_prefetch("keymgmt:list keymgmt:search")
+ *           is one login whose bearer carries the array scope claim of both;
+ *           ensure-token for each member returns that bearer, and
+ *           ehem_key_list + ehem_key_search run on it with no second login.
  *
  * EXCEPTION to the "integration tests use only the public API" rule: there is
  * no public authenticated binding until M2-050, so this test drives the
@@ -44,7 +48,9 @@
 
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
-#include "proto_auth.h"        /* internal: ehem_auth_ensure_token */
+#include "ehem/keymgmt.h"      /* the two bindings on one prefetched bearer */
+#include "proto_auth.h"        /* internal: ehem_auth_ensure_token, the
+                                * acquisition counter */
 #include "proto_common.h"      /* internal: the raw login exchange */
 #include "crypto_shim.h"       /* internal: the login derivation */
 #include "ejwt.h"              /* internal: base64 codecs, eJWT signer */
@@ -139,6 +145,100 @@ static void test_live_token_scope_claim(void **state)
     assert_string_equal(token, token2);
 
     ehem_json_free(payload);
+    assert_int_equal(ehem_logout(ctx), EHEM_OK);
+    ehem_ctx_destroy(ctx);
+}
+
+/* A two-value scope set every provisioned user key can obtain. */
+#define LIVE_SET "keymgmt:list keymgmt:search"
+
+/* ehem_auth_prefetch of a two-value set is ONE login on the target: the
+ * issued bearer's scope claim is the JSON array of both values in the
+ * requested order (the device keeps the requested type, OAS 770-772);
+ * ensure-token for each member and for the set in the other order returns
+ * that same bearer; ehem_key_list and ehem_key_search (an EHEMTEST prefix)
+ * both succeed on it with no further acquisition (counted through the
+ * internal seam); TTL >= 3000. A second prefetch of the set sends nothing.
+ * verifies: REQ-AUTH-014, REQ-AUTH-002 */
+static void test_live_prefetch_set(void **state)
+{
+    ehem_ctx *ctx = NULL;
+    const char *t = NULL;
+    char bearer[EHEM_BEARER_MAX + 1];
+    ehem_json *payload;
+    const ehem_json *scope;
+    const char *v0 = NULL, *v1 = NULL;
+    int64_t iat = 0, exp = 0;
+    ehem_key_page *page = NULL;
+    ehem_rc rc;
+    (void)state;
+
+    assert_int_equal(ehem_test_ctx(&ctx), EHEM_OK);
+    assert_int_equal(ehem_login(ctx, ehem_test_passphrase()), EHEM_OK);
+
+    rc = ehem_auth_prefetch(ctx, LIVE_SET);
+    if (rc != EHEM_OK) {
+        fail_msg("ehem_auth_prefetch(%s) failed: %s (%s)", LIVE_SET,
+                 ehem_rc_str(rc), ehem_last_error(ctx)->message);
+    }
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t), EHEM_OK);
+    assert_true(strlen(t) < sizeof bearer);
+    snprintf(bearer, sizeof bearer, "%s", t);
+    payload = decode_bearer_payload(bearer);
+    assert_non_null(payload);
+    scope = ehem_json_get(payload, "scope");
+    assert_true(ehem_json_is_array(scope));
+    assert_int_equal((int)ehem_json_array_size(scope), 2);
+    assert_true(ehem_json_as_string(ehem_json_array_get(scope, 0), &v0));
+    assert_true(ehem_json_as_string(ehem_json_array_get(scope, 1), &v1));
+    assert_string_equal(v0, "keymgmt:list");
+    assert_string_equal(v1, "keymgmt:search");
+    assert_true(ehem_json_get_int64(payload, "iat", &iat));
+    assert_true(ehem_json_get_int64(payload, "exp", &exp));
+    printf("[test_auth_live] prefetch \"%s\": scope claim = [\"%s\",\"%s\"] "
+           "(array), TTL=%llds, bearer %u chars\n", LIVE_SET, v0, v1,
+           (long long)(exp - iat), (unsigned)strlen(bearer));
+    assert_true(exp - iat >= 3000);
+    ehem_json_free(payload);
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:search", &t),
+                     EHEM_OK);
+    assert_string_equal(t, bearer);
+    assert_int_equal(ehem_auth_ensure_token(ctx,
+                                            "keymgmt:search keymgmt:list", &t),
+                     EHEM_OK);
+    assert_string_equal(t, bearer);
+
+    rc = ehem_key_list(ctx, 0, 0, &page);
+    if (rc != EHEM_OK) {
+        fail_msg("ehem_key_list on the prefetched bearer failed: %s (%s)",
+                 ehem_rc_str(rc), ehem_last_error(ctx)->message);
+    }
+    printf("[test_auth_live] ehem_key_list: %u entries on the set's bearer\n",
+           (unsigned)page->listed);
+    ehem_key_page_free(page);
+    page = NULL;
+    rc = ehem_key_search(ctx, (const uint8_t *)"EHEMTEST", 8,
+                         EHEM_KEY_SEARCH_PREFIX, 0, 0, &page);
+    if (rc != EHEM_OK) {
+        fail_msg("ehem_key_search on the prefetched bearer failed: %s (%s)",
+                 ehem_rc_str(rc), ehem_last_error(ctx)->message);
+    }
+    printf("[test_auth_live] ehem_key_search(^EHEMTEST): %u matches\n",
+           (unsigned)page->listed);
+    ehem_key_page_free(page);
+
+    /* Both bindings ran on the one login; the entry is the same. */
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+    assert_int_equal(ehem_auth_ensure_token(ctx, "keymgmt:list", &t), EHEM_OK);
+    assert_string_equal(t, bearer);
+    assert_int_equal(ehem_auth_prefetch(ctx, "keymgmt:search keymgmt:list"),
+                     EHEM_OK);
+    assert_int_equal((int)ehem_auth_test_acquisitions(ctx), 1);
+
+    ehem_zeroize(bearer, sizeof bearer);
     assert_int_equal(ehem_logout(ctx), EHEM_OK);
     ehem_ctx_destroy(ctx);
 }
@@ -349,6 +449,7 @@ int main(void)
          * heal. */
         cmocka_unit_test(test_live_checkin_on_login),
         cmocka_unit_test(test_live_token_scope_claim),
+        cmocka_unit_test(test_live_prefetch_set),
         /* Last: its two refused logins are the only failures this binary
          * adds to the device-wide failure counter. */
         cmocka_unit_test(test_live_scope_grammar_refusals),
