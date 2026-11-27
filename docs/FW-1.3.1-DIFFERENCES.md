@@ -704,6 +704,10 @@ module's policy stays `[]` (the `system/config` row above): STEP-M14-170 and
 STEP-M14-240 see an unchanged module until the attended re-initialisation
 sets a policy — which must then be logged here.
 
+→ The lead's attended run (the section "Run 2026-11-27 (lead, attended classic
+wipe and re-initialisation)" below) initialised the module with all three
+policy names.
+
 ## Run 2026-11-27 (STEP-M14-200, crypto/random and the any-token rule)
 
 The same module and harness, with `ehem_random(ctx, buf, len)` reading
@@ -742,6 +746,42 @@ header).
 - No disruptive binary ran; no wipe / init (lead decision L14) — the
   no-token success on an uninitialised module stays open (below). No other
   new finding.
+
+## Run 2026-11-27 (lead, attended classic wipe and re-initialisation)
+
+Attended by the lead under the user's grant for the M14 decomposition session
+(D28; REQ-TEST-007 — no CTest wipes or initialises). Module `Encedo nGINE FW
+v1.3.1-sim`, hwv `PPA rev 2.2`. Sequence and findings:
+
+- **Classic wipe** (`ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC)`, 17:19:35Z)
+  → 200 → `EHEM_OK`. The sim restarted faster than one 1-s status probe: no
+  down gap was seen, the first answer already had uptime 1, `inited` false,
+  **RTC unset**, no `format` member. A physical unit's reboot is expected to
+  show a gap (STEP-M14-310).
+- **`GET /api/auth/init` → 403 before the check-in** (RTC unset — the SDK's
+  device-table "device RTC not set"), served after the check-in (the init's
+  challenge leg). HTTPS answered before and after the re-initialisation (the
+  sim's TLS is terminated off the module, so a PPA's "no HTTPS until
+  re-initialisation" is not reproduced; `ehem_tls_recover` was not needed).
+- **Uninitialised `crypto/random`:** a context that never logged in drew 32
+  bytes twice (`EHEM_OK`, draws differ) — OAS: no token on an uninitialised
+  device (REQ-OPS-010).
+- **Re-initialisation** (`ehem_device_init`, 17:19:43Z, same passphrase, the
+  saved personalisation, a new master mnemonic, `policy` all three names) →
+  `EHEM_OK`; `reboot_required` false (the `storage_disk0size` read back from
+  `system/config` round-trips unchanged — consistent with sectors on both
+  sides), `instanceid` present, `genuine` present, `csr` absent (no
+  `gen_csr`). `format` reached `done` ~4 s later (the busy-window row above:
+  the 409s inside that window were not probed).
+- **After:** passphrase login OK; `system/config` `policy` =
+  `["raw_ecdh_enabled","pubkey_in_search","pubkey_in_list"]` (0x7); a second
+  init → 409 at the challenge leg, "device already initialised"
+  (`EHEM_ERR_STATE`).
+- **Module state change for later runs:** the policy is no longer `[]` —
+  STEP-M14-170 (raw ECDH without `ECDH_RAW` keys is now allowed) and
+  STEP-M14-240 / the keymgmt pubkey criteria (pubkey in search and list) run
+  against policy 0x7. The wipe emptied the key store (it held only the two
+  system records and no EHEMTEST residue before the run).
 
 ## Open probes
 

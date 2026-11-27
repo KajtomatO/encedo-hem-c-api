@@ -320,7 +320,7 @@ wipe and initialise the virtual HEM attended, with the same passphrase.
       (`ehem_init_params` layout and the policy, the outcomes, the local
       refusals, disk0size / csr, the calls after the init) and the module
       index row; `docs_coverage` Passed on every leg.
-- [ ] **Attended-only** (REQ-TEST-007), virtual HEM (the M14 session's
+- [x] **Attended-only** (REQ-TEST-007), virtual HEM (the M14 session's
       grant, D28 — wiped, then initialised with the same passphrase): no
       live CTest. Recorded here: date, module `fwv`, the `policy` sent,
       `instanceid`, `reboot_required`, whether a `token` came back; then a
@@ -329,12 +329,25 @@ wipe and initialise the virtual HEM attended, with the same passphrase.
       module → `EHEM_ERR_STATE` with the "already initialised" detail. A
       session implementing STEP-M14-140 without the user's wipe grant
       defers this criterion to STEP-M14-310 and records that in the step's
-      evidence (lead decision L14 of the M14 decomposition). — Open
-      2026-11-27 (STEP-M14-140): the implementing run had no user grant to
-      wipe or initialise the virtual HEM (L14) and ran no live init (unit
-      tests only); the attended run is the lead's — the attended wipe /
-      init script (scratchpad step-m14-250/attended_wipe.sh) after this
-      step, with the user's consent — otherwise STEP-M14-310 carries it.
+      evidence (lead decision L14 of the M14 decomposition). — 2026-11-27
+      (STEP-M14-140, attended by the lead, the user's grant for session
+      4cbe1fa3): virtual HEM `Encedo nGINE FW v1.3.1-sim` (hwv PPA rev 2.2),
+      classic wipe 17:19:35Z, check-in, then `ehem_device_init` 17:19:43Z
+      with the same passphrase, the saved personalisation (storage_mode 81,
+      disk0size 8 MiB), a NEW master mnemonic (handed to the user) and
+      `policy` = `EHEM_POLICY_RAW_ECDH_ENABLED | _PUBKEY_IN_SEARCH |
+      _PUBKEY_IN_LIST` → `EHEM_OK`: `instanceid` present,
+      `reboot_required` false, `csr` absent (no gen_csr), `genuine`
+      present; the token is not exposed by `ehem_init_info` — firmware
+      1.3.1 api_auth.c:1083-1086 always adds a `system:config` token for
+      sub `U` (the SDK's seed / no-seed handling is unit-proven). `format`
+      reached `done` ~4 s after the init. Then a passphrase `ehem_login`
+      (sub `U`) → OK; `ehem_system_config` → `policy` 0x7 (all three
+      names), `instanceid` present, user / hostname unchanged; a second
+      `ehem_device_init` → `EHEM_ERR_STATE` (HTTP 409) "/api/auth/init
+      challenge: HTTP 409 - device already initialised" (the challenge leg
+      checks first, L17). Scratch log step-m14-250/attended/run-*-run.log
+      (findings only).
 - [ ] **Attended-only** (REQ-TEST-007), physical validation
       (STEP-M14-310): the physical HEM upgraded to 1.3.1, wiped over
       `http://` and initialised with `ehem_device_init`; recorded as

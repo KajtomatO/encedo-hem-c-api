@@ -146,7 +146,7 @@ wipe-over-plain-http item), and the attended run proves it.
 - [ ] Attended-only (REQ-TEST-007): no file under `tests/integration/` or
       `tests/disruptive/` calls `ehem_system_wipeout` (grep at the RC gate
       STEP-M14-300).
-- [ ] Attended run on 1.3.1 (REQ-TEST-007; physical validation
+- [x] Attended run on 1.3.1 (REQ-TEST-007; physical validation
       STEP-M14-310, or earlier on the virtual HEM in a session where the
       user grants the wipe, as decision D28 did for the decomposition
       session — without such a grant this criterion waits for
@@ -162,7 +162,18 @@ wipe-over-plain-http item), and the attended run proves it.
       (preflight → classic wipe → observe incl. the `auth/init` challenge
       and HTTPS over https / http:// → check-in → re-init with the same
       passphrase after STEP-M14-140 → verify) is the step's scratch
-      script attended_wipe.sh, handed to the lead.)*
+      script attended_wipe.sh, handed to the lead.)* *(2026-11-27, lead,
+      attended under the user's grant for session 4cbe1fa3: virtual HEM
+      `v1.3.1-sim` (PPA rev 2.2). Preflight read-only (personalisation saved
+      0600), login, `ehem_system_wipeout(ctx, EHEM_WIPE_CLASSIC)` 17:19:35Z →
+      `EHEM_OK`; the restart was quicker than one 1-s probe (no down gap
+      seen; uptime 1 at the first answer) → back uninitialised, RTC UNSET,
+      `format` absent; `GET /api/auth/init` → 403 until the check-in (the
+      RTC rule) and served the challenge after it (the init's GET leg);
+      HTTPS answered throughout (https and http:// alike — the sim's TLS is
+      not on the module); check-in → RTC set; re-init with the same
+      passphrase → OK (REQ-AUTH-011's record). The physical repeat over
+      `http://` stays STEP-M14-310's attended-runs item.)*
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): the body is exactly `{"wipeout":true}`,

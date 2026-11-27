@@ -242,7 +242,7 @@ item `misc/rnd` closes with this binding (phase 4).
       well-formed but invalid bearer on a context without a session → 401
       → AUTH_FAILED with the log-in hint, no retry. Green again in the
       17:10Z / 17:11Z re-run (both builds).
-- [ ] Live on an uninitialised device (STEP-M14-310 between the attended
+- [x] Live on an uninitialised device (STEP-M14-310 between the attended
       wipe and `ehem_device_init`, or the virtual HEM after a wipe under
       the M14 session's grant, D28): a never-logged-in context gets 32
       bytes with no `Authorization` header on the wire. A session
@@ -251,7 +251,14 @@ item `misc/rnd` closes with this binding (phase 4).
       (lead decision L14 of the M14 decomposition). — 2026-11-27
       (STEP-M14-200): DEFERRED to STEP-M14-310 — no wipe grant in this
       session (L14); unit-proven only (`test_random_one_request`: no
-      `Authorization` header from a never-logged-in context).
+      `Authorization` header from a never-logged-in context). — 2026-11-27,
+      lead, attended (the user's wipe grant for session 4cbe1fa3): between
+      the classic wipe and `ehem_device_init` of the virtual HEM
+      (`v1.3.1-sim`, after the check-in, `inited` false), a context that
+      never logged in called `ehem_random(ctx, buf, 32)` twice → `EHEM_OK`
+      both times, 32 non-zero bytes, the two draws differ — the any-token
+      rule's no-header leg (the absence of the header itself:
+      `test_random_one_request`).
 - [ ] Physical validation (STEP-M14-310): 8193 bytes on the physical
       1.3.1 device; any difference from the OAS is recorded in
       docs/FW-1.3.1-DIFFERENCES.md.
