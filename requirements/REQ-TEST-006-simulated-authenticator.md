@@ -1,9 +1,9 @@
 ---
 id: REQ-TEST-006
 title: Simulated authenticator — device-local ExtAuth testing and broker-test gating
-status: needs-reverify
+status: verified
 priority: must
-revision: 3   # 2026-11-26 (M14): criteria revision — on firmware 1.3.1 the dedup probe is 409 (creates no key), `keymgmt/get` returns the pairing record's EXTAID descr, and `ctx` is bound into the authreq `jti` MAC (the simulated authenticator echoes the request's `ctx`; no codec change); scheme-A cites moved to 1.3.1; the live cycle is re-proven on the virtual HEM; verified → needs-reverify until STEP-M14-150 is done
+revision: 4   # 2026-11-27 (STEP-M14-150 done): needs-reverify → verified — all three criteria ticked (a55d889: re-pair → STATE / 409, the get returns the EXTAID descr, the ctx bound into the authreq MAC — ext_sim echoes it, a 1.3.1 authreq fixture captured from the virtual HEM). Rev 3: 2026-11-26 (M14): criteria revision — on firmware 1.3.1 the dedup probe is 409 (creates no key), `keymgmt/get` returns the pairing record's EXTAID descr, and `ctx` is bound into the authreq `jti` MAC (the simulated authenticator echoes the request's `ctx`; no codec change); scheme-A cites moved to 1.3.1; the live cycle is re-proven on the virtual HEM; verified → needs-reverify until STEP-M14-150 is done
 source: user decision 2026-07-22 (M8 decomposition; broker tests gated into the disruptive label — user decision same day); encedo_firmware api_auth.c scheme-A construction (:1511-1545, :1743-1801 — fw 1.2.2, history); REQ-TEST-003 EHEMTEST policy; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): ARCHITECTURE.md §11 M14 phases 1 and 3 (the live suite on the virtual HEM; `ext/request` `ctx` bound into the reply); OAS 1.3.1 413-414, 1158-1162, 1190-1222, 1318-1323, 1337-1344, 1432-1438, 9975-10004 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_auth.c:2134-2183 (sealing) and :2476-2546 (opening) at tag 1.3.1; M14 study auth.json items ext-sim-authenticator, ext-token-ctx-binding, ext-validate-status-remap, ext-paired-key-record; M14 baseline 2026-11-26 (test_ext_pair_live / test_ext_login_live fail only on their 1.2.2 pins)
 depends_on: ["REQ-TEST-002", "REQ-TEST-003", "REQ-AUTH-006", "REQ-AUTH-007"]
 supersedes: null

@@ -2,7 +2,7 @@
 id: STEP-M14-100
 title: "Keymgmt records, limits and vocabulary — get returns the list-style record, list walks by the wire listed (slots / deleted / invalid, flags), search without the 404 remap and with pattern bounds, label 64 / descr 128 / EXTAID reserved, import 409 and the 2592 B cap, SHA1 / ECDH_RAW / HPKE / PQC in the classifier, the 24-type matrix"
 milestone: M14
-implements: ["REQ-KEY-001", "REQ-KEY-002", "REQ-KEY-003", "REQ-KEY-005", "REQ-KEY-006", "REQ-KEY-008", "REQ-TEST-004", "REQ-API-013", "REQ-OPS-005"]
+implements: ["REQ-KEY-001", "REQ-KEY-002", "REQ-KEY-003", "REQ-KEY-005", "REQ-KEY-006", "REQ-KEY-008", "REQ-TEST-004", "REQ-API-013", "REQ-OPS-005", "REQ-AUTH-006"]
 traces:
   architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#9-testing-policy", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-050"]
@@ -247,3 +247,4 @@ strings, import dedup across a delete (the OAS is silent — re-probe).
       in those REQs' criteria with this step's evidence; difference-log rows
       added; TRACE regenerated.
 - [ ] Tracing (lead decision 2026-11-27): this step also carries the REQ-API-013 live leg it enables (a duplicate `ehem_key_import` → `EHEM_ERR_STATE`, http_status 409) and the REQ-OPS-005 SHA1-key leg (an HMAC verify on a SHA1 key → `EHEM_ERR_NOT_FOUND`, http_status 404, OAS 5491-5494) — both ticked here with the live run as evidence.
+- [ ] REQ-AUTH-006 (carried from STEP-M14-150): the label part of its live criterion — `ehem_key_get` of the EHEMTEST-extsim pairing record returns the label (with `ehem_key_details.label` from this step) — ticked; REQ-AUTH-006 → verified if nothing else is open.
