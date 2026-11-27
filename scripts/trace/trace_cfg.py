@@ -8,20 +8,17 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-030 DONE — the device status mapping of firmware 1.3.x. Device requests map "
-    "through one table (400 / 413 / 418 → EHEM_ERR_ARG, 401 → AUTH_FAILED after the single re-acquire, 403 → "
-    "SCOPE_DENIED except the RTC 403 of auth/token, auth/init, ext/request and ext/token → EHEM_ERR_DEVICE "
-    "\"device RTC not set\", 404 → NOT_FOUND, 409 / 503 → the new EHEM_ERR_STATE, 406 / 5xx → DEVICE); cloud legs "
-    "keep the 1.x table; EHEM_ERR_STATE (15) and EHEM_ERR_VERIFY_FAILED (16) appended; JSON bodies over 7300 B "
-    "and keymgmt / crypto over http:// refused before any token; map_406_not_found and the search 404 remap gone; "
-    "a busy 409 met by a recovery's own check-in surfaces as STATE (REQ-API-013; record-only cross-references in "
-    "REQ-AUTH-004 / REQ-NET-005). Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, the gates, "
-    "MinGW -fsyntax-only on 25 files, test_status_map; the virtual HEM: unknown-KID delete / get → 404 NOT_FOUND, "
-    "derive dedup 409 → STATE, the ML-DSA-87 2048-byte verify refused locally, plain-HTTP keymgmt / crypto 418 "
-    "and an 8000-byte body 413 confirmed by probes; the live suite 8 / 13 as in the record. Status changes: "
-    "REQ-API-003 and REQ-KEY-004 → verified; REQ-API-013 and REQ-NET-007 → implemented (remaining criteria "
-    "carried by STEP-M14-100, 170, 270, 310); REQ-AUTH-003 stays needs-reverify until STEP-M14-160. Same day, "
-    "earlier: STEP-M14-020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-080 DONE — system status, version and config on firmware 1.3.1. "
+    "ehem_config_info loses devid (required core: hostname + user) and gains policy (EHEM_POLICY_* bitmask), "
+    "eid_sign and http_dosprot_mode; ehem_status_info gains cc_mode, logger, defrag, keystore; ehem_version_info "
+    "gains fwc, blc and the parsed fw_major / fw_minor / fw_patch; EHEM_FLS_* constants; the explicit "
+    "ehem_system_check_firmware (REQ-SYS-015: UNSUPPORTED below 1.3.0, no automatic probe); certificate chains "
+    "canonicalised (CR / LF / space stripped, then strict base64). Proof: ./dev ci gcc + clang 40/40 on both "
+    "backends, ASan 40/40, the gates, MinGW -fsyntax-only; the virtual HEM: test_system_live and test_config_live "
+    "green (the latter both ways for REQ-TEST-009), the live suite 9 pass / 12 fail (was 8 / 13). Status changes: "
+    "REQ-SYS-001 / 002 / 004 needs-reverify → implemented, REQ-SYS-015 approved → implemented; their physical "
+    "criteria are carried by STEP-M14-310. STEP-M14-040 is in doing (its own worktree). Same day, earlier: "
+    "STEP-M14-030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
