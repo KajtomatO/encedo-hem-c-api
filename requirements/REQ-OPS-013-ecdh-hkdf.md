@@ -112,36 +112,107 @@ are deterministic device 400s (OAS 6685-6694, 12342-12346), so they run
 locally; the reserved prefix protects the device's own HKDF labels.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-170): a `pubkey` call with two items
+- [x] Unit (fake transport, STEP-M14-170): a `pubkey` call with two items
       (one with salt, info and len; one empty) sends exactly `{kid, pubkey,
       alg, hkdf_args:[{hkdf_salt, hkdf_ctx, hkdf_len}, {}]}`; an `ext_kid`
       call with one item sends `{kid, ext_kid, alg, hkdf_args:[…]}`; no
       top-level `hkdf_*` field ever appears (body bytes asserted).
-- [ ] Unit: a reply with two outputs of the expected lengths is decoded in
+      — 2026-11-27 (STEP-M14-170): new tests/unit/test_ecdh_hkdf.c 9/9 —
+      `test_hkdf_pubkey_two_items_body` (`{"kid":…,"pubkey":"AQID",
+      "alg":"HKDF-SHA2-256","hkdf_args":[{"hkdf_salt":"AQID",
+      "hkdf_ctx":"CgsM","hkdf_len":40},{}]}` byte-exact on
+      `/api/crypto/ecdh`), `test_hkdf_ext_kid_one_item_body`
+      (`{"kid":…,"ext_kid":…,"alg":"HKDF-SHA2-384","hkdf_args":
+      [{"hkdf_ctx":"ZW5jZWRv"}]}` — the 6-byte info "encedo" sent),
+      `test_hkdf_eight_items_body` (eight items, each member omitted when
+      its length is 0 — a non-NULL salt / info of length 0 included — the
+      whole body asserted), `test_hkdf_eight_full_items` (8 × 128-byte salt
+      and info, len 128: a 3.0-3.5 KB body sent, inside REQ-NET-007's
+      7300 B). Every body is asserted whole, so no top-level `hkdf_salt` /
+      `hkdf_ctx` / `hkdf_len` appears. The internal builder: tests/unit/
+      test_json.c `test_array_of_objects_builder` (src/json.h
+      `ehem_json_add_array` / `ehem_json_array_add_object`).
+- [x] Unit: a reply with two outputs of the expected lengths is decoded in
       order into `*out` (`count` 2); a `len` 0 item with `HKDF-SHA2-384`
       expects 48 bytes.
-- [ ] Unit: 0 and 9 items, `len` 15 and 129, salt / info of 129 bytes, an
+      — 2026-11-27 (STEP-M14-170): test_ecdh_hkdf — the two-item call
+      decodes 40 and 32 bytes in item order (`count` 2, `okm[2..7]` NULL /
+      0), eight items 64 / 64 / 16 / 128 / 64 / 64 / 64 / 17 B in order;
+      `test_hkdf_default_lengths` — `len` 0 with HKDF-SHA2-256 / -384 /
+      -512 accepts 32 / 48 / 64 bytes and refuses 64 / 32 / 48
+      (PROTOCOL); the one-item HKDF-SHA2-384 call of
+      `test_hkdf_ext_kid_one_item_body` expects 48.
+- [x] Unit: 0 and 9 items, `len` 15 and 129, salt / info of 129 bytes, an
       info "encedo-x" (while "encedo" passes), a NULL pointer with a
       nonzero length, `alg` "SHA2-256" / "HKDF-SHA3-256" / NULL, both and
       neither peer → `EHEM_ERR_ARG` with zero transport calls.
-- [ ] Unit: a reply whose array length differs from `n_items`, an output
+      — 2026-11-27 (STEP-M14-170): test_ecdh_hkdf `test_hkdf_arg_guards` —
+      all of these, plus NULL ctx / kid / items / out, a malformed kid and
+      ext_kid, pubkey_len 0 / 68, a NULL pubkey with a length, alg "" and
+      "hkdf-sha2-256", the info "encedo-" itself, each per-item guard
+      placed in the THIRD of three items (one bad item fails the call;
+      the detail names `items[2]`), and an http:// context → ARG,
+      http_status 0, `*out` reset to NULL from a sentinel, zero requests;
+      "encedo" passes (`test_hkdf_ext_kid_one_item_body`).
+      test_arg_refusal `test_crypto_refusals` gains three `ehem_ecdh_hkdf`
+      refusals (NULL kid, NULL out, NULL alg).
+- [x] Unit: a reply whose array length differs from `n_items`, an output
       of the wrong length, a non-string entry, or an `ecdh` member instead
       of `hkdf` → `EHEM_ERR_PROTOCOL`, `*out` NULL and no leak (ASan).
-- [ ] Unit: `ehem_hkdf_outputs_free` zeroizes every output and accepts
+      — 2026-11-27 (STEP-M14-170): test_ecdh_hkdf
+      `test_hkdf_reply_protocol` — 1 and 3 outputs and `[]` for 2 items,
+      the second output 31 / 33 bytes after a good first one, unpadded
+      base64 of the right length (not strict), a numeric entry, a string
+      `hkdf`, no `hkdf`, `ecdh` instead of and beside a well-formed `hkdf`
+      → PROTOCOL / 200 (details asserted); a malformed and a non-object
+      body → PROTOCOL / 0 naming the path; `*out` NULL and device_payload
+      NULL every time; green under `./dev test asan` (no LeakSanitizer
+      report). The partial outputs are wiped: test_secret_wire
+      `test_wire_ecdh_hkdf` (the refused variant decodes the marker into
+      okm[0], then finds okm[1] one byte short).
+- [x] Unit: `ehem_hkdf_outputs_free` zeroizes every output and accepts
       NULL; device 400 / 403 / 404 / 406 / 409 → `EHEM_ERR_ARG` /
       `EHEM_ERR_SCOPE_DENIED` / `EHEM_ERR_NOT_FOUND` / `EHEM_ERR_DEVICE` /
       `EHEM_ERR_STATE` with http_status; after `ehem_key_get` on the same
       kid no second token acquisition happens.
-- [ ] Live on the virtual HEM: an `EHEMTEST` CURVE25519 key created with
+      — 2026-11-27 (STEP-M14-170): the zeroization — test_secret_wire
+      `test_wire_ecdh_hkdf` (the outputs freed inside the release window:
+      no released block holds the okm marker; a mutant without the
+      zeroize is killed); NULL — `ehem_hkdf_outputs_free(NULL)` in
+      `test_hkdf_pubkey_two_items_body`; test_ecdh_hkdf
+      `test_hkdf_device_statuses` — 400 / 403 / 404 / 406 / 409 / 500 →
+      ARG / SCOPE_DENIED / NOT_FOUND / DEVICE / STATE / DEVICE with
+      http_status, no device_payload, no raw-secret hint on the 403;
+      `test_hkdf_after_get_no_second_token` — get + ecdh_hkdf on one
+      acquisition (4 requests, the same Authorization value).
+- [x] Live on the virtual HEM: an `EHEMTEST` CURVE25519 key created with
       plain mode `ECDH` and a local X25519 peer: one call with
       `HKDF-SHA2-256` and two items and one call with `HKDF-SHA2-512` and
       one item (`len` 0, so the 64-byte default), each output
       equal to a local HKDF over the locally computed Z (crypto shim
       `ehem_x25519_shared` against the key's public key; tests/support
       crypto_ref HKDF-SHA256 / SHA512).
-- [ ] Live: two `EHEMTEST` SECP256R1 `ECDH` keys A and B —
+      — 2026-11-27 (STEP-M14-170, `v1.3.1-sim`, under the hem.lock):
+      test_ecdh_live `test_hkdf_x25519_local_crosscheck` — HKDF-SHA2-256
+      with (salt + info + 32) and (info only + 64), HKDF-SHA2-512 with one
+      `{}` item (64 B): each output byte-equal to `ref_hkdf` over the
+      local Z, alone on wolfSSL (17:43Z) and in both full legs (`EHEM_TEST_REPEAT=1 ./dev test it --virtual`, wolfSSL
+      17:50-18:02Z, and `… --openssl`, OpenSSL 3.0.13 18:02-18:14Z: 24 /
+      26 binaries each, the two failures test_wrap_live / test_logger_live
+      of STEP-M14-070 / -180); alone again on OpenSSL at 18:15Z.
+      The module has `raw_ecdh_enabled` (policy 0x7), so "without the
+      policy" is not shown live here; the HKDF path is not gated by the
+      firmware (api_crypto.c:2842-2911, the policy check is on the raw
+      path only, :2919-2924) — STEP-M14-280 / -310 see a module without
+      it.
+- [x] Live: two `EHEMTEST` SECP256R1 `ECDH` keys A and B —
       `ehem_ecdh_hkdf(A, ext_kid = B)` and `ehem_ecdh_hkdf(B, ext_kid = A)`
       with the same items give the same outputs; an unknown `ext_kid` →
       `EHEM_ERR_NOT_FOUND`, http_status 404; cleanup per REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-170, `v1.3.1-sim`): test_ecdh_live
+      `test_hkdf_nist_symmetry_and_errors` — HKDF-SHA2-384 with three
+      items (info "encedo" + default 48 B, salt + 16 B, `len` 128) equal
+      in both directions; the unknown `ext_kid` → NOT_FOUND / 404; the
+      keys deleted in the teardown (residue a read-only list at 18:38Z: the module's two system records, no EHEMTEST key).
 - [ ] Physical validation (STEP-M14-310): the X25519 cross-check repeats
       on the physical 1.3.1 device.

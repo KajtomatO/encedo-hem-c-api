@@ -108,35 +108,91 @@ might silently ignore (D15, D8). The 1.2.2 records stay below (fw 1.2.2,
 history).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-170): the body carries `{kid}` plus
+- [x] Unit (fake transport, STEP-M14-170): the body carries `{kid}` plus
       exactly one of `{ext_kid}` / `{pubkey(b64)}` and `alg` only when
       given (byte-exact, unchanged from 1.x); `ecdh` is decoded into a
       caller-owned buffer of the decoded length (a 66-byte reply gives
       `secret_len` 66); `_free` NULL-safe and zeroizing.
-- [ ] Unit: both / neither peer, `pubkey_len` 0 and 68, a malformed kid or
+      — 2026-11-27 (STEP-M14-170): tests/unit/test_ecdh.c 6/6 —
+      `test_ecdh_ext_kid_body` (`{"kid":…,"ext_kid":…}` byte-exact on
+      `/api/crypto/ecdh`, the 4 decoded bytes, `ehem_ecdh_secret_free(NULL)`),
+      `test_ecdh_pubkey_and_alg_body` (`{"kid":…,"pubkey":"AQID",
+      "alg":"SHA2-256"}`), new `test_ecdh_full_length_decode` (66-, 48-,
+      56- and 32-byte raw replies decode intact, `secret_len` 66 / 48 / 56
+      / 32); the zeroizing free: test_secret_wire `test_wire_ecdh` (the
+      output's free inside the release window, no released block holds
+      the secret).
+- [x] Unit: both / neither peer, `pubkey_len` 0 and 68, a malformed kid or
       ext_kid, an empty `alg`, and `alg` `HKDF-SHA2-256` → `EHEM_ERR_ARG`
       with zero transport calls (the HKDF detail names `ehem_ecdh_hkdf`).
-- [ ] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 404 →
+      — 2026-11-27 (STEP-M14-170): test_ecdh `test_ecdh_arg_guards` — NULL
+      ctx / kid / out, kid "nope", both / neither peer, ext_kid "bad-kid",
+      a NULL pubkey with length 3, a pubkey of length 0, a 68-byte pubkey,
+      alg "", and `HKDF-SHA2-256` (ext_kid), `HKDF-SHA2-512` (pubkey),
+      "HKDF-SHA3-256" → `EHEM_ERR_ARG`, `fake_transport_request_count`
+      0, `*out` NULL; the HKDF refusal's detail contains `ehem_ecdh_hkdf`,
+      http_status 0. test_arg_refusal `test_crypto_refusals`: the HKDF alg
+      refusal replaces a stale device 500 (http_status 0, no payload,
+      the detail naming `ehem_ecdh_hkdf`, nothing sent).
+- [x] Unit: device 400 → `EHEM_ERR_ARG` (http_status 400), 404 →
       `EHEM_ERR_NOT_FOUND`, 406 → `EHEM_ERR_DEVICE`, 409 →
       `EHEM_ERR_STATE`; a 403 with `alg` NULL → `EHEM_ERR_SCOPE_DENIED`
       whose detail contains "raw_ecdh_enabled" and "ECDH_RAW"; a 403 with
       `alg` `SHA2-256` → `EHEM_ERR_SCOPE_DENIED` without that hint.
-- [ ] Rev 3: include/ehem/crypto.h documents the raw-secret policy and the
+      — 2026-11-27 (STEP-M14-170): test_ecdh `test_ecdh_device_errors` —
+      400 → ARG, 404 → NOT_FOUND, 406 → DEVICE, 409 → STATE, 500 → DEVICE,
+      each with its http_status, no device_payload (secret reply), the
+      path in the detail and no hint; a 403 to `alg` NULL →
+      SCOPE_DENIED / 403, the detail "/api/crypto/ecdh: HTTP 403 (…);
+      raw ECDH needs device policy raw_ecdh_enabled or a key created with
+      mode ECDH_RAW"; a 403 to `alg` SHA2-256 → SCOPE_DENIED / 403 with
+      neither "raw_ecdh_enabled" nor "ECDH_RAW". The hint is keyed on the
+      route's own reply status (`ehem_proto_request_json_status`), so a
+      403 of the bearer acquisition keeps its own detail. Mutation check:
+      the hint removed, and the hint added with an `alg` too — both killed
+      by test_ecdh.
+- [x] Rev 3: include/ehem/crypto.h documents the raw-secret policy and the
       hint, the full-length raw sizes, Ed25519 + ECDH with an X25519
       `pubkey`, the HKDF refusal and the 1.3.1 statuses — no "TRUNCATED",
       "FIXED 32-byte" or "406 (not found / … indistinguishable)" text is
       left.
-- [ ] Live X25519 cross-check on the virtual HEM: a local X25519 keypair
+      — 2026-11-27 (STEP-M14-170): the `ehem_ecdh` block rewritten (the
+      keys and modes incl. `ECDH_RAW`, Ed25519 + ECDH as X25519 and its
+      X25519 u-coordinate `pubkey`, the full-length table 32 / 48 / 66 /
+      32 / 32 / 56, the raw-secret rule with the hint text, the digest
+      algs not gated, the `HKDF-*` refusal pointing to `ehem_ecdh_hkdf`,
+      the status table 400 / 403 / 404 / 406 / 409 / 500);
+      `EHEM_ECDH_PUBKEY_MAX` notes the device's 70-byte decode. `grep -n
+      "TRUNCATED\|FIXED 32-byte\|indistinguishable\|LIVE-CONFIRMED"
+      include/ehem/crypto.h` finds nothing.
+- [x] Live X25519 cross-check on the virtual HEM: a local X25519 keypair
       from the crypto shim sends its pubkey against an `EHEMTEST`
       CURVE25519 key created with mode `ECDH_RAW`; the raw result equals
       the shim's `ehem_x25519_shared` against the key's public key from
       `ehem_key_get`, byte-exact; the `SHA2-256` variant equals the local
       SHA-256 of that secret (re-prove on fw 1.3.1, virtual HEM).
-- [ ] Live full length and symmetry: two `EHEMTEST` SECP256R1, two
+      — 2026-11-27 (STEP-M14-170, `v1.3.1-sim`, under the hem.lock):
+      test_ecdh_live `test_x25519_local_crosscheck` — exactly this, green
+      alone on the gcc / wolfSSL 5.6.6 build (17:43Z) and in both full
+      legs (`EHEM_TEST_REPEAT=1 ./dev test it --virtual`, wolfSSL
+      17:50-18:02Z, and `… --openssl`, OpenSSL 3.0.13 18:02-18:14Z: 24 /
+      26 binaries each, the two failures test_wrap_live / test_logger_live
+      of STEP-M14-070 / -180); alone again on OpenSSL at 18:15Z.
+- [x] Live full length and symmetry: two `EHEMTEST` SECP256R1, two
       SECP384R1 and two SECP521R1 keys, each created with mode `ECDH_RAW` —
       `ecdh(A, ext_kid = B)` == `ecdh(B, ext_kid = A)` with 32 / 48 / 66
       bytes; the P-384 `SHA2-384` variant equals the local SHA-384 of the
       48-byte raw value (tests/support crypto_ref).
+      — 2026-11-27 (STEP-M14-170, `v1.3.1-sim`): test_ecdh_live
+      `test_nist_ext_kid_symmetry_and_mismatch` (P-256 32 B both ways) and
+      `test_full_length_raw` (P-384 48 B, P-521 66 B, and two CURVE448
+      `ECDH_RAW` keys 56 B, each equal in both directions; the P-384
+      `SHA2-384` equal to the new crypto_ref `ref_sha384` of the 48-byte
+      raw Z — wolfSSL and OpenSSL), alone 17:43Z and in both full legs
+      (`EHEM_TEST_REPEAT=1 ./dev test it --virtual`, wolfSSL
+      17:50-18:02Z, and `… --openssl`, OpenSSL 3.0.13 18:02-18:14Z: 24 /
+      26 binaries each, the two failures test_wrap_live / test_logger_live
+      of STEP-M14-070 / -180); alone again on OpenSSL at 18:15Z.
 - [ ] Live policy rule: an `EHEMTEST` CURVE25519 key created with plain
       mode `ECDH` gives a 32-byte `SHA2-256` result; without `alg` it gives
       `EHEM_ERR_SCOPE_DENIED` with the hint — asserted only when the
@@ -144,10 +200,34 @@ history).
       `EHEM_POLICY_RAW_ECDH_ENABLED` (REQ-SYS-004; the virtual HEM had
       `policy: []` on 2026-11-26), skipped with a message otherwise
       (REQ-TEST-009).
-- [ ] Live errors: a P-256 key against a CURVE25519 `ext_kid` →
+      — 2026-11-27 (STEP-M14-170), partly — OPEN for the 403 leg: the
+      lead re-initialised the virtual HEM at 17:19Z with policy 0x7
+      (`raw_ecdh_enabled` set; docs/FW-1.3.1-DIFFERENCES.md, the lead's
+      run), so test_ecdh_live `test_raw_policy_rule_and_peer_errors` reads
+      the policy through `ehem_system_config` (`has_policy` true, 0x7) and
+      takes the skip branch for the hint (printed), asserting instead the
+      policy leg: the plain mode-`ECDH` CURVE25519 key gives a 32-byte
+      `SHA2-256` result and, without `alg`, `EHEM_OK` with the full 32-byte
+      Z equal to the local X25519 — green alone (17:43Z) and in both full
+      legs. The 403-with-hint assertion (the other branch of the same
+      test) needs a module personalised without `raw_ecdh_enabled`; the
+      hint itself is unit-proven (test_ecdh `test_ecdh_device_errors`).
+      Carried by the lead to STEP-M14-280 (the self-hosted playground, a
+      fresh module with policy `[]`) or STEP-M14-310; the policy is set
+      once at the init and this run had no wipe grant (L14).
+- [x] Live errors: a P-256 key against a CURVE25519 `ext_kid` →
       `EHEM_ERR_ARG`, http_status 400; an all-zero 32-byte X25519 `pubkey`
       → `EHEM_ERR_ARG`, http_status 400; an unknown `ext_kid` →
       `EHEM_ERR_NOT_FOUND`, http_status 404; cleanup per REQ-TEST-003.
+      — 2026-11-27 (STEP-M14-170, `v1.3.1-sim`): test_ecdh_live
+      `test_nist_ext_kid_symmetry_and_mismatch` (P-256 × CURVE25519
+      `ext_kid`, raw and `SHA2-256` → ARG / 400) and
+      `test_raw_policy_rule_and_peer_errors` (the all-zero X25519 `pubkey`
+      → ARG / 400; the unknown `ext_kid` 0000…dead → NOT_FOUND / 404); the
+      group's EHEMTEST keys swept in setup and deleted in teardown
+      (REQ-TEST-003; residue a read-only list at 18:38Z: the module's two system records, no EHEMTEST key). The probe of the step adds a
+      u = 1 X25519 peer, a 31-byte pubkey, X448 × X25519, an ExDSA-only
+      kid / ext_kid → 400 (the difference log).
 - [ ] Physical validation (STEP-M14-310): the X25519 cross-check and the
       P-384 full-length symmetry repeat on the physical 1.3.1 device, and
       the policy rule is checked against the policy that device reports.

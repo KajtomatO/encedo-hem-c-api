@@ -87,6 +87,10 @@ ehem_add_unit_test(test_verify SOURCES test_verify.c)
 # REQ-OPS-004: ecdh binding — peer selection, body bytes, decode, errors.
 ehem_add_unit_test(test_ecdh SOURCES test_ecdh.c)
 
+# REQ-OPS-013: ecdh HKDF derivations (hkdf_args) — bodies, guards with zero
+# I/O, the reply count / lengths, the statuses, the shared token.
+ehem_add_unit_test(test_ecdh_hkdf SOURCES test_ecdh_hkdf.c)
+
 # REQ-OPS-005: hmac hash/verify bindings — flows, bodies, bounds, errors.
 ehem_add_unit_test(test_hmac SOURCES test_hmac.c)
 

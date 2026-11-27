@@ -7,6 +7,10 @@
  *           duplicate members — the two helpers the verify result of
  *           REQ-OPS-003 / REQ-OPS-005 / REQ-OPS-008 rests on; the word-list
  *           builder behind the scope-set wire form of REQ-AUTH-014),
+ *           REQ-OPS-013 (the array-of-objects builder behind the ECDH
+ *           hkdf_args: nested objects in append order, {} for an empty
+ *           item, the plain and the secret print byte-equal, the wipe
+ *           reaching into the array, NULL / non-array arguments refused),
  *           REQ-API-014 (the secret JSON helpers: ehem_json_wipe leaves
  *           every string value of a nested tree zero; ehem_json_print_secret
  *           is byte-equal to ehem_json_print; ehem_json_is_well_formed /
@@ -268,6 +272,86 @@ static void test_word_list_builder(void **state)
     assert_false(ehem_json_add_word_list(obj, NULL, "a"));
     assert_false(ehem_json_add_word_list(NULL, "scope", "a"));
     assert_printed(obj, "{}");   /* unchanged by every refusal */
+}
+
+/* The array-of-objects builder behind the ECDH hkdf_args (REQ-OPS-013):
+ * nested objects in append order, an empty object as {}, members in
+ * insertion order; both prints byte-equal; the wipe reaches the strings
+ * inside the array's objects; NULL / non-array arguments are refused with
+ * the tree unchanged. */
+static void test_array_of_objects_builder(void **state)
+{
+    static const char EXPECT[] =
+        "{\"kid\":\"k\",\"hkdf_args\":[{\"hkdf_salt\":\"AQID\","
+        "\"hkdf_len\":32},{},{\"hkdf_ctx\":\"CgsM\",\"in\":{\"x\":true}}],"
+        "\"z\":1}";
+    ehem_json *obj, *arr, *o, *inner;
+    char *plain, *secret;
+    const ehem_json *got, *el;
+    const char *s = NULL;
+    size_t len = 0;
+    (void)state;
+
+    obj = ehem_json_new_object();
+    assert_non_null(obj);
+    assert_true(ehem_json_add_string(obj, "kid", "k"));
+    arr = ehem_json_add_array(obj, "hkdf_args");
+    assert_non_null(arr);
+    assert_true(ehem_json_is_array(arr));
+    o = ehem_json_array_add_object(arr);
+    assert_non_null(o);
+    assert_true(ehem_json_add_string(o, "hkdf_salt", "AQID"));
+    assert_true(ehem_json_add_int64(o, "hkdf_len", 32));
+    assert_non_null(ehem_json_array_add_object(arr));      /* {} */
+    o = ehem_json_array_add_object(arr);
+    assert_non_null(o);
+    assert_true(ehem_json_add_string(o, "hkdf_ctx", "CgsM"));
+    inner = ehem_json_add_object(o, "in");
+    assert_non_null(inner);
+    assert_true(ehem_json_add_bool(inner, "x", true));
+    assert_true(ehem_json_add_int64(obj, "z", 1));
+
+    /* The refusals leave the tree as it is. */
+    assert_null(ehem_json_add_array(NULL, "a"));
+    assert_null(ehem_json_add_array(obj, NULL));
+    assert_null(ehem_json_array_add_object(NULL));
+    assert_null(ehem_json_array_add_object(obj));      /* not an array */
+    assert_null(ehem_json_array_add_object(inner));    /* not an array */
+    assert_int_equal((int)ehem_json_array_size(arr), 3);
+
+    plain = ehem_json_print(obj);
+    secret = ehem_json_print_secret(obj, &len);
+    assert_non_null(plain);
+    assert_non_null(secret);
+    assert_string_equal(plain, EXPECT);
+    assert_string_equal(secret, EXPECT);
+    assert_int_equal((int)len, (int)strlen(EXPECT));
+
+    /* Read back through the getters. */
+    got = ehem_json_get(obj, "hkdf_args");
+    assert_int_equal((int)ehem_json_array_size(got), 3);
+    el = ehem_json_array_get(got, 2);
+    assert_true(ehem_json_is_object(el));
+    assert_true(ehem_json_get_string(el, "hkdf_ctx", &s));
+    assert_string_equal(s, "CgsM");
+
+    /* The wipe reaches the strings inside the array's objects. */
+    ehem_json_wipe(obj);
+    assert_true(ehem_json_get_string(el, "hkdf_ctx", &s));
+    assert_int_equal(s[0], 0);
+    assert_true(ehem_json_get_string(ehem_json_array_get(got, 0),
+                                     "hkdf_salt", &s));
+    assert_int_equal(s[0], 0);
+
+    ehem_json_string_free(plain);
+    ehem_json_string_free_secret(secret);
+    ehem_json_free_secret(obj);
+
+    /* An empty array prints as []. */
+    obj = ehem_json_new_object();
+    assert_non_null(obj);
+    assert_non_null(ehem_json_add_array(obj, "a"));
+    assert_printed(obj, "{\"a\":[]}");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -547,6 +631,7 @@ int main(void)
         cmocka_unit_test(test_parse_strict),
         cmocka_unit_test(test_key_count),
         cmocka_unit_test(test_word_list_builder),
+        cmocka_unit_test(test_array_of_objects_builder),
         cmocka_unit_test(test_json_wipe_nested),
         cmocka_unit_test(test_json_print_secret_matches),
         cmocka_unit_test(test_json_well_formed_check),

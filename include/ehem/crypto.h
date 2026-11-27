@@ -3,7 +3,7 @@
  *
  * implements: REQ-OPS-001, REQ-OPS-003, REQ-OPS-004, REQ-OPS-010,
  *             REQ-OPS-005, REQ-OPS-006, REQ-OPS-007, REQ-OPS-008,
- *             REQ-OPS-011, REQ-OPS-012, REQ-OPS-014
+ *             REQ-OPS-011, REQ-OPS-012, REQ-OPS-013, REQ-OPS-014
  *
  * The `crypto` API group (ARCHITECTURE.md §6, §11 M4/M6): single-shot
  * operations against keys that never leave the device — the SDK sends the
@@ -196,8 +196,9 @@ EHEM_API ehem_rc ehem_verify(ehem_ctx *ctx, const char *kid, const char *alg,
 #define EHEM_HASH_ALG_SHA3_384 "SHA3-384"
 #define EHEM_HASH_ALG_SHA3_512 "SHA3-512"
 
-/* Largest raw peer public key the crypto endpoints accept (P-521 compressed
- * x963: 66-byte curve size + 1 parity byte). */
+/* Largest raw peer public key the SDK sends (P-521 compressed x963: 66-byte
+ * curve size + 1 parity byte — the largest valid key; the device decodes up
+ * to 70 bytes, anything longer than a valid point is its 400 anyway). */
 #define EHEM_ECDH_PUBKEY_MAX 67
 
 /*
@@ -210,40 +211,69 @@ typedef struct ehem_ecdh_secret {
 } ehem_ecdh_secret;
 
 /*
- * Raw ECDH between the device key `kid` and a peer: POST /api/crypto/ecdh
- * (REQ-OPS-004). Nothing is stored on the device — the shared bytes come back
- * to the caller (contrast /api/keymgmt/derive, M7).
+ * ECDH between the device key `kid` and a peer: POST /api/crypto/ecdh
+ * (REQ-OPS-004). Nothing is stored on the device — the shared secret Z (or
+ * its digest) comes back to the caller (contrast ehem_key_derive(), which
+ * stores the derived key). For HKDF output use ehem_ecdh_hkdf() below.
  *
- * `kid` must name an ECDH-capable private key (Curve25519/Curve448, or a
- * NIST-P / secp256k1 key created with a mode containing "ECDH"). The peer is
- * EXACTLY ONE of:
- *   - `ext_kid`             — a key already on the device (public half used);
- *                             must be the same family as `kid`;
- *   - `pubkey`/`pubkey_len` — a caller-supplied raw public key: NIST curves
- *                             take COMPRESSED x963 of exactly curve_size+1
- *                             bytes (33/49/67/33 — the format ehem_key_get()
- *                             returns), X25519/X448 take raw little-endian
- *                             32/56 bytes. Wrong length/format is the
- *                             device's 406.
- * Pass NULL / (NULL,0) for the unused one; both or neither → EHEM_ERR_ARG.
+ * `kid` must name an ECDH private key: P-256, P-384, P-521, secp256k1,
+ * X25519 or X448 created with a mode that carries ECDH ("ECDH",
+ * "ECDH,ExDSA", "ECDH_RAW", "ECDH_RAW,ExDSA"; CURVE25519 / CURVE448 have it
+ * unless created or derived with mode "HPKE", which makes an HPKE-only key
+ * without ECDH — see ehem_key_create_params.mode), or an Ed25519 key with
+ * ECDH, which the device converts to X25519.
+ * The peer is EXACTLY ONE of:
+ *   - `ext_kid`             — a key already on the device (its public half):
+ *                             it must carry ECDH and the curve of `kid`
+ *                             (X25519 and Ed25519 + ECDH are interchangeable);
+ *   - `pubkey`/`pubkey_len` — a caller-supplied raw public key in the curve's
+ *                             format: NIST curves and secp256k1 COMPRESSED
+ *                             x963 of exactly curve_size + 1 bytes (33 / 49 /
+ *                             67 / 33 — the format ehem_key_get() returns, so
+ *                             get(peer) → ecdh(pubkey) composes), X25519 /
+ *                             X448 raw little-endian 32 / 56 bytes, and for an
+ *                             Ed25519 `kid` the 32-byte X25519 u-coordinate
+ *                             (not an Ed25519 point).
+ * Pass NULL / (NULL, 0) for the unused one; both or neither → EHEM_ERR_ARG
+ * (the device would let ext_kid win when both are sent).
  *
- * `alg` (optional, NULL omits): one of the EHEM_HASH_ALG_* literals — the
- * device then returns that hash of the shared secret instead of the raw
- * bytes. CAUTION, raw mode (fw v1.2.2): the firmware reports the raw secret
- * with a FIXED 32-byte length — for curves whose shared secret is longer
- * (P-384: 48, P-521: 66, X448: 56) the returned bytes are TRUNCATED to the
- * first 32 (firmware crypto.c:1679; LIVE-CONFIRMED on fw v1.2.2-DIAG
- * 2026-07-17 — the API doc's "full curve length" is wrong, REQ-OPS-004).
- * The hashed variants digest the FULL secret. Use an alg for >256-bit
- * curves.
+ * `alg` (optional, passed verbatim; NULL omits it):
+ *   - NULL — RAW Z at its FULL length: 32 bytes for P-256, secp256k1 and
+ *     X25519, 48 for P-384, 66 for P-521, 56 for X448 — the value a local
+ *     ECDH computes (firmware 1.2.2 truncated it to 32 bytes; 1.3.x does
+ *     not). RAW-SECRET RULE: the device returns Z only when it has the
+ *     device policy raw_ecdh_enabled (set once at personalisation,
+ *     ehem_device_init(); EHEM_POLICY_RAW_ECDH_ENABLED in
+ *     ehem_config_info.policy) or when `kid` was created with mode
+ *     "ECDH_RAW" / "ECDH_RAW,ExDSA" (ehem_key_create() / ehem_key_derive());
+ *     otherwise it answers 403, checked after a successful agreement (every
+ *     400 / 404 / 406 / 409 below comes first) with Z wiped. The SDK keeps
+ *     EHEM_ERR_SCOPE_DENIED (http_status 403; the device audits it as a scope
+ *     failure) and, on a 403 without alg, adds to the detail "raw ECDH needs
+ *     device policy raw_ecdh_enabled or a key created with mode ECDH_RAW";
+ *   - an EHEM_HASH_ALG_* literal (SHA2-256 / -384 / -512, SHA3-256 / -384 /
+ *     -512) — that digest of the full Z (32 / 48 / 64 bytes). Not gated by
+ *     the raw-secret rule: any ECDH key works;
+ *   - an alg starting with "HKDF-" is refused locally (EHEM_ERR_ARG, no
+ *     I/O): this call sends no HKDF inputs — use ehem_ecdh_hkdf().
  *
  * Scope: exact "keymgmt:use:<kid>" on the primary kid only (shared cached
- * token; no scope is checked on ext_kid). Errors: 403 →
- * EHEM_ERR_SCOPE_DENIED; 400 and 406 (not found / not ECDH-capable / family
- * mismatch / crypto failure, indistinguishable) → EHEM_ERR_DEVICE with
- * detail. EHEM_ERR_ARG with no I/O on: NULL ctx/kid/out, malformed kid or
- * ext_kid, pubkey_len 0 or > EHEM_ECDH_PUBKEY_MAX, a NULL pubkey with
- * nonzero length, an empty alg string, or a peer violation (both/neither).
+ * token; no scope is checked on ext_kid; role M refused). Device statuses
+ * (the 2.0 table, REQ-API-013): 400 (a field error; `kid` not an ECDH
+ * private key; an ext_kid without ECDH or on another curve; a pubkey of the
+ * wrong length, not a valid point, or a low-order X25519 / X448 point —
+ * all-zero Z) → EHEM_ERR_ARG, http_status 400; 403 (scope / role, or the
+ * raw-secret rule above) → EHEM_ERR_SCOPE_DENIED; 404 (kid not found, and
+ * EVERY ext_kid lookup failure — not found, repository not ready or read
+ * error) → EHEM_ERR_NOT_FOUND; 406 (the agreement or the digest failed) →
+ * EHEM_ERR_DEVICE; 409 (self-test failure, not initialised, busy,
+ * repository not ready) → EHEM_ERR_STATE; 500 → EHEM_ERR_DEVICE. The reply
+ * is secret: no device_payload is kept on a failure.
+ *
+ * EHEM_ERR_ARG with no I/O on: NULL ctx/kid/out, malformed kid or ext_kid,
+ * pubkey_len 0 or > EHEM_ECDH_PUBKEY_MAX, a NULL pubkey with nonzero length,
+ * an empty alg string, an alg starting with "HKDF-", or a peer violation
+ * (both/neither).
  *
  * On success writes *out (caller frees with ehem_ecdh_secret_free()).
  */
@@ -255,6 +285,113 @@ EHEM_API ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
 
 /* Release (and zeroize) a secret from ehem_ecdh(). NULL is a no-op. */
 EHEM_API void ehem_ecdh_secret_free(ehem_ecdh_secret *s);
+
+/*
+ * The HKDF selectors of ehem_ecdh_hkdf() (REQ-OPS-013) — HKDF (RFC 5869)
+ * with SHA-256 / SHA-384 / SHA-512; the SDK accepts exactly these three
+ * literals (it needs the hash for the default output length).
+ */
+#define EHEM_ECDH_HKDF_SHA2_256 "HKDF-SHA2-256"
+#define EHEM_ECDH_HKDF_SHA2_384 "HKDF-SHA2-384"
+#define EHEM_ECDH_HKDF_SHA2_512 "HKDF-SHA2-512"
+
+/* Most derivations one ehem_ecdh_hkdf() call takes (firmware 1.3.1
+ * CRYPTO_ECDH_HKDF_ARGS_MAX), and the range of one output's length. */
+#define EHEM_ECDH_HKDF_ITEMS_MAX 8
+#define EHEM_HKDF_LEN_MIN        16
+#define EHEM_HKDF_LEN_MAX        128
+
+/*
+ * One HKDF derivation of ehem_ecdh_hkdf():
+ *   salt / salt_len — the HKDF salt, 1..EHEM_HKDF_SALT_MAX (128) bytes, or
+ *                     NULL / 0 for no salt;
+ *   info / info_len — the HKDF info, 1..EHEM_HKDF_CTX_MAX (128) bytes, or
+ *                     NULL / 0 for an empty info; used AS IS (no Encedo
+ *                     label, unlike the cipher / wrap / derive HKDFs). Its
+ *                     first 7 bytes must not be "encedo-" (the prefix of the
+ *                     device's own labels — the device's 400, refused
+ *                     locally first; "encedo" alone is fine);
+ *   len             — the output length, EHEM_HKDF_LEN_MIN..EHEM_HKDF_LEN_MAX
+ *                     bytes, or 0 for the alg's default: 32 / 48 / 64 for
+ *                     HKDF-SHA2-256 / -384 / -512.
+ * A NULL pointer with a nonzero length is EHEM_ERR_ARG. Caller-allocated and
+ * read only during the call; no `abi_size` member — its layout is fixed for
+ * the whole 2.x line (REQ-API-012): zero it (`ehem_hkdf_item it = {0};`) and
+ * set the members you need.
+ */
+typedef struct ehem_hkdf_item {
+    const uint8_t *salt;
+    size_t         salt_len;
+    const uint8_t *info;
+    size_t         info_len;
+    size_t         len;
+} ehem_hkdf_item;
+
+/*
+ * The outputs of ehem_ecdh_hkdf(), in item order: okm[i] holds okm_len[i]
+ * bytes (item i's len, or the alg default) for i < count (count = n_items);
+ * the slots from count on are NULL / 0. Library-allocated, caller-owned;
+ * release with ehem_hkdf_outputs_free(), which ZEROIZES every output.
+ */
+typedef struct ehem_hkdf_outputs {
+    size_t   count;
+    uint8_t *okm[EHEM_ECDH_HKDF_ITEMS_MAX];
+    size_t   okm_len[EHEM_ECDH_HKDF_ITEMS_MAX];
+} ehem_hkdf_outputs;
+
+/*
+ * ECDH, then HKDF inside the device: POST /api/crypto/ecdh with an
+ * "HKDF-SHA2-*" `alg` and `hkdf_args` (REQ-OPS-013). One agreement of `kid`
+ * with the peer gives the full-length Z, then for each of the `n_items`
+ * items (1..EHEM_ECDH_HKDF_ITEMS_MAX) the device computes
+ *     okm_i = HKDF-<hash of alg>(IKM = Z, salt = item salt or none,
+ *                                info = item info as is, L = item len
+ *                                or 32 / 48 / 64)
+ * and returns only the okm_i — never Z — so the raw-secret rule of
+ * ehem_ecdh() does not apply: plain "ECDH"-mode keys work without the
+ * raw_ecdh_enabled policy. A single derivation is one item (the device makes
+ * the same HKDF call as for its single hkdf_* fields, which the SDK never
+ * sends). No Encedo label is added to `info`, so the outputs are what any
+ * RFC 5869 HKDF over the same Z computes. Every item is validated before
+ * anything is derived: one bad item fails the whole call.
+ *
+ * `kid`, the peer (`ext_kid` XOR `pubkey`/`pubkey_len`) and the scope are
+ * those of ehem_ecdh() (exact "keymgmt:use:<kid>", the per-KID cached token
+ * shared with the other uses of the key). The request is about 3.3 KB for
+ * eight full items, inside the device's 7300-byte limit.
+ *
+ * EHEM_ERR_ARG with no I/O on: NULL ctx/kid/items/out, malformed kid or
+ * ext_kid, a peer violation (both / neither), pubkey_len 0 or above
+ * EHEM_ECDH_PUBKEY_MAX, a NULL pubkey with a length, an `alg` other than the
+ * three EHEM_ECDH_HKDF_* literals (NULL, a hash selector and
+ * "HKDF-SHA3-*" included), n_items 0 or above EHEM_ECDH_HKDF_ITEMS_MAX, and
+ * per item a salt / info above 128 bytes, a NULL pointer with a nonzero
+ * length, an info starting with "encedo-", a len other than 0 and
+ * EHEM_HKDF_LEN_MIN..EHEM_HKDF_LEN_MAX. Device statuses (REQ-API-013): 400
+ * (a field error; `kid` not an ECDH private key; an ext_kid without ECDH or
+ * on another curve; a bad or low-order pubkey) → EHEM_ERR_ARG, http_status
+ * 400; 403 (scope / role) → EHEM_ERR_SCOPE_DENIED; 404 (kid not found, any
+ * ext_kid lookup failure) → EHEM_ERR_NOT_FOUND; 406 (the ECDH or an HKDF
+ * failed) → EHEM_ERR_DEVICE; 409 → EHEM_ERR_STATE; 500 → EHEM_ERR_DEVICE.
+ * A 200 reply whose `hkdf` is not an array of exactly n_items strict-base64
+ * strings each decoding to its item's length — or that carries `ecdh`
+ * (Z) — is EHEM_ERR_PROTOCOL; outputs decoded before the failure is found
+ * are zeroized and freed. The request, the reply and its JSON tree are
+ * wiped before release (REQ-API-014); no device_payload is kept.
+ *
+ * On success writes *out (caller frees with ehem_hkdf_outputs_free());
+ * *out is NULL on every failure.
+ */
+EHEM_API ehem_rc ehem_ecdh_hkdf(ehem_ctx *ctx, const char *kid,
+                                const char *ext_kid,
+                                const uint8_t *pubkey, size_t pubkey_len,
+                                const char *alg,
+                                const ehem_hkdf_item *items, size_t n_items,
+                                ehem_hkdf_outputs **out);
+
+/* Release ehem_ecdh_hkdf() outputs, every okm zeroized first. NULL is a
+ * no-op. */
+EHEM_API void ehem_hkdf_outputs_free(ehem_hkdf_outputs *o);
 
 /* Largest MAC the hmac endpoints handle (SHA-512/SHA3-512: 64 bytes). */
 #define EHEM_HMAC_MAC_MAX 64
@@ -347,9 +484,10 @@ EHEM_API ehem_rc ehem_hmac_verify(ehem_ctx *ctx, const char *kid,
  * ========================================================================== */
 
 /* Largest decoded `hkdf_ctx` (the caller's part of the HKDF info, appended
- * to the endpoint's fixed label) and `hkdf_salt` the device accepts:
- * 1..128 bytes each (firmware 1.3.1 CRYPTO_HKDF_CTX_MAX_LENGTH /
- * CRYPTO_HKDF_SALT_MAX_LENGTH, OAS 11662-11679). */
+ * to the endpoint's fixed label; ehem_ecdh_hkdf()'s whole info, no label)
+ * and `hkdf_salt` the device accepts: 1..128 bytes each (firmware 1.3.1
+ * CRYPTO_HKDF_CTX_MAX_LENGTH / CRYPTO_HKDF_SALT_MAX_LENGTH, OAS
+ * 11662-11679). */
 #define EHEM_HKDF_CTX_MAX  128
 #define EHEM_HKDF_SALT_MAX 128
 

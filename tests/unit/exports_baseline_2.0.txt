@@ -13,6 +13,7 @@ ehem_decrypt
 ehem_defrag_report_free
 ehem_device_init
 ehem_ecdh
+ehem_ecdh_hkdf
 ehem_ecdh_secret_free
 ehem_encrypt
 ehem_ext_confirm_begin
@@ -32,6 +33,7 @@ ehem_ext_validate
 ehem_ext_validate_free
 ehem_global_cleanup
 ehem_global_init
+ehem_hkdf_outputs_free
 ehem_hmac
 ehem_hmac_verify
 ehem_init_info_free

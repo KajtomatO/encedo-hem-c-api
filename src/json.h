@@ -5,7 +5,9 @@
  *             through; cJSON stays contained to the JSON codec component —
  *             ARCHITECTURE.md §3, §6 "tolerant parsing"), REQ-API-014 (the
  *             secret-bearing JSON helpers), REQ-OPS-012 (the exact integer
- *             builder ehem_json_add_uint53 for the OTP time / counter)
+ *             builder ehem_json_add_uint53 for the OTP time / counter),
+ *             REQ-OPS-013 (the array-of-objects builder for the ECDH
+ *             hkdf_args)
  *
  * INTERNAL header — not shipped in include/ehem/, never part of the public ABI.
  * The `ehem_json` node is an opaque handle: callers (protocol bindings) include
@@ -222,11 +224,28 @@ bool ehem_json_add_string_array(ehem_json *obj, const char *key,
                                 const char *const *vals, size_t n);
 
 /*
+ * Add a new empty JSON array under `key` and return it, to be filled with
+ * ehem_json_array_add_object (an array of objects — the `hkdf_args` of POST
+ * /api/crypto/ecdh, OAS 1.3.1 12336-12346; REQ-OPS-013). The array is owned
+ * by `obj` — free only the root. Returns NULL on a NULL argument or an
+ * allocation failure (`obj` unchanged then).
+ */
+ehem_json *ehem_json_add_array(ehem_json *obj, const char *key);
+
+/*
+ * Append a new empty object to the array `arr` (from ehem_json_add_array)
+ * and return it, for the add_* helpers; elements print in append order.
+ * Owned by the array's root. Returns NULL on a NULL or non-array `arr` or an
+ * allocation failure (`arr` unchanged then).
+ */
+ehem_json *ehem_json_array_add_object(ehem_json *arr);
+
+/*
  * Add `list` — one or more words separated by single ASCII spaces — under
  * `key`: one word as a JSON string (byte-identical to ehem_json_add_string),
- * several as a JSON array of strings in the list's order (with
- * ehem_json_add_string_array the only array builders here; an array of
- * objects is not built yet). This is the wire
+ * several as a JSON array of strings in the list's order (beside
+ * ehem_json_add_string_array and the array-of-objects pair above). This is
+ * the wire
  * form of a requested scope set (REQ-AUTH-014: the eJWT `scope` claim of
  * POST /api/auth/token and the `scope` member of POST
  * /api/auth/ext/request). An empty word (a leading, trailing or double

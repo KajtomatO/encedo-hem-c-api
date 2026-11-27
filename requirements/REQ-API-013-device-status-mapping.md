@@ -172,7 +172,14 @@ over cleartext.
       import paragraphs rewritten to the 2.0 table — 400 → ARG, 404 →
       NOT_FOUND, 409 → STATE, 406 / 500 → DEVICE, no search remap; the
       update and derive paragraphs stay for STEP-M14-110 / STEP-M14-120.)*
-- [ ] Live on the virtual HEM: `ehem_key_get` of an unknown KID →
+      *(2026-11-27, STEP-M14-170: the crypto.h `ehem_ecdh` paragraph
+      rewritten — 400 → ARG, 403 → SCOPE_DENIED (+ the raw-secret hint),
+      404 → NOT_FOUND, 406 / 500 → DEVICE, 409 → STATE; the 1.x "400 and
+      406 … indistinguishable → EHEM_ERR_DEVICE" text is gone; the new
+      `ehem_ecdh_hkdf` block states the same table. The raw hint is detail
+      text with the row's rc, already named in the API-GUIDE "A binding
+      may add detail text" paragraph — no remap row.)*
+- [x] Live on the virtual HEM: `ehem_key_get` of an unknown KID →
       `EHEM_ERR_NOT_FOUND`, http_status 404; importing the same
       `EHEMTEST` public key twice → the second call `EHEM_ERR_STATE`,
       http_status 409; a device-side input rejection the SDK cannot
@@ -189,6 +196,18 @@ over cleartext.
       http_status 409 (empty payload), alone under the hem.lock 10:19-10:20Z
       and in the full run; the key removed in the teardown. Open: the
       cross-family ECDH leg (STEP-M14-170).)*
+      — 2026-11-27 (STEP-M14-170 — the ECDH leg, so all three legs now
+      pass): on `v1.3.1-sim` test_ecdh_live
+      `test_nist_ext_kid_symmetry_and_mismatch` — `ehem_ecdh` of an
+      `EHEMTEST` SECP256R1 key against a CURVE25519 `ext_kid` (raw and
+      `SHA2-256`) → `EHEM_ERR_ARG`, http_status 400 (1.2.2: 406 →
+      DEVICE), alone under the hem.lock (17:43Z) and in both full legs
+      (`EHEM_TEST_REPEAT=1 ./dev test it --virtual`, wolfSSL
+      17:50-18:02Z, and `… --openssl`, OpenSSL 3.0.13 18:02-18:14Z: 24 /
+      26 binaries each, the two failures test_wrap_live / test_logger_live
+      of STEP-M14-070 / -180); alone again on OpenSSL at 18:15Z; the keys removed in the teardown. Also observed there: an
+      all-zero X25519 pubkey → ARG / 400 and an unknown `ext_kid` →
+      NOT_FOUND / 404 (`ehem_ecdh` and `ehem_ecdh_hkdf`).
 - [ ] Physical validation (STEP-M14-310): the live suite's status
       assertions hold on the physical 1.3.1 device; any status the device
       answers differently from the OAS is recorded in

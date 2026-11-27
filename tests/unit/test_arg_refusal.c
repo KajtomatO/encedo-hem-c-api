@@ -122,6 +122,8 @@ static void test_crypto_refusals(void **state)
     const uint8_t b[16] = { 1 };
     ehem_signature *sig = NULL;
     ehem_ecdh_secret *es = NULL;
+    ehem_hkdf_item hi;
+    ehem_hkdf_outputs *ho = NULL;
     ehem_mac *mac = NULL;
     ehem_ciphertext *ct = NULL;
     ehem_plaintext *pt = NULL;
@@ -138,6 +140,7 @@ static void test_crypto_refusals(void **state)
     assert_non_null(fake);
     ctx = ctx_with(fake);
     memset(&op, 0, sizeof op);   /* TOTP, defaults */
+    memset(&hi, 0, sizeof hi);   /* one empty HKDF item */
 
     REFUSED(ehem_sign(ctx, NULL, "Ed25519", b, sizeof b, NULL, 0, 0, &sig),
             "crypto/sign");
@@ -147,6 +150,16 @@ static void test_crypto_refusals(void **state)
             "crypto/verify");
     REFUSED(ehem_ecdh(ctx, NULL, NULL, b, sizeof b, NULL, &es), "crypto/ecdh");
     REFUSED(ehem_ecdh(ctx, KID, NULL, b, sizeof b, NULL, NULL), "crypto/ecdh");
+    REFUSED(ehem_ecdh(ctx, KID, NULL, b, sizeof b, EHEM_ECDH_HKDF_SHA2_256,
+                      &es), "ehem_ecdh_hkdf");
+    REFUSED(ehem_ecdh_hkdf(ctx, NULL, NULL, b, sizeof b,
+                           EHEM_ECDH_HKDF_SHA2_256, &hi, 1, &ho),
+            "crypto/ecdh");
+    REFUSED(ehem_ecdh_hkdf(ctx, KID, NULL, b, sizeof b,
+                           EHEM_ECDH_HKDF_SHA2_256, &hi, 1, NULL),
+            "crypto/ecdh");
+    REFUSED(ehem_ecdh_hkdf(ctx, KID, NULL, b, sizeof b, NULL, &hi, 1, &ho),
+            "crypto/ecdh");
     REFUSED(ehem_hmac(ctx, KID, NULL, NULL, 4, NULL, NULL, 0, &mac),
             "crypto/hmac/hash");
     REFUSED(ehem_hmac_verify(ctx, KID, NULL, b, sizeof b, NULL, 4, NULL, NULL,
@@ -183,6 +196,7 @@ static void test_crypto_refusals(void **state)
 
     assert_null(sig);
     assert_null(es);
+    assert_null(ho);
     assert_null(mac);
     assert_null(ct);
     assert_null(pt);

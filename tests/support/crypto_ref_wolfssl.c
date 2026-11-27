@@ -33,6 +33,18 @@ int ref_sha256(const uint8_t *in, size_t len, uint8_t out[32])
     return wc_Sha256Hash(in, (word32)len, out) == 0 ? 0 : -1;
 }
 
+int ref_sha384(const uint8_t *in, size_t len, uint8_t out[48])
+{
+#ifdef WOLFSSL_SHA384
+    return wc_Sha384Hash(in, (word32)len, out) == 0 ? 0 : -1;
+#else
+    (void)in;
+    (void)len;
+    (void)out;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
 int ref_sha1(const uint8_t *in, size_t len, uint8_t out[20])
 {
 #ifndef NO_SHA

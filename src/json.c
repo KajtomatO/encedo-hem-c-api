@@ -689,6 +689,34 @@ bool ehem_json_add_string_array(ehem_json *obj, const char *key,
     return true;
 }
 
+/* implements: REQ-OPS-013 (the hkdf_args array of {hkdf_salt, hkdf_ctx,
+ *             hkdf_len} objects of POST /api/crypto/ecdh) */
+ehem_json *ehem_json_add_array(ehem_json *obj, const char *key)
+{
+    if (obj == NULL || key == NULL) {
+        return NULL;
+    }
+    return cJSON_AddArrayToObject(obj, key);
+}
+
+ehem_json *ehem_json_array_add_object(ehem_json *arr)
+{
+    cJSON *item;
+
+    if (arr == NULL || !cJSON_IsArray(arr)) {
+        return NULL;
+    }
+    item = cJSON_CreateObject();
+    if (item == NULL) {
+        return NULL;
+    }
+    if (!cJSON_AddItemToArray(arr, item)) {
+        cJSON_Delete(item);          /* `arr` stays as it was */
+        return NULL;
+    }
+    return item;
+}
+
 /* implements: REQ-AUTH-014 (the wire form of a scope set: one value → a JSON
  *             string, the 1.x bytes; more → a JSON array in the caller's
  *             order) */

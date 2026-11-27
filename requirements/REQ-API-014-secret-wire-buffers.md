@@ -129,6 +129,19 @@ costs no diagnostics.
       caller's `buf` (no scratch copy), which it zeroes whole on every
       failure; the IV harvest through `ehem_encrypt` is gone (the
       encrypt reply stays on the secret path).
+
+      — 2026-11-27 (STEP-M14-170), on this path from its first commit:
+      `ehem_ecdh_hkdf` (src/proto_crypto.c) — the body {kid, peer, alg,
+      hkdf_args} with the HKDF salt / info built, printed and released
+      through the secret helpers (`ecdh_hkdf_body`: `add_b64_field` →
+      `b64_free_secret`, `ehem_json_print_secret`, `ehem_json_free_secret`;
+      the string freed with `ehem_json_string_free_secret`) /
+      `EHEM_PROTO_SECRET` (the HKDF outputs), the tree freed with
+      `ehem_json_free_secret` on every path, every output decoded before
+      a failure zeroized by `ehem_hkdf_outputs_free`, which zeroizes all
+      eight slots. `ehem_ecdh` stays on the path (public body /
+      `EHEM_PROTO_SECRET`); its 403 detail is rebuilt from the message
+      only, no payload.
 - [x] Unit (Linux, a dedicated test binary with a link-time wrapper around
       `free` and `realloc`, fake transport): for one request of each listed
       binding — success, a malformed reply (PROTOCOL) and a device error —
@@ -188,6 +201,23 @@ costs no diagnostics.
       `buf` all zero on every failure; mutants without
       `EHEM_PROTO_SECRET` and with a plain `ehem_json_free` of the tree
       are killed by it (scratchpad step-m14-200/mut/mut.log).
+
+      — 2026-11-27 (STEP-M14-170): test_secret_wire 22/22 — new
+      `test_wire_ecdh_hkdf` (two 32-byte items; the request marker as the
+      first item's info and the second's salt, the reply marker as the
+      first output): success, a malformed reply, a refused reply (the
+      marker decoded into okm[0], then okm[1] one byte short — the
+      partial outputs wiped on the way out) and a 409 carrying the
+      secret: no released or realloc-moved block holds either marker raw
+      or as base64, nor the bearer's signature segment, nor the outputs
+      after `ehem_hkdf_outputs_free`; device_payload NULL on every
+      failure. `test_wire_ecdh` unchanged and green with the new 403
+      path. Mutation check (scratchpad step-m14-170/mut/mutation.log,
+      mutation2.log): the outputs freed without the zeroize, the reply
+      without `EHEM_PROTO_SECRET`, the tree freed with a plain
+      `ehem_json_free`, the body string freed plainly, the body printed
+      and its tree freed plainly — each killed by test_secret_wire.
+      Green under `./dev test asan` too.
 - [x] Unit: a secret-bearing request that fails with a malformed body
       leaves `ehem_last_error()->device_payload` NULL; a non-secret request
       keeps today's payload copy. — 2026-11-27 (STEP-M14-190):

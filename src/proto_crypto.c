@@ -2,15 +2,15 @@
  * proto_crypto.c — bindings for the `crypto` API group: exdsa signing (M4),
  * exdsa verification, ECDH, HMAC, the AES / ChaCha20-Poly1305 cipher (M6;
  * firmware 1.3.1 form M14), ML-KEM, X-Wing and ML-DSA (M6; 1.3.1 form and
- * X-Wing M14), the KDF and HOTP / TOTP (M14).
+ * X-Wing M14), the KDF, HOTP / TOTP and the ECDH HKDF derivations (M14).
  *
  * implements: REQ-OPS-001, REQ-OPS-003, REQ-OPS-004, REQ-OPS-005, REQ-OPS-009,
  *             REQ-OPS-006, REQ-OPS-007, REQ-OPS-008, REQ-OPS-011,
- *             REQ-OPS-012, REQ-OPS-014,
- *             REQ-API-014 (the secret-bearing bindings below: ecdh, hmac,
- *             encrypt / decrypt, wrap / unwrap, ML-KEM and X-Wing encaps /
- *             decaps, random, kdf, otp generate / verify — their request
- *             bodies built, printed and released through the secret JSON
+ *             REQ-OPS-012, REQ-OPS-013, REQ-OPS-014,
+ *             REQ-API-014 (the secret-bearing bindings below: ecdh, ecdh
+ *             hkdf, hmac, encrypt / decrypt, wrap / unwrap, ML-KEM and X-Wing
+ *             encaps / decaps, random, kdf, otp generate / verify — their
+ *             request bodies built, printed and released through the secret JSON
  *             helpers and / or their replies requested with
  *             EHEM_PROTO_SECRET and freed with ehem_json_free_secret)
  *
@@ -453,6 +453,27 @@ oom_obj:
     return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
 }
 
+/* The raw-secret rule of POST /api/crypto/ecdh without `alg` (OAS 380-384,
+ * 6590-6599, 6699-6703; firmware api_crypto.c:2919-2924): Z only with the
+ * device policy raw_ecdh_enabled or an ECDH_RAW key, else 403 after the
+ * agreement. The detail the SDK adds to that 403 (decision D15). */
+#define ECDH_RAW_HINT "raw ECDH needs device policy raw_ecdh_enabled or a " \
+                      "key created with mode ECDH_RAW"
+
+/* The prefix of the ECDH HKDF algs, which only ehem_ecdh_hkdf sends. */
+#define ECDH_HKDF_ALG_PREFIX     "HKDF-"
+#define ECDH_HKDF_ALG_PREFIX_LEN 5
+
+/*
+ * implements: REQ-OPS-004 — crypto/ecdh, raw Z or its digest: the
+ * pre-validation (an HKDF-* alg refused, no I/O — D15, D8), the body
+ * {kid, ext_kid | pubkey[, alg]}, the reply `ecdh` decoded at whatever
+ * length the device returns (firmware 1.3.x: the full Z, 32 / 48 / 66 / 56
+ * bytes), the device table untouched (REQ-API-013: 400 ARG, 404 NOT_FOUND,
+ * 406 DEVICE, 409 STATE) and, on the route's own 403 to a request without
+ * `alg`, the raw-secret hint added to the detail with rc and http_status
+ * unchanged. The reply is secret (REQ-API-014).
+ */
 ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
                   const char *ext_kid,
                   const uint8_t *pubkey, size_t pubkey_len,
@@ -467,6 +488,7 @@ ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
     const char *ecdh_b64;
     size_t b64_len;
     size_t n;
+    long status = 0;
     ehem_rc rc;
 
     if (ctx == NULL) {
@@ -493,6 +515,16 @@ ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
                              "crypto/ecdh: alg must be non-empty when given");
     }
+    /* This call sends no HKDF inputs, and the device would not read any
+     * without an HKDF alg (OAS 6626-6630): the HKDF algs have their own
+     * binding (REQ-OPS-013, D15). */
+    if (alg != NULL &&
+        strncmp(alg, ECDH_HKDF_ALG_PREFIX, ECDH_HKDF_ALG_PREFIX_LEN) == 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "crypto/ecdh: an HKDF-* alg derives through "
+                             "ehem_ecdh_hkdf (this call sends no HKDF "
+                             "inputs)");
+    }
 
     /* Body {kid[,ext_kid|pubkey][,alg]} in the doc's field order. */
     body_obj = ehem_json_new_object();
@@ -516,10 +548,21 @@ ehem_rc ehem_ecdh(ehem_ctx *ctx, const char *kid,
 
     /* The reply is the shared secret (REQ-API-014); the body {kid, peer} is
      * public. */
-    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, "/api/crypto/ecdh",
-                                       body, scope, EHEM_TLS_REQ_DEFAULT,
-                                       EHEM_PROTO_SECRET, &root);
+    rc = ehem_proto_request_json_status(ctx, EHEM_HTTP_POST,
+                                        "/api/crypto/ecdh", body, scope,
+                                        EHEM_TLS_REQ_DEFAULT,
+                                        EHEM_PROTO_SECRET, &root, &status);
     ehem_json_string_free(body);
+    if (rc == EHEM_ERR_SCOPE_DENIED && status == 403 && alg == NULL) {
+        /* The route's own 403 to a raw request: a scope / role failure or
+         * the raw-secret rule — the device does not say which, so the hint
+         * is added to the table's detail; rc and http_status stay. Copied
+         * out first: ehem_ctx_fail writes the buffer it lives in. */
+        char prev[EHEM_ERR_MSG_MAX];
+        snprintf(prev, sizeof prev, "%s", ehem_last_error(ctx)->message);
+        return ehem_ctx_fail(ctx, EHEM_ERR_SCOPE_DENIED, 403, NULL, "%s; %s",
+                             prev, ECDH_RAW_HINT);
+    }
     if (rc != EHEM_OK) {
         return rc;   /* the device table; no device_payload (secret reply) */
     }
@@ -884,6 +927,271 @@ static bool add_derive_fields(ehem_json *body_obj,
                          derive->hkdf_ctx_len) &&
            add_b64_field(body_obj, "hkdf_salt", derive->hkdf_salt,
                          derive->hkdf_salt_len);
+}
+
+/* -------------------------------------------------------------------------- */
+/* ECDH with HKDF derivations — hkdf_args (REQ-OPS-013)                        */
+/* -------------------------------------------------------------------------- */
+
+/* The default output length of an ECDH HKDF alg — 32 / 48 / 64 (OAS
+ * 12268-12274; firmware api_crypto.c:2688-2700) — or 0 when `alg` is not
+ * one of the three literals. */
+static size_t ecdh_hkdf_default_len(const char *alg)
+{
+    if (strcmp(alg, EHEM_ECDH_HKDF_SHA2_256) == 0) {
+        return 32;
+    }
+    if (strcmp(alg, EHEM_ECDH_HKDF_SHA2_384) == 0) {
+        return 48;
+    }
+    if (strcmp(alg, EHEM_ECDH_HKDF_SHA2_512) == 0) {
+        return 64;
+    }
+    return 0;
+}
+
+/* One item's deterministic device 400s (OAS 12250-12274, 385-387; firmware
+ * api_crypto.c:2797-2840), checked locally: EHEM_OK or the context failed
+ * with EHEM_ERR_ARG naming the item. */
+static ehem_rc check_hkdf_item(ehem_ctx *ctx, const char *what,
+                               const ehem_hkdf_item *it, size_t i)
+{
+    if ((it->salt == NULL && it->salt_len != 0) ||
+        it->salt_len > EHEM_HKDF_SALT_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: items[%u]: salt must be 1..%d bytes (NULL / "
+                             "0 omits it)", what, (unsigned)i,
+                             EHEM_HKDF_SALT_MAX);
+    }
+    if ((it->info == NULL && it->info_len != 0) ||
+        it->info_len > EHEM_HKDF_CTX_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: items[%u]: info must be 1..%d bytes (NULL / "
+                             "0 omits it)", what, (unsigned)i,
+                             EHEM_HKDF_CTX_MAX);
+    }
+    if (it->info_len >= HKDF_RESERVED_PREFIX_LEN &&
+        memcmp(it->info, HKDF_RESERVED_PREFIX, HKDF_RESERVED_PREFIX_LEN) == 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: items[%u]: info must not start with the "
+                             "reserved prefix \"encedo-\"", what, (unsigned)i);
+    }
+    if (it->len != 0 &&
+        (it->len < EHEM_HKDF_LEN_MIN || it->len > EHEM_HKDF_LEN_MAX)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: items[%u]: len must be 0 (the alg default) "
+                             "or %d..%d bytes", what, (unsigned)i,
+                             EHEM_HKDF_LEN_MIN, EHEM_HKDF_LEN_MAX);
+    }
+    return EHEM_OK;
+}
+
+/* Body {kid, ext_kid | pubkey, alg, hkdf_args: [{hkdf_salt?, hkdf_ctx?,
+ * hkdf_len?}, ...]} — one object per item, a zero length omitting its member
+ * (an item with nothing given is {}); never a top-level hkdf_salt / hkdf_ctx
+ * / hkdf_len (the device refuses them beside hkdf_args, OAS 12342-12346).
+ * Built, printed and released through the secret helpers (REQ-API-014). On
+ * failure the context error is recorded and NULL is returned. */
+static char *ecdh_hkdf_body(ehem_ctx *ctx, const char *kid,
+                            const char *ext_kid,
+                            const uint8_t *pubkey, size_t pubkey_len,
+                            const char *alg, const ehem_hkdf_item *items,
+                            size_t n_items)
+{
+    ehem_json *body_obj = ehem_json_new_object();
+    ehem_json *arr = NULL;
+    char *body;
+    size_t i;
+    bool ok;
+
+    ok = body_obj != NULL &&
+         ehem_json_add_string(body_obj, "kid", kid) &&
+         add_peer_fields(body_obj, ext_kid, pubkey, pubkey_len) &&
+         ehem_json_add_string(body_obj, "alg", alg) &&
+         (arr = ehem_json_add_array(body_obj, "hkdf_args")) != NULL;
+    for (i = 0; ok && i < n_items; i++) {
+        const ehem_hkdf_item *it = &items[i];
+        ehem_json *o = ehem_json_array_add_object(arr);
+        ok = o != NULL &&
+             add_b64_field(o, "hkdf_salt", it->salt, it->salt_len) &&
+             add_b64_field(o, "hkdf_ctx", it->info, it->info_len) &&
+             (it->len == 0 ||
+              ehem_json_add_int64(o, "hkdf_len", (int64_t)it->len));
+    }
+    if (!ok) {
+        ehem_json_free_secret(body_obj);   /* NULL-safe */
+        ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+        return NULL;
+    }
+    body = ehem_json_print_secret(body_obj, NULL);
+    ehem_json_free_secret(body_obj);
+    if (body == NULL) {
+        ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    return body;
+}
+
+/*
+ * implements: REQ-OPS-013 — crypto/ecdh with an HKDF-SHA2-* alg and
+ * hkdf_args of 1..8 items: the pre-validation (the three alg literals, the
+ * peer rules of check_peer_args, the item count, per item the salt / info
+ * caps, the reserved info prefix and len 0 or 16..128 — D8, D15), the body
+ * of ecdh_hkdf_body, the reply `hkdf` accepted only as an array of exactly
+ * n_items strict-base64 strings each decoding to its item's length (len, or
+ * the alg default), never with an `ecdh` member (Z); every output decoded
+ * before a failure is zeroized and freed, *out stays NULL. Statuses through
+ * the device table (REQ-API-013), no remap and no raw-secret hint (the HKDF
+ * path is not gated). Request and reply secret (REQ-API-014).
+ */
+ehem_rc ehem_ecdh_hkdf(ehem_ctx *ctx, const char *kid, const char *ext_kid,
+                       const uint8_t *pubkey, size_t pubkey_len,
+                       const char *alg, const ehem_hkdf_item *items,
+                       size_t n_items, ehem_hkdf_outputs **out)
+{
+    static const char what[] = "crypto/ecdh";
+    char scope[64];
+    char *body;
+    ehem_json *root = NULL;
+    const ehem_json *hkdf;
+    ehem_hkdf_outputs *result;
+    size_t def_len, i;
+    ehem_rc rc;
+
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    if (out != NULL) {
+        *out = NULL;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (kid == NULL || items == NULL || out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid, items and out are required", what);
+    }
+    if (!ehem_proto_is_kid_hex(kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: kid must be exactly 32 hex chars", what);
+    }
+    rc = check_peer_args(ctx, what, ext_kid, pubkey, pubkey_len, 0);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    def_len = (alg != NULL) ? ecdh_hkdf_default_len(alg) : 0;
+    if (def_len == 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: alg must be \"%s\", \"%s\" or \"%s\"", what,
+                             EHEM_ECDH_HKDF_SHA2_256, EHEM_ECDH_HKDF_SHA2_384,
+                             EHEM_ECDH_HKDF_SHA2_512);
+    }
+    if (n_items < 1 || n_items > EHEM_ECDH_HKDF_ITEMS_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: n_items must be 1..%d", what,
+                             EHEM_ECDH_HKDF_ITEMS_MAX);
+    }
+    for (i = 0; i < n_items; i++) {
+        rc = check_hkdf_item(ctx, what, &items[i], i);
+        if (rc != EHEM_OK) {
+            return rc;
+        }
+    }
+
+    body = ecdh_hkdf_body(ctx, kid, ext_kid, pubkey, pubkey_len, alg, items,
+                          n_items);
+    if (body == NULL) {
+        return EHEM_ERR_NOMEM;
+    }
+
+    /* Exact per-KID scope on the primary kid, shared with the key's other
+     * uses (OAS 6601-6608). */
+    snprintf(scope, sizeof scope, "keymgmt:use:%s", kid);
+
+    rc = ehem_proto_request_json_flags(ctx, EHEM_HTTP_POST, "/api/crypto/ecdh",
+                                       body, scope, EHEM_TLS_REQ_DEFAULT,
+                                       EHEM_PROTO_SECRET, &root);
+    ehem_json_string_free_secret(body);
+    if (rc != EHEM_OK) {
+        return rc;   /* the device table; no device_payload (secret reply) */
+    }
+
+    /* This path never returns Z (OAS 6597-6599, 12348-12362): a reply that
+     * carries `ecdh` is no answer to it. */
+    if (ehem_json_has(root, "ecdh")) {
+        ehem_json_free_secret(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response carries 'ecdh' instead of 'hkdf'",
+                             what);
+    }
+    hkdf = ehem_json_get(root, "hkdf");
+    if (!ehem_json_is_array(hkdf) || ehem_json_array_size(hkdf) != n_items) {
+        ehem_json_free_secret(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response 'hkdf' is not an array of %u "
+                             "outputs", what, (unsigned)n_items);
+    }
+
+    result = calloc(1, sizeof *result);
+    if (result == NULL) {
+        ehem_json_free_secret(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    for (i = 0; i < n_items; i++) {
+        size_t want = (items[i].len != 0) ? items[i].len : def_len;
+        const char *s = NULL;
+        size_t s_len, got;
+
+        if (!ehem_json_as_string(ehem_json_array_get(hkdf, i), &s)) {
+            rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                               "%s: response 'hkdf'[%u] is not a string", what,
+                               (unsigned)i);
+            break;
+        }
+        result->okm[i] = malloc(want);
+        if (result->okm[i] == NULL) {
+            rc = ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+            break;
+        }
+        /* Set before the decode, so the free wipes all `want` bytes of a
+         * partial one; a longer value fails the capped decode. */
+        result->okm_len[i] = want;
+        result->count = i + 1;
+        s_len = strlen(s);
+        got = ehem_b64_std_is_canonical(s, s_len)
+                  ? ehem_b64_std_decode(s, s_len, result->okm[i], want)
+                  : (size_t)-1;
+        if (got != want) {
+            rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                               "%s: response 'hkdf'[%u] is not base64 of "
+                               "exactly %u bytes", what, (unsigned)i,
+                               (unsigned)want);
+            break;
+        }
+    }
+    ehem_json_free_secret(root);
+    if (rc != EHEM_OK) {
+        ehem_hkdf_outputs_free(result);   /* every output decoded so far */
+        return rc;
+    }
+    *out = result;
+    return EHEM_OK;
+}
+
+void ehem_hkdf_outputs_free(ehem_hkdf_outputs *o)
+{
+    size_t i;
+
+    if (o == NULL) {
+        return;
+    }
+    /* Every slot, not only `count`: derived key material, scrubbed before
+     * release (REQ-OPS-013, ARCHITECTURE §4). */
+    for (i = 0; i < EHEM_ECDH_HKDF_ITEMS_MAX; i++) {
+        if (o->okm[i] != NULL) {
+            ehem_zeroize(o->okm[i], o->okm_len[i]);
+            free(o->okm[i]);
+        }
+    }
+    ehem_zeroize(o, sizeof *o);
+    free(o);
 }
 
 /* -------------------------------------------------------------------------- */

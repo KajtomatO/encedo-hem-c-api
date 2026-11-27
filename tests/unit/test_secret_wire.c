@@ -16,7 +16,10 @@
  *
  * verifies: REQ-API-014 (for one request of each secret-bearing binding in
  *           the tree — ehem_encrypt, ehem_decrypt, ehem_wrap, ehem_unwrap,
- *           ehem_ecdh, ehem_hmac, ehem_hmac_verify, ehem_mlkem_encaps,
+ *           ehem_ecdh, ehem_ecdh_hkdf (the info sent and the okm outputs;
+ *           a refused second output after the first was decoded — the
+ *           partial outputs wiped), ehem_hmac, ehem_hmac_verify,
+ *           ehem_mlkem_encaps,
  *           ehem_mlkem_decaps, ehem_xwing_encaps, ehem_xwing_decaps,
  *           ehem_random, ehem_kdf (the derived okm), ehem_otp_generate (the
  *           code, a digit-string marker), ehem_otp_verify (the code sent;
@@ -381,6 +384,7 @@ static void fr_plaintext(void *p)  { ehem_plaintext_free((ehem_plaintext *)p); }
 static void fr_wrapped(void *p)    { ehem_wrapped_free((ehem_wrapped *)p); }
 static void fr_unwrapped(void *p)  { ehem_unwrapped_free((ehem_unwrapped *)p); }
 static void fr_ecdh(void *p)       { ehem_ecdh_secret_free((ehem_ecdh_secret *)p); }
+static void fr_hkdf(void *p)       { ehem_hkdf_outputs_free((ehem_hkdf_outputs *)p); }
 static void fr_mac(void *p)        { ehem_mac_free((ehem_mac *)p); }
 static void fr_encaps(void *p)
 {
@@ -595,6 +599,60 @@ static outcome run_ecdh(ehem_transport *fake, ehem_ctx *ctx, variant v,
     o = finish(ctx, rc);
     o.out = out;
     o.free_out = fr_ecdh;
+    return o;
+}
+
+/* ehem_ecdh_hkdf: the HKDF info (request — the body is built, printed and
+ * released secret) and the derived okm (reply). Two items of 32 bytes; the
+ * refused reply decodes the marker into okm[0] and then finds okm[1] one
+ * byte short, so the partial outputs must be wiped on the way out. */
+static outcome run_ecdh_hkdf(ehem_transport *fake, ehem_ctx *ctx, variant v,
+                             const marks *mk)
+{
+    char r[512], other[48], short31[48];
+    uint8_t pub[32], o2[32];
+    ehem_hkdf_item items[2];
+    ehem_hkdf_outputs *out = NULL;
+    ehem_rc rc;
+    outcome o;
+
+    make_marker(pub, sizeof pub);
+    make_marker(o2, sizeof o2);
+    b64(o2, sizeof o2, other, sizeof other);
+    b64(o2, 31, short31, sizeof short31);
+    switch (v) {
+    case V_OK:
+        snprintf(r, sizeof r, "{\"hkdf\":[\"%s\",\"%s\"]}", mk->rsp_b64,
+                 other);
+        push(fake, 200, r);
+        break;
+    case V_MALFORMED:
+        snprintf(r, sizeof r, "{\"hkdf\":[\"%s\",", mk->rsp_b64);
+        push(fake, 200, r);
+        break;
+    case V_REFUSED:
+        snprintf(r, sizeof r, "{\"hkdf\":[\"%s\",\"%s\"]}", mk->rsp_b64,
+                 short31);
+        push(fake, 200, r);
+        break;
+    default:
+        device_body(mk, r, sizeof r);
+        push(fake, 409, r);
+        break;
+    }
+    memset(items, 0, sizeof items);
+    items[0].info = mk->req;
+    items[0].info_len = sizeof mk->req;
+    items[0].len = 32;
+    items[1].salt = mk->req;
+    items[1].salt_len = 16;
+    window_open();
+    rc = ehem_ecdh_hkdf(ctx, KID, NULL, pub, sizeof pub,
+                        EHEM_ECDH_HKDF_SHA2_256, items, 2, &out);
+    window_close();
+    o = finish(ctx, rc);
+    o.out = out;
+    o.free_out = fr_hkdf;
     return o;
 }
 
@@ -1243,6 +1301,9 @@ static const wire_case CASES[] = {
     { "ext/token ehem_ext_token", NULL, "https://hem.local",
       SECRET_REQ_STRING | SECRET_RSP_TOKEN, run_ext_token,
       { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_ecdh_hkdf", SCOPE_KID, NULL, SECRET_REQ | SECRET_RSP,
+      run_ecdh_hkdf,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
 };
 
 #define CASE_TEST(fn, idx) \
@@ -1267,6 +1328,7 @@ CASE_TEST(test_wire_otp_verify, 14)
 CASE_TEST(test_wire_login, 15)
 CASE_TEST(test_wire_init, 16)
 CASE_TEST(test_wire_ext_token, 17)
+CASE_TEST(test_wire_ecdh_hkdf, 18)
 
 /* -------------------------------------------------------------------------- */
 /* device_payload: a secret reply vs a normal one                             */
@@ -1477,6 +1539,7 @@ int main(void)
         cmocka_unit_test(test_wire_wrap),
         cmocka_unit_test(test_wire_unwrap),
         cmocka_unit_test(test_wire_ecdh),
+        cmocka_unit_test(test_wire_ecdh_hkdf),
         cmocka_unit_test(test_wire_hmac),
         cmocka_unit_test(test_wire_hmac_verify),
         cmocka_unit_test(test_wire_mlkem_encaps),

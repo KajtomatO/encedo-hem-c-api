@@ -11,8 +11,9 @@
  * (kdf_ref.h) SP 800-108 and HOTP / TOTP on these primitives without a
  * backend header.
  *
- * supports: REQ-BUILD-007, REQ-OPS-007, REQ-OPS-008, REQ-OPS-011,
- *           REQ-OPS-012, REQ-OPS-014
+ * supports: REQ-BUILD-007, REQ-OPS-004 (SHA-256 / SHA-384 of the ECDH
+ *           secret), REQ-OPS-007, REQ-OPS-008, REQ-OPS-011, REQ-OPS-012,
+ *           REQ-OPS-013 (HKDF over the ECDH secret), REQ-OPS-014
  *
  * Every function returns 0 on success, CRYPTO_REF_UNSUPPORTED when this build
  * of the library lacks the primitive (MSYS2's wolfSSL has no AES key wrap; a
@@ -35,6 +36,10 @@
 const char *ref_backend(void);
 
 int ref_sha256(const uint8_t *in, size_t len, uint8_t out[32]);
+
+/* SHA-384 (FIPS 180-4) — the ECDH `SHA2-384` digest of a P-384 shared
+ * secret; CRYPTO_REF_UNSUPPORTED on a library built without SHA-384. */
+int ref_sha384(const uint8_t *in, size_t len, uint8_t out[48]);
 
 /* SHA-1 (FIPS 180-4) — the device's KID is the first 16 bytes of SHA-1 of
  * the stored key's public part or secret; CRYPTO_REF_UNSUPPORTED on a library
