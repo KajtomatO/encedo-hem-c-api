@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-010"]
 evidence:
-  commits: []
+  commits: ["cce194b", "842b990"]   # start; the implementation (version line, SONAME 2, export baseline 2.0, package-lib.sh SONAME, the 2.x promise); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, version line on a fresh scratch build (scratchpad step-m14-020/build-gen, gcc Debug, system wolfSSL 5.6.6): `[22/23] Linking C shared library libencedo-hem.so.2.0.0`, `[23/23] Creating library symlink libencedo-hem.so.2 libencedo-hem.so`; `readelf -d` -> `(SONAME) Library soname: [libencedo-hem.so.2]`. Installed to a scratch prefix (inst/): `encedo-hem.pc` `Version: 2.0.0`, `encedo-hem-config-version.cmake` `set(PACKAGE_VERSION \"2.0.0\")`. Probe project (vprobe/, CMAKE_PREFIX_PATH = that prefix, find_package(encedo-hem <req> CONFIG QUIET); vprobe.log): `1.2` -> encedo-hem_FOUND=0, `1.2.1 EXACT` -> 0, `1` -> 0, `2` -> 1 (version 2.0.0), `2.0.0 EXACT` -> 1; the probe binary NEEDs `libencedo-hem.so.2` and prints `ehem_version()=2.0.0`. test_version green on every leg below (ehem_version() == EHEM_VERSION_STRING = PROJECT_VERSION 2.0.0)."
     - "2026-11-27, MinGW cross build of the shared SDK (scratchpad step-m14-020/build-mingw; cmake/toolchain-mingw-w64.cmake + the MSYS2 UCRT64 curl 8.23.0-3 and wolfssl 5.9.4-1 packages from repo.msys2.org, sha256 checked against ucrt64.db, extracted to msys2-root/ as the find root; pkgconf --define-prefix; CURL_NO_CURL_CMAKE=ON so no package CMake code runs; EHEM_BUILD_STATIC=OFF, Release, no tests): configure + build clean, no warning, `[22/22] Linking C shared library libencedo-hem.dll` -> libencedo-hem.dll + libencedo-hem.dll.a + libencedo-hem.def; `objdump -p` export table `Name ... libencedo-hem.dll`, imports libcurl-4.dll, libwolfssl-46.dll, KERNEL32.dll, msvcrt.dll (the host cross-compiler is msvcrt-based). check_exports.cmake on that DLL (its .def) with the 2.0 baseline: `ABI baseline OK — all 110 2.0 baseline symbols present`, exit 0; the DLL's export list equals exports_baseline_2.0.txt line for line."
@@ -162,7 +162,7 @@ its pin bump to 2.x is its own work after 2.0.0 (ARCHITECTURE §11 phase 8).
       tests_backend_free, consumer_interface, subdir_consumer).
       *(2026-11-27: 39/39 on each of the five runs, every gate green, no
       compiler warning.)*
-- [ ] `implements: REQ-API-012` (ehem.h, check_exports.cmake) and
+- [x] `implements: REQ-API-012` (ehem.h, check_exports.cmake) and
       `implements: REQ-BUILD-010` (package-lib.sh) tags; the REQ-API-012 /
       REQ-BUILD-010 criteria this step meets ticked with evidence (the frozen
       baseline and the release assets stay open for STEP-M14-300); TRACE

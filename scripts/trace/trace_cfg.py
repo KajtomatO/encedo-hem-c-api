@@ -8,18 +8,17 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-010 DONE — the live harness for a 1.3.x target. Every live binary first "
-    "reads the target's firmware (one unauthenticated GET /api/system/version with the automatic check-in "
-    "recovery off) and exits 1 unless fwv names 1.3.x (EHEM_TEST_ANY_FIRMWARE=1 overrides) — REQ-TEST-008, proven "
-    "against local HTTP and HTTPS stubs (refusal, expired leaf, override, closed port) with the physical unit "
-    "never contacted; EHEM_TEST_HOSTNAME and no host-name / inventory / build pins — REQ-TEST-009; "
-    "`./dev test it|all --virtual` (REQ-BUILD-004); the double reboot fixed (REQ-TEST-005); "
-    "docs/FW-1.3.1-DIFFERENCES.md started. Proof: ./dev ci gcc + clang 39/39 on both backends, ASan 39/39, the "
-    "gates, MinGW -fsyntax-only, shellcheck; the record run on the virtual HEM (v1.3.1-sim): the gate passes for "
-    "all 21 binaries, 8 pass / 13 fail — every failure owned by a later M14 step (the log's baseline section). "
-    "Status changes: REQ-TEST-008 and REQ-TEST-009 approved → implemented, REQ-BUILD-004 needs-reverify → "
-    "implemented; their open criteria are carried by STEP-M14-080, 300 and 310. Same day, earlier: the M14 "
-    "decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-020 DONE — the 2.0.0 version line. project(VERSION 2.0.0); "
+    "libencedo-hem.so.2.0.0 with SONAME libencedo-hem.so.2; ehem_version() \"2.0.0\"; the package version file "
+    "refuses 1.x requests; the MinGW cross build still names libencedo-hem.dll; the export gate runs on the "
+    "working tests/unit/exports_baseline_2.0.txt (110 names; the 1.0 baseline is gone — git keeps it) with the "
+    "REQ-API-012 message; package-lib.sh derives the SONAME from the project version; ehem.h and "
+    "docs/API-GUIDE.md state the 2.x promise and open 'Migrating from 1.x'. Proof: ./dev ci gcc + clang 39/39 on "
+    "both backends, ASan 39/39, the gates, MinGW -fsyntax-only, the local Release dry runs of both variants (the "
+    "-shared consumers load libencedo-hem.so.2 and libwolfssl.so.42 from the package). Status changes: "
+    "REQ-API-012 approved → implemented (rev 2 adds the array-element clarification), REQ-BUILD-010 "
+    "needs-reverify → implemented; their remaining criteria are carried by STEP-M14-270, 300 and 320. Same day, "
+    "earlier: STEP-M14-010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

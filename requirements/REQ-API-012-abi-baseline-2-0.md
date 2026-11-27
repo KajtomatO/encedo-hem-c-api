@@ -1,9 +1,9 @@
 ---
 id: REQ-API-012
 title: 2.0 ABI baseline and versioning (supersedes REQ-API-008)
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-020 done): approved → implemented — criteria 1-3 and 6 ticked (842b990); a clarification found at STEP-M14-020 is added to the growth bullet — a struct the caller indexes as an array element (ehem_key_entry) keeps its size for all of 2.x — under the 2026-11-26 approval, flagged to the user; the frozen baseline (criterion 4) and the migration notes (5) are carried by STEP-M14-270 / STEP-M14-300. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decisions D1 — the SDK targets firmware 1.3.x only, version 2.0.0, the 1.0 freeze ends and 2.0.0 re-freezes, every removal/rename listed in docs/API-GUIDE.md "Migrating from 1.x" — and D22 — the version line at STEP-M14-020 before the first ABI break, SONAME 2, package-lib.sh derives the SONAME, a working tests/unit/exports_baseline_2.0.txt frozen at the RC gate STEP-M14-300, exports_baseline_1.0.txt deleted, the Windows DLL name unchanged, ehem.h states the 2.x promise); ARCHITECTURE.md §11 M14 decisions ("The version is 2.0.0 … the 1.0 ABI freeze of REQ-API-008 ends here") and phase 7 (release candidate); ARCHITECTURE.md §4 (ABI/versioning); REQ-API-008 (the 1.0 freeze this replaces); the M14 cross-cutting study 2026-11-26 (items version-2-0-0-soname and exports-baseline-2-0: CMakeLists.txt:12, :403, :512-515, scripts/release/package-lib.sh:380, tests/unit/check_exports.cmake:129-151, include/ehem/ehem.h:45-64)
 depends_on: ["REQ-API-003", "REQ-API-006"]
 supersedes: "REQ-API-008"
@@ -54,7 +54,12 @@ release-candidate gate on, and the 1.x growth disciplines carried into 2.x.
     their numbers in 2.0.0, which appends `EHEM_ERR_STATE` and
     `EHEM_ERR_VERIFY_FAILED` (REQ-API-003);
   - library-allocated output structs can grow in minors (callers never
-    size them; each is released by its own `ehem_*_free()`);
+    size them; each is released by its own `ehem_*_free()`) — except a
+    struct the caller indexes as an array element (`ehem_key_entry` in
+    `ehem_key_page.entries`, and any later one of the same shape), which
+    keeps its size for the whole 2.x line; a caller-allocated output
+    (`ehem_build_info`, `ehem_key_type_info`) is fixed by the bullets
+    below;
   - `ehem_build_info` keeps its 1.x layout in 2.0.0 and that size for the
     whole 2.x line; a new fact takes a `reserved` slot (REQ-API-011);
   - every other caller-allocated public struct without `abi_size` (for

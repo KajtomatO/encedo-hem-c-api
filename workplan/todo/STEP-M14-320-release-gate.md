@@ -2,7 +2,7 @@
 id: STEP-M14-320
 title: "M14 gate — 2.0.0 released: the docs checklist (README Status, COVERAGE, KNOWN-ISSUES; docs/RELEASING.md \"Final release\"), TRACE with every M14 REQ verified, the user merges development → main and tags v2.0.0, the release checked and recorded"
 milestone: M14
-implements: []
+implements: ["REQ-BUILD-010"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-310"]
@@ -75,3 +75,4 @@ done here.
       tag run ids, the release id), README date, ARCHITECTURE §11 M14
       "Released", TRACE; the
       downstream change list in the release notes and §11.
+- [ ] REQ-BUILD-010 (carried from STEP-M14-020): the push-to-main run and the final v2.0.0 tag run publish the 8 assets with libencedo-hem.so.2 — its last criteria ticked, status → verified.

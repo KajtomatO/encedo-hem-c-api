@@ -2,7 +2,7 @@
 id: STEP-M14-270
 title: "Docs for 2.0.0 — COVERAGE.md rebuilt against the OAS 1.3.1 (89 paths / 94 operations), KNOWN-ISSUES swept (current vs fw 1.2.2 history), API-GUIDE 2.0 with complete migration notes, README, BACKLOG, the MFW re-sweep, ARCHITECTURE sections, RELEASING; REQ-API-007 re-proven"
 milestone: M14
-implements: ["REQ-API-007"]
+implements: ["REQ-API-007", "REQ-API-012"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#12-risks--open-questions"]
 depends_on: ["STEP-M14-040", "STEP-M14-050", "STEP-M14-060", "STEP-M14-070", "STEP-M14-080", "STEP-M14-090", "STEP-M14-100", "STEP-M14-110", "STEP-M14-120", "STEP-M14-130", "STEP-M14-140", "STEP-M14-150", "STEP-M14-160", "STEP-M14-170", "STEP-M14-180", "STEP-M14-190", "STEP-M14-200", "STEP-M14-210", "STEP-M14-220", "STEP-M14-230", "STEP-M14-240", "STEP-M14-250", "STEP-M14-260"]
@@ -190,3 +190,4 @@ KNOWN-ISSUES, and its rows are re-read for anything a document should say.
       STEP-M14-300), REQ-OPS-007 / REQ-OPS-008 KNOWN-ISSUES "PQC endpoint
       response bugs" entries 1 / 2 closed, REQ-OPS-014 / REQ-OPS-015 /
       REQ-OPS-016 COVERAGE rows bound; TRACE regenerated.
+- [ ] REQ-API-012 (carried from STEP-M14-020): the 'Migrating from 1.x' notes list every removal / rename / changed outcome of M14 (criterion 5), checked by the scripted header diff v1.2.1 vs the tree; ARCHITECTURE §4 and docs/RELEASING.md's version rule state the 2.x promise (no 'REQ-API-008' / '.so.1' left).
