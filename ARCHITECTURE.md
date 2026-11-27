@@ -1312,6 +1312,15 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
         challenge `exp` is its server clock, not the uptime clock of the
         OAS). A container restart is not a power cycle (the boot record is
         in Redis).
+      - **A fresh module per run, end to end (the lead's local replay,
+        2026-11-27 21:58-22:18Z):** a fresh hem-playground clone, a new
+        module per policy, the init by a small helper with no human step
+        (check-in + init + format 8 s), then the suites: policy 0x0
+        integration 26 / 26 and disruptive 4 / 4; policy 0x7 25 / 26 and
+        4 / 4 — the one failure is a test defect (`test_ext_login_live`'s
+        "tampered" signature flips only padding bits of the last base64url
+        character one run in four; fixed by its own chore step), not the
+        module. About 10 min per policy; no passphrase in the ctest logs.
       - **Init / wipe automatable:** through the attended driver on the
         local module: check-in + init + verify 10 s; classic or factory
         wipe → check-in → init → verify 14 s; no human step — only
