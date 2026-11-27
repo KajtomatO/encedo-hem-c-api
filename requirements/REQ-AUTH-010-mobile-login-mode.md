@@ -1,9 +1,9 @@
 ---
 id: REQ-AUTH-010
 title: Mobile login mode — ehem_login_mobile and confirm_timeout_ms option
-status: needs-reverify
+status: implemented
 priority: must
-revision: 4   # 2026-11-26 (M14): MEANING CHANGE of the consequences bullet — exact scope matching leaves no broader scope, so the way to fewer pushes is a prefetched scope set (`ehem_auth_prefetch`, REQ-AUTH-014); the bearer lifetime is the authreply `exp` (the phone stamps 15 min; device cap 12 h, 5 min when absent), not the authreq rewrite; `ensure_token` in mobile mode acquires the looked-up value or set; the attended real-phone run is re-proven on firmware 1.3.1 (physical validation, STEP-M14-310); verified → needs-reverify until STEP-M14-160 is done and that attended run is recorded
+revision: 5   # 2026-11-27 (STEP-M14-160 done): needs-reverify → implemented — the rev-4 docs and the one-push-per-set unit criteria ticked (6463dee); the attended phone run is carried by STEP-M14-310. Rev 4: 2026-11-26 (M14): MEANING CHANGE of the consequences bullet — exact scope matching leaves no broader scope, so the way to fewer pushes is a prefetched scope set (`ehem_auth_prefetch`, REQ-AUTH-014); the bearer lifetime is the authreply `exp` (the phone stamps 15 min; device cap 12 h, 5 min when absent), not the authreq rewrite; `ensure_token` in mobile mode acquires the looked-up value or set; the attended real-phone run is re-proven on firmware 1.3.1 (physical validation, STEP-M14-310); verified → needs-reverify until STEP-M14-160 is done and that attended run is recorded
 source: user decision 2026-07-22 (M8 decomposition); start_point REQUIREMENTS-hem.md HEM-SDK-2 (mobile base auth), HEM-AUTH-2 (block until confirmation or confirm_timeout), HEM-CFG-3 (confirm_timeout config key); rev bump 2026-08-06 = STEP-M9-057 confirm_notice hook (user request at gate prep); rev 4 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D4 (scope sets, `ehem_auth_prefetch`), ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 244-251, 263-268, 1068-1070, 1328-1335, 1455-1458 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.c:133-176 (exact match) and Firmware/src/api_auth.c:2609-2613 (bearer exp) at tag 1.3.1; M14 study auth.json item mobile-mode-consequences
 depends_on: ["REQ-AUTH-001", "REQ-AUTH-002", "REQ-AUTH-009"]
 supersedes: null

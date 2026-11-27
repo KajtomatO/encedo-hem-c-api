@@ -1,9 +1,9 @@
 ---
 id: REQ-AUTH-013
 title: Requested-scope grammar validated client-side
-status: implemented
+status: verified
 priority: must
-revision: 2   # 2026-11-27 (STEP-M14-130 done): approved → implemented — the validators and the three entry points refuse with EHEM_ERR_ARG and zero transport calls (eb9e62b); the ehem_auth_prefetch entry point and its docs are carried by STEP-M14-160. Rev 1: 
+revision: 3   # 2026-11-27 (STEP-M14-160 done): implemented → verified — the prefetch entry point and its docs criterion ticked (6463dee); all seven criteria done. Rev 2: 2026-11-27 (STEP-M14-130 done): approved → implemented — the validators and the three entry points refuse with EHEM_ERR_ARG and zero transport calls (eb9e62b); the ehem_auth_prefetch entry point and its docs are carried by STEP-M14-160. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; D8 client-side pre-validation of the scope grammar, D4 scope sets); ARCHITECTURE.md §11 M14 phase 3 (exact-match scopes, `scope` arrays); OAS 1.3.1 263-287, 409-410, 734-739, 812-817, 1342, 1374-1379, 9199-9226, 9983-9985 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.c:78-130 (isvalid_scope), Firmware/src/api_auth.c:223-274 (scope_parse), Firmware/src/api.h:69-71 (SCOPE_MAX 8, SCOPE_MAX_LEN 44), Firmware/src/misc.c:1144-1151 (isvalid_kid) at tag 1.3.1; M14 study auth.json item auth-token-scope-grammar
 depends_on: ["REQ-AUTH-001", "REQ-AUTH-003", "REQ-API-004", "REQ-API-013"]
 supersedes: null

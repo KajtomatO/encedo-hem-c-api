@@ -1,9 +1,9 @@
 ---
 id: REQ-AUTH-014
 title: Multi-scope bearers — scope sets in the token cache and ehem_auth_prefetch
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-160 done): approved → implemented — ten of eleven criteria ticked (6463dee: the set cache, the array eJWT, the set 401 retry, ehem_auth_prefetch live on the virtual HEM); the attended phone criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; D4 scope sets internal and public, `ehem_auth_prefetch`; D23 X-Wing and HPKE with ext_kid use a two-value set); ARCHITECTURE.md §11 M14 phase 3 (`scope` arrays) and the M14 decomposition record; OAS 1.3.1 228, 248-251, 263-268, 734-739, 770-772, 1342, 1361, 1446-1454, 7197-7198, 7275-7276, 7376-7377, 7507-7508, 9209-9226, 9975-9988 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.c:133-176 (scope_match / api_scope_find — exact match, array values checked in order, the first match grants), Firmware/src/api_auth.c:223-274 (scope_parse) and :2609-2614 (ext/token: one value → string, more → array) at tag 1.3.1; M14 study auth.json items scope-arrays-multi-scope-token and mobile-mode-consequences, pqc.json item multi-scope-token
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-009", "REQ-AUTH-010", "REQ-AUTH-013"]
 supersedes: null

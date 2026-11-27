@@ -2,7 +2,7 @@
 id: STEP-M14-310
 title: "Physical validation (attended) — the physical HEM upgraded to 1.3.1, wiped over http:// and initialised again, TLS re-provisioned, the full live and disruptive suites and the attended init / wipe runs on it, the cloud paths; fixes as STEP-M14-311, 312, … and further rcs as needed"
 milestone: M14
-implements: ["REQ-SYS-013", "REQ-NET-005", "REQ-TEST-008", "REQ-TEST-009", "REQ-API-013", "REQ-NET-007", "REQ-SYS-001", "REQ-SYS-002", "REQ-SYS-004", "REQ-SYS-015", "REQ-OPS-003", "REQ-OPS-005", "REQ-OPS-008", "REQ-AUTH-009", "REQ-OPS-006", "REQ-OPS-001"]
+implements: ["REQ-SYS-013", "REQ-NET-005", "REQ-TEST-008", "REQ-TEST-009", "REQ-API-013", "REQ-NET-007", "REQ-SYS-001", "REQ-SYS-002", "REQ-SYS-004", "REQ-SYS-015", "REQ-OPS-003", "REQ-OPS-005", "REQ-OPS-008", "REQ-AUTH-009", "REQ-OPS-006", "REQ-OPS-001", "REQ-AUTH-014", "REQ-AUTH-010"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#9-testing-policy"]
 depends_on: ["STEP-M14-300"]
@@ -128,3 +128,4 @@ procedure (the user tags), and the affected suites re-run on the unit.
 - [ ] REQ-AUTH-009 (carried from STEP-M14-130): the attended run with a real phone on the upgraded unit (the authreq iat peek and the drift evidence on fw 1.3.1).
 - [ ] REQ-OPS-006 (carried from STEP-M14-060): its physical-validation criterion — GCM / CBC / ChaCha20-Poly1305 round trips and a byte-exact mode-2 HKDF-SHA512 leg on the upgraded unit.
 - [ ] REQ-OPS-001 (carried from STEP-M14-050): its physical-validation criterion — raw r||s from the four NIST curves verified locally, deterministic signing byte-equal across calls, the prehashed ECDSA selector, on the upgraded unit.
+- [ ] REQ-AUTH-014 / REQ-AUTH-010 (carried from STEP-M14-160): the attended mobile runs — ehem_login_mobile + ehem_auth_prefetch of a two-value set rings the phone once and the bearer serves both members; record whether the app approves the set as requested or narrows it.

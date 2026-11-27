@@ -1,9 +1,9 @@
 ---
 id: REQ-AUTH-003
 title: Authenticated request path — bearer injection and auth error mapping
-status: needs-reverify
+status: verified
 priority: must
-revision: 2   # 2026-11-26 (M14): MEANING CHANGE — a request may declare a scope SET (REQ-AUTH-014) and the 401 retry drops / re-acquires that set; the RTC-not-set 403 of the /api/auth/* endpoints that check the clock maps to EHEM_ERR_DEVICE "device RTC not set" (user decision D2); a login 409 maps to EHEM_ERR_STATE; verified → needs-reverify until STEP-M14-160 is done
+revision: 3   # 2026-11-27 (STEP-M14-160 done): needs-reverify → verified — all eight criteria ticked across STEP-M14-030 and 6463dee (the two-value set retry). Rev 2: 2026-11-26 (M14): MEANING CHANGE — a request may declare a scope SET (REQ-AUTH-014) and the 401 retry drops / re-acquires that set; the RTC-not-set 403 of the /api/auth/* endpoints that check the clock maps to EHEM_ERR_DEVICE "device RTC not set" (user decision D2); a login 409 maps to EHEM_ERR_STATE; verified → needs-reverify until STEP-M14-160 is done
 source: ARCHITECTURE.md §5, §6, §7 ("no retries in 1.x beyond token re-acquisition and check-in recovery"); encedo-hem-api-doc (401/403 semantics); rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D2 (device status mapping; the auth 403 → EHEM_ERR_DEVICE "device RTC not set"), D4 (scope sets), D11 (any-token endpoints), ARCHITECTURE.md §11 M14 phases 2-3; OAS 1.3.1 204-221, 244-251, 327, 343-349, 643-646, 716-717, 863-864, 934-935, 1068-1075, 1144-1147, 1243-1247, 1312-1313, 1417-1418 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api.c:133-251 (scope match, bearer validation) and Firmware/src/api_auth.c:141-166, 276-309, 526-561, 604-609, 1869-1898, 2232-2255 (RTC checks) at tag 1.3.1; M14 study auth.json items rtc-403-recovery, bearer-dispatcher-rules, auth-token-challenge (design question 9), cross.json item auth-403-remaps-unchanged
 depends_on: ["REQ-AUTH-001", "REQ-AUTH-002", "REQ-API-003", "REQ-API-013", "REQ-NET-001"]
 supersedes: null

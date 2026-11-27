@@ -8,18 +8,18 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-050 DONE — ECDSA signatures are raw r||s and ehem_sign gains its 1.3.1 "
-    "options. Sign output and verify input are raw r||s (64 / 96 / 132 / 64 B for P-256 / P-384 / P-521 / "
-    "secp256k1); ehem_key_type_info drops sig_der and renames sig_max_len to sig_len (exact per family); the "
-    "test-only shim ehem_ecdsa_verify takes raw r||s on both backends (a DER encoding → ARG; out-of-range halves "
-    "a clean mismatch); ehem_sign(..., flags, out) with EHEM_SIGN_DETERMINISTIC (det:true only with the flag, "
-    "unknown bits → ARG) and the prehashed EHEM_SIGN_ALG_ECDSA. Proof: ./dev ci gcc + clang 40/40 on both "
-    "backends, ASan 40/40, the gates, MinGW -fsyntax-only, the old DER shim fails the new vectors; the virtual "
-    "HEM: test_sign_live 6/6 and test_verify_live 2/2 on both backends, the live suite 14 pass / 7 fail with "
-    "test_sign_live:187 gone. Status changes: REQ-OPS-001 and REQ-OPS-003 → implemented (physical criteria "
-    "carried by STEP-M14-310); REQ-KEY-006 and REQ-TEST-004 stay needs-reverify until STEP-M14-100. STEP-M14-160 "
-    "is in doing (its own worktree). Same day, earlier: STEP-M14-150, 060, 130, 040, 080, 030, 020, 010 and the "
-    "decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-160 DONE — scope sets. The token cache is keyed by scope SET (an entry "
+    "serves every value it holds, order-insensitive superset lookups); the eJWT `scope` is a string for one value "
+    "and a JSON array for more, ext/request seals the same set; after a 401 the single re-acquisition requests "
+    "the dropped entry's whole set; ehem_auth_prefetch(ctx, \"s1 s2 …\") acquires one bearer for up to 8 values "
+    "(one login, one phone push in mobile mode) — EHEM_OK with no I/O when an entry already covers the set; "
+    "bindings that need a two-KID token pass a space-separated set. Proof: ./dev ci gcc + clang 40/40 on both "
+    "backends, ASan 40/40, the gates, MinGW -fsyntax-only, five mutants killed; the virtual HEM: test_auth_live "
+    "4/4 (one prefetch, key_list and key_search on one bearer whose scope claim is the array), "
+    "test_ext_login_live (a two-value ext/request bearer serves both scopes); the live suite 15 pass / 6 fail. "
+    "Status changes: REQ-AUTH-002, 003, 007 and 013 → verified; REQ-AUTH-014 and REQ-AUTH-010 → implemented "
+    "(attended phone criteria carried by STEP-M14-310). STEP-M14-100 is in doing (its own worktree). Same day, "
+    "earlier: STEP-M14-050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

@@ -1,9 +1,9 @@
 ---
 id: REQ-AUTH-002
 title: Scope-keyed token cache with silent refresh; logout and credential retention
-status: needs-reverify
+status: verified
 priority: must
-revision: 2   # 2026-11-26 (M14): MEANING CHANGE — entries keyed by scope SET (REQ-AUTH-014); a bearer's exp read from a payload segment of any length up to the device's 2048-char cap; a seeded external bearer whose exp cannot be read falls back to 300 s (was 3600 s); verified → needs-reverify until STEP-M14-130 / STEP-M14-160 are done
+revision: 3   # 2026-11-27 (STEP-M14-160 done): needs-reverify → verified — all seven criteria ticked across STEP-M14-130 and 6463dee (the set-keyed cache with superset lookups). Rev 2: 2026-11-26 (M14): MEANING CHANGE — entries keyed by scope SET (REQ-AUTH-014); a bearer's exp read from a payload segment of any length up to the device's 2048-char cap; a seeded external bearer whose exp cannot be read falls back to 300 s (was 3600 s); verified → needs-reverify until STEP-M14-130 / STEP-M14-160 are done
 source: ARCHITECTURE.md §5 (token cache, HEM-AUTH-6/7 upstream); encedo-hem-python-api auth.py (cache semantics); rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D4 (scope sets) and D10 (3600 s kept; seeded fallback 300 s; payload decode sized from the segment), ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 204-214, 228-243, 1455-1458, 9474-9485 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/main.h:147-149 (AUTH_TOKEN_DEFAULT_LIFETIME 5 min, AUTH_TOKEN_MAX_LIFETIME 12 h) and Firmware/src/api_auth.c:2609-2613 at tag 1.3.1; M14 study auth.json item token-cache-payload-buffers
 depends_on: ["REQ-AUTH-001", "REQ-API-001"]
 supersedes: null
