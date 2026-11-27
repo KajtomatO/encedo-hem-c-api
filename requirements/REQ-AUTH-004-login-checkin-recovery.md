@@ -1,9 +1,9 @@
 ---
 id: REQ-AUTH-004
 title: Automatic check-in recovery on clock-drift login failure
-status: needs-reverify
+status: verified
 priority: must
-revision: 3   # 2026-11-27 (STEP-M14-030): record only — cross-reference to REQ-API-013's busy-409 exception for the drift / RTC recovery (status unchanged). Rev 2:2026-11-26 (M14): criteria revision — a challenge `exp` below 1631050000 (the device clock is still the uptime) is no drift evidence, so a 401 there never costs a check-in; the live criterion is re-proven on firmware 1.3.1; verified → needs-reverify until STEP-M14-130 is done
+revision: 4   # 2026-11-27 (STEP-M14-130 done): needs-reverify → verified — the uptime-clock criterion and the busy-409 cross-reference criteria ticked (eb9e62b); test_auth green on every leg. Rev 3: 2026-11-27 (STEP-M14-030): record only — cross-reference to REQ-API-013's busy-409 exception for the drift / RTC recovery (status unchanged). Rev 2:2026-11-26 (M14): criteria revision — a challenge `exp` below 1631050000 (the device clock is still the uptime) is no drift evidence, so a 401 there never costs a check-in; the live criterion is re-proven on firmware 1.3.1; verified → needs-reverify until STEP-M14-130 is done
 source: user decision 2026-07-17 (M7 decomposition; raised from the M6-010 finding — device RTC runs ~8% fast, logins 401 once drift exceeds the requested TTL, `hem-tool checkin` resyncs the clock; KNOWN-ISSUES.md "Device clock runs ~8% fast"); encedo_firmware api_auth.c api_post_auth_token (fw v1.2.2 — rejects an eJWT whose `exp` is already past device time with 401); rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): the uptime-clock rule — ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 549-550, 723-732, 741-751, 9186-9187, 9389 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_auth.c:369-379 (exp checked against the device clock) and :478-487 (RTC set from `iat` above the epoch floor 1631050000) at tag 1.3.1; M14 study auth.json item auth-drift-evidence-uptime-clock (design question 12)
 depends_on: ["REQ-AUTH-001", "REQ-SYS-003", "REQ-NET-005"]
 supersedes: null

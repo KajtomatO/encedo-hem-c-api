@@ -2,7 +2,7 @@
 id: STEP-M14-160
 title: "Scope sets — the token cache keyed by scope set, eJWT and ext/request send an array for more than one value, ehem_auth_prefetch acquires one bearer (one login or one push) for up to 8 scopes"
 milestone: M14
-implements: ["REQ-AUTH-014", "REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-007", "REQ-AUTH-010"]
+implements: ["REQ-AUTH-014", "REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-007", "REQ-AUTH-010", "REQ-AUTH-013"]
 traces:
   architecture: ["ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-130", "STEP-M14-150"]
@@ -147,3 +147,4 @@ HEM takes them; the issued token's scope type.
       with evidence (REQ-AUTH-003's set criteria here; its RTC-403, scope-403
       and login-409 criteria were ticked by STEP-M14-030); difference-log
       rows added; TRACE regenerated.
+- [ ] REQ-AUTH-013 (carried from STEP-M14-130): the entry-point criterion for ehem_auth_prefetch (an invalid value or list → EHEM_ERR_ARG, zero transport calls) and the docs criterion (prefetch's parameter in auth.h); the call sites switch from one value to the list validator with the JSON-array wire form, and the 'two-value string → ARG' asserts of test_auth / test_ext / test_confirm flip.
