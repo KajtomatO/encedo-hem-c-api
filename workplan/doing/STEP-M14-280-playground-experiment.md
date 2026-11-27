@@ -73,13 +73,17 @@ untrusted until read).
 A throwaway driver script lives in the scratchpad; a `./dev playground
 up|down` command (REQ-BUILD-004) is STEP-M14-290's decision.
 
-*In CI* — one `workflow_dispatch`-only workflow on a throwaway branch (e.g.
-`playground-experiment`), never merged: build or pull hem-playground, start a
-module, build the SDK, run the live suite against it, upload only the ctest
-log (no wire logs, no config bodies, no passphrase). Claude commits it on that
-branch; the user pushes and dispatches it (D27). Record the job time, the
-cache behaviour, the secrets it needed, failure modes, and what a fork pull
-request could not run (no secrets).
+*In CI* — **moved to STEP-M14-290 (the user, 2026-11-27).** The user's
+instruction for phase 6 was the experiment first (can a temporary virtual HEM
+be created?) and the CI usage planned after it; a CI prototype in this step
+was the lead's addition, so it is not part of this step. What the lead had
+already prepared stays in the scratch space as input for STEP-M14-290 —
+nothing was pushed: a `workflow_dispatch` workflow
+(`playground-experiment.yml`), its in-job init helper (`playground_init.c`,
+an exact loopback-URL allow-list) and a local replay of its job steps
+(`replay.sh`: a fresh playground clone and module per matrix policy, the
+in-job init, the integration and disruptive labels, a passphrase-leak check
+of the logs).
 
 *What the findings answer* — the list STEP-M14-290 needs: pool versus
 self-hosted per job; concurrency and locking (a fresh module per job needs
@@ -109,16 +113,12 @@ tests (expected: no).
       *(2026-11-27: local 23 / 3 then 24 / 2, hosted 24 / 2 at the same commit;
       per-binary in the difference log's STEP-M14-280 run section and its
       `local hem-playground` notes - evidence.tests[4-5].)*
-- [ ] The CI prototype dispatched once by the user on the throwaway branch;
-      job time, caching, secrets and failure modes recorded; the branch not
-      merged and `.github/workflows/ci.yml` on `development` unchanged.
-      *(Open: the prototype is written (step-m14-280/ci/, evidence.tests[6]);
-      the lead commits it on `playground-experiment`, the user dispatches it.)*
 - [ ] Findings and a recommendation written in this step's evidence and the
       ARCHITECTURE §11 M14 phase-6 record, with the proposed scope of
       STEP-M14-290 and the REQ-TEST-002 / REQ-BUILD-002 (and, if relevant,
       REQ-TEST-007) revision proposals — presented to the user; stop.
       *(Written as a DRAFT on 2026-11-27 - ARCHITECTURE §11 M14 phase 6
-      'Experiment record' and evidence.notes; to be presented by the lead, with
-      the CI results of box 4.)*
+      'Experiment record' and evidence.notes; to be presented by the lead. The
+      CI-prototype box was removed on 2026-11-27 — the CI work moves to
+      STEP-M14-290, see the Notes.)*
 - [ ] No REQ edited by this step; TRACE regenerated (the step listed as done).

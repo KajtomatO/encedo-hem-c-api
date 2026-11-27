@@ -1324,13 +1324,12 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
         the hint and its place in the check order; `/pubkey` and
         `return_pubkey` ignored). Disruptive on the local module 4 / 4 in
         75 s.
-      - **CI prototype:** `workflow_dispatch` only, on the throwaway branch
-        `playground-experiment` (never merged; `ci.yml` unchanged): two
-        jobs (policy 0x0 / 0x7), each builds and starts its own module,
-        initialises it in-job with a generated passphrase, runs the
-        integration label once, uploads only the ctest log; no repository
-        secret. **Not yet dispatched** (the user, D27): job time, image
-        caching and the failure modes on a GitHub runner are still open.
+      - **CI prototype:** not part of the experiment — the user, 2026-11-27:
+        the experiment first, the CI usage planned after it (STEP-M14-290).
+        The lead's prototype (`workflow_dispatch`, policy 0x0 / 0x7, a fresh
+        module and an in-job init per job, no repository secret) and its
+        local replay stay in the scratch space as input for STEP-M14-290;
+        nothing was pushed.
       - **Recommendation (draft):** *self-hosted module per job* for CI
         (Linux only): no pool, no lock, no secret, both policy branches,
         and init / wipe become automatable on a module nobody else uses;

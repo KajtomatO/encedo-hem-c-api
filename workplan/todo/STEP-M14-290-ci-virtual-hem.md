@@ -52,6 +52,16 @@ its Goal, Notes, `implements` and Definition of done:
   expected) or its own workflow; the ci.yml header comment (:16-18) and
   tests/README.md updated; how the RC gate (STEP-M14-300) records its run id.
 
+- **Input from STEP-M14-280** (moved here by the user, 2026-11-27): the
+  lead's CI prototype in the scratch space — `playground-experiment.yml`
+  (`workflow_dispatch`, a matrix over policy 0x0 / 0x7, a fresh playground
+  per job, the in-job init, the integration and — the user's choice —
+  disruptive labels, ctest logs only), `playground_init.c` and the local
+  replay `replay.sh`. Open for the detailing: the trigger — GitHub documents
+  `workflow_dispatch` as needing the workflow on the default branch (the
+  web UI's Run button); `gh workflow run … --ref <branch>` reportedly works
+  from another branch.
+
 *Size:* ? (decided with the detail).
 
 **Definition of done**
