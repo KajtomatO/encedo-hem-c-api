@@ -8,20 +8,16 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-220 DONE — post-quantum operations on firmware 1.3.1. ML-KEM: the 1.3.1 "
-    "error table, decaps ct_len checked locally (768 / 1088 / 1568), encaps to imported and HPKE-mode keys; "
-    "ML-DSA: ehem_mldsa_sign / verify take `mode` right after kid (NULL = pure; HashML-DSA-SHA256/384/512 and "
-    "ML-DSA-mu with their length rules; mu excludes ctx), the sign status table, a busy lock 409 → "
-    "EHEM_ERR_STATE, verify with imported public keys; X-Wing: ehem_xwing_encaps / ehem_xwing_decaps on an "
-    "MLKEM768 + CURVE25519 pair through a two-KID scope set (one login, one confirmation), reusing the ML-KEM "
-    "result types; crypto_ref gains SHA3-256, SHAKE256, X25519 (both backends) and ML-KEM / ML-DSA on OpenSSL ≥ "
-    "3.5, plus a backend-free X-Wing reference. Proof: ./dev ci gcc + clang 41/41 on both backends, ASan 41/41, "
-    "the gates, MinGW -fsyntax-only, eight mutants killed, a scratch build against the pinned OpenSSL 3.5.9; the "
-    "virtual HEM: test_pqc_live and test_xwing_live green under wolfSSL, OpenSSL 3.0.13 and 3.5.9 (the external "
-    "interop checks pass on 3.5.9). Status changes: REQ-OPS-007, 008 and 014 → implemented (docs carried by "
-    "STEP-M14-270, physical by STEP-M14-310); REQ-API-014 stays approved until STEP-M14-190 retrofits the wiping "
-    "path (the X-Wing bindings are on its list). STEP-M14-120 is in doing (its own worktree). Same day, earlier: "
-    "STEP-M14-100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-120 DONE — key derivation on firmware 1.3.1. ehem_key_derive takes `const "
+    "ehem_key_derive_params *` (kid, label, type, at most one peer — ext_kid or pubkey; none selects an HMAC-SHA2 "
+    "parent — mode, descr, hkdf_salt 1..128 B); the device's HKDF-SHA512 with info `encedo-derive:v1:<type>` is "
+    "reproduced byte for byte on the virtual HEM (an ECDH parent with and without a salt, an HMAC parent, "
+    "ext_kid, CURVE25519 and SHA1 targets; SECP* targets checked for determinism); a duplicate derive → 409 → "
+    "EHEM_ERR_STATE; crypto_ref gains SHA-1. Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, the "
+    "gates, MinGW -fsyntax-only, a mutation tree; test_derive_live 8/8 on both backends (15 byte-exact legs), the "
+    "live suite 17 pass / 4 fail on both backends. REQ-KEY-009 stays needs-reverify until STEP-M14-240 appends "
+    "record_out / return_pubkey. STEP-M14-190 is in doing (its own worktree). Same day, earlier: STEP-M14-220, "
+    "100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
