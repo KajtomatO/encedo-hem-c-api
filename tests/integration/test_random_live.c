@@ -165,7 +165,7 @@ static void test_random_reuses_bearer_without_credential(void **state)
     ehem_test_label(label, sizeof label);
     p.type = "AES256";
     p.label = label;
-    assert_int_equal(ehem_key_create(s->ctx, &p, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 
     ehem_test_options(&opts);

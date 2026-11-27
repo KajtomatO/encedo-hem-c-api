@@ -110,7 +110,7 @@ static void test_sign_then_device_verify(void **state)
     ehem_test_label(label, sizeof label);
     p.type = "ED25519";
     p.label = label;
-    assert_int_equal(ehem_key_create(s->ctx, &p, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 
     assert_int_equal(ehem_sign(s->ctx, kid, EHEM_SIGN_ALG_ED25519,
@@ -220,7 +220,7 @@ static void test_ecdsa_p256_device_verify(void **state)
     p.type = "SECP256R1";
     p.label = label;
     p.mode = "ExDSA";       /* no mode = no usage flag on 1.3.1 (OAS 4743) */
-    assert_int_equal(ehem_key_create(s->ctx, &p, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 
     assert_int_equal(ehem_sign(s->ctx, kid, EHEM_SIGN_ALG_SHA256_ECDSA,

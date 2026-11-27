@@ -94,7 +94,7 @@ static void create_key(kd_state *s, const char *type,
     ehem_test_label(label, sizeof label);
     p.type = type;
     p.label = label;
-    assert_int_equal(ehem_key_create(s->ctx, &p, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 }
 
@@ -254,7 +254,7 @@ static int derive_known_key(kd_state *s, const char *type,
     p.pubkey_len = sizeof pub;
     p.hkdf_salt = salt;
     p.hkdf_salt_len = sizeof salt;
-    rc = ehem_key_derive(s->ctx, &p, kid);
+    rc = ehem_key_derive(s->ctx, &p, kid, NULL);
     if (rc != EHEM_OK) {
         printf("derive %s failed: rc=%s http=%ld detail=%s\n", type,
                ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status,

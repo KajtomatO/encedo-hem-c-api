@@ -6,7 +6,8 @@
  * parse_key_page().
  *
  * implements: REQ-KEY-001, REQ-KEY-002, REQ-KEY-003, REQ-KEY-004, REQ-KEY-005,
- *             REQ-KEY-007, REQ-KEY-008, REQ-KEY-009, REQ-API-005
+ *             REQ-KEY-007, REQ-KEY-008, REQ-KEY-009, REQ-KEY-010, REQ-KEY-011,
+ *             REQ-KEY-012, REQ-API-005
  *
  * Follows the proto_system.c template: build the request → send it through the
  * shared request path (proto_common — scope-based bearer, REQ-NET-005 recovery,
@@ -41,6 +42,12 @@
 /* The device caps a page at 15 server-side; walk in sub-cap pages (python OQ-17
  * uses 10 — "stay safely below"). */
 #define KEYMGMT_WALK_PAGE 10
+
+/* The device's page cap (api_keymgmt.c:691-694 "limit records returned to
+ * 15" at tag 1.3.1): the limit the /pubkey list form sends for a caller's
+ * limit of 0 — that form needs the limit segment, and a 0 in the path is an
+ * empty page. */
+#define KEYMGMT_PAGE_CAP 15
 
 /* The list path's offset / limit segments are decimal numbers of at most
  * 999999999 (OAS 1.3.1 4261, 4310 — a larger one is the device's 400). */
@@ -121,6 +128,7 @@ static void entry_dispose(ehem_key_entry *e)
     free(e->type);
     free(e->label);
     free(e->descr);
+    free(e->pubkey);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -129,10 +137,14 @@ static void entry_dispose(ehem_key_entry *e)
 
 /*
  * Parse one `list[]` element into *e (already zeroed). `kid` and `type` are
- * required — a missing one yields EHEM_ERR_PROTOCOL (via *missing). `descr`, when
- * present and non-empty, is base64-decoded into e->descr/descr_len; an
- * undecodable descr is tolerated as absent (the field is opaque to the SDK and
- * a single odd blob must not sink a whole listing).
+ * required — a missing one yields EHEM_ERR_PROTOCOL (via *missing). `descr` and
+ * `pubkey`, when present and non-empty, are base64-decoded into
+ * e->descr/descr_len and e->pubkey/pubkey_len; an undecodable value is
+ * tolerated as absent (a single odd blob must not sink a whole listing). The
+ * `pubkey` is the list /pubkey form's and the search `return_pubkey`'s (shared
+ * by list and search; a public key is not secret — no wiped wire buffer).
+ *
+ * implements: REQ-KEY-010, REQ-KEY-011 (the tolerant entry pubkey decode)
  */
 static ehem_rc parse_entry(const ehem_json *obj, ehem_key_entry *e,
                            const char **missing)
@@ -158,7 +170,8 @@ static ehem_rc parse_entry(const ehem_json *obj, ehem_key_entry *e,
         goto oom;
     }
 
-    if (!decode_opt_b64(obj, "descr", &e->descr, &e->descr_len)) {
+    if (!decode_opt_b64(obj, "descr", &e->descr, &e->descr_len) ||
+        !decode_opt_b64(obj, "pubkey", &e->pubkey, &e->pubkey_len)) {
         goto oom;
     }
 
@@ -266,21 +279,23 @@ void ehem_key_page_free(ehem_key_page *page)
 /* list (single page)                                                         */
 /* -------------------------------------------------------------------------- */
 
-/* The list pre-validation shared by ehem_key_list / ehem_key_list_all: no
- * `flags` bit is defined yet (REQ-KEY-010 adds the first). */
+/* The list pre-validation shared by ehem_key_list / ehem_key_list_all: the one
+ * defined `flags` bit is EHEM_KEY_LIST_PUBKEY (REQ-KEY-010); any other bit is
+ * refused before I/O. */
 static ehem_rc list_flags_ok(ehem_ctx *ctx, const char *what, unsigned flags)
 {
-    if (flags != 0) {
+    if ((flags & ~EHEM_KEY_LIST_PUBKEY) != 0) {
         return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "%s: unknown flags bit (no flag is defined yet; "
-                             "pass 0)", what);
+                             "%s: unknown flags bit (only "
+                             "EHEM_KEY_LIST_PUBKEY is defined)", what);
     }
     return EHEM_OK;
 }
 
 /* implements: REQ-KEY-001 (one page: the three flags-0 path forms, limit 0
- * never in a path, offset / limit above 999999999 and any flags bit refused
- * before I/O; the 2.0 device table decides every status) */
+ * never in a path, offset / limit above 999999999 and an undefined flags bit
+ * refused before I/O; the 2.0 device table decides every status),
+ * REQ-KEY-010 (EHEM_KEY_LIST_PUBKEY: /list/{offset}/{limit or 15}/pubkey) */
 ehem_rc ehem_key_list(ehem_ctx *ctx, size_t offset, size_t limit,
                       unsigned flags, ehem_key_page **out)
 {
@@ -312,8 +327,17 @@ ehem_rc ehem_key_list(ehem_ctx *ctx, size_t offset, size_t limit,
     /* GET /api/keymgmt/list[/{offset}[/{limit}]] — only append the segments the
      * caller actually constrains (limit 0 → device default; offset 0 & no limit
      * → the bare path). A limit of 0 never goes into the path: the device
-     * would answer it with an empty page. */
-    if (limit > 0) {
+     * would answer it with an empty page. The public-key form is always
+     * /list/{offset}/{limit}/pubkey (the third segment needs the other two,
+     * firmware api_keymgmt.c:628-684 at tag 1.3.1), so a limit of 0 sends the
+     * device's cap of 15 (:691-694); the literal is lower case
+     * (case-sensitive, OAS 1.3.1 4343-4347). The device honours it only with
+     * its pubkey_in_list policy and otherwise answers the plain list — not
+     * probed here (REQ-KEY-010). */
+    if ((flags & EHEM_KEY_LIST_PUBKEY) != 0) {
+        snprintf(path, sizeof path, "/api/keymgmt/list/%zu/%zu/pubkey", offset,
+                 limit > 0 ? limit : (size_t)KEYMGMT_PAGE_CAP);
+    } else if (limit > 0) {
         snprintf(path, sizeof path, "/api/keymgmt/list/%zu/%zu", offset, limit);
     } else if (offset > 0) {
         snprintf(path, sizeof path, "/api/keymgmt/list/%zu", offset);
@@ -365,7 +389,9 @@ static bool page_append(ehem_key_page *dst, ehem_key_page *src)
 
 /* implements: REQ-KEY-001 (the full walk advances by the wire `listed` — the
  * page slots — and ends on a page with no slots or offset >= total; merged:
- * total / deleted latest, slots / invalid summed, listed = entries gathered) */
+ * total / deleted latest, slots / invalid summed, listed = entries gathered),
+ * REQ-KEY-010 (with EHEM_KEY_LIST_PUBKEY every page is /list/<o>/10/pubkey and
+ * a PQC-cut page — wire `listed` 3 < 10 — continues at offset + 3) */
 ehem_rc ehem_key_list_all(ehem_ctx *ctx, unsigned flags, ehem_key_page **out)
 {
     ehem_key_page *acc;
@@ -419,8 +445,10 @@ ehem_rc ehem_key_list_all(ehem_ctx *ctx, unsigned flags, ehem_key_page **out)
          * advancing by the entries would list the page's last entries again,
          * and a page whose slots are all unreadable would end the walk early.
          * Terminate on offset >= total or a page with no slots — NOT on
-         * "fewer than the requested page size", which unreadable records and
-         * the server-side 15-cap both produce (python OQ-17).
+         * "fewer than the requested page size", which unreadable records,
+         * the server-side 15-cap (python OQ-17) and the PQC public-key cut
+         * (3 ML-KEM / ML-DSA keys per /pubkey page, OAS 1.3.1 4349-4351;
+         * firmware repo.h:53, repo.c:3654-3657) all produce.
          */
         offset += slots;
         if (slots == 0 || (int64_t)offset >= acc->total) {
@@ -517,15 +545,81 @@ static bool add_b64_field(ehem_json *obj, const char *key,
     return ok;
 }
 
+/* Defined with ehem_key_get() below; create and derive parse their reply
+ * record with it too (REQ-KEY-012: one record type, one parser). */
+static ehem_rc parse_key_details(ehem_ctx *ctx, const ehem_json *root,
+                                 ehem_key_details **out);
+
+/*
+ * A nonzero `return_pubkey` needs a record to carry the public key: without
+ * `record_out` it would be fetched and dropped, so it is refused before any
+ * I/O (EHEM_ERR_ARG, http_status 0).
+ *
+ * implements: REQ-KEY-012 (return_pubkey without record_out)
+ */
+static ehem_rc check_return_pubkey(ehem_ctx *ctx, const char *what,
+                                   int return_pubkey,
+                                   ehem_key_details **record_out)
+{
+    if (return_pubkey != 0 && record_out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "%s: return_pubkey needs a record_out (the "
+                             "public key comes back in the record)", what);
+    }
+    return EHEM_OK;
+}
+
+/*
+ * The 200 reply of create / derive (firmware 1.3.x, OAS 1.3.1 4822-4838,
+ * 5225-5239, KeymgmtCreateReply 11388-11395; api_keymgmt.c:1484-1503,
+ * 2390-2411 at tag 1.3.1): `kid` always, then the record read back from flash
+ * (`created`, `type`, `label`, `descr`, `updated`, `pubkey` on request) — or
+ * the kid only when that read-back failed. The key is stored once the device
+ * answered 200, so `kid_out` is written FIRST; the record is built after it,
+ * and only for a caller who passed `record_out` and a reply with a `type`
+ * (parse_key_details, tolerant: an undecodable pubkey / descr reads as
+ * absent). A kid-only reply is EHEM_OK with *record_out NULL; an out-of-memory
+ * record is EHEM_ERR_NOMEM with `kid_out` set and *record_out NULL; a reply
+ * without a valid kid is EHEM_ERR_PROTOCOL (as in 1.x). The caller set
+ * *record_out to NULL before the request.
+ *
+ * implements: REQ-KEY-012 (the record reply; kid_out before the record)
+ */
+static ehem_rc new_key_reply(ehem_ctx *ctx, const ehem_json *root,
+                             const char *what, char *kid_out,
+                             ehem_key_details **record_out)
+{
+    const char *kid;
+    const char *type;
+
+    if (!ehem_json_get_string(root, "kid", &kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: response missing 'kid'", what);
+    }
+    if (!ehem_proto_is_kid_hex(kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "%s: 'kid' is not 32 hex chars", what);
+    }
+    memcpy(kid_out, kid, KID_HEX_LEN);
+    kid_out[KID_HEX_LEN] = '\0';
+
+    if (record_out == NULL || !ehem_json_get_string(root, "type", &type)) {
+        return EHEM_OK;               /* no record asked for, or kid only */
+    }
+    return parse_key_details(ctx, root, record_out);
+}
+
 ehem_rc ehem_key_create(ehem_ctx *ctx, const ehem_key_create_params *params,
-                        char *kid_out)
+                        char *kid_out, ehem_key_details **record_out)
 {
     ehem_json *body_obj;
     ehem_json *root = NULL;
     char *body;
-    const char *kid;
     ehem_rc rc;
 
+    if (record_out != NULL) {
+        *record_out = NULL;           /* NULL on every failure (REQ-KEY-012) */
+    }
     if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
@@ -538,6 +632,11 @@ ehem_rc ehem_key_create(ehem_ctx *ctx, const ehem_key_create_params *params,
                              "keymgmt/create: params, type, label and kid_out "
                              "are required");
     }
+    rc = check_return_pubkey(ctx, "keymgmt/create", params->return_pubkey,
+                             record_out);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
     rc = check_label(ctx, "keymgmt/create", params->label);
     if (rc == EHEM_OK) {
         rc = check_descr(ctx, "keymgmt/create", params->descr,
@@ -547,11 +646,14 @@ ehem_rc ehem_key_create(ehem_ctx *ctx, const ehem_key_create_params *params,
         return rc;
     }
 
-    /* Body {type,label[,mode][,descr(b64)]} in that exact order (the JSON layer
-     * preserves insertion order — REQ-BUILD-003). `type` and `mode` pass
-     * through verbatim: no allowlist (the six 1.3.1 mode literals and the 24
-     * types are the header's documentation; an unknown value is the device's
-     * 400 → EHEM_ERR_ARG). */
+    /* Body {type,label[,mode][,descr(b64)][,return_pubkey]} in that exact
+     * order (the JSON layer preserves insertion order — REQ-BUILD-003). `type`
+     * and `mode` pass through verbatim: no allowlist (the six 1.3.1 mode
+     * literals and the 24 types are the header's documentation; an unknown
+     * value is the device's 400 → EHEM_ERR_ARG). `return_pubkey` is a JSON
+     * true, last, only when asked (the device reads a non-boolean as false,
+     * OAS 1.3.1 11504-11507) — with return_pubkey 0 the body is the 1.x one.
+     * implements: REQ-KEY-012 (the return_pubkey member) */
     body_obj = ehem_json_new_object();
     if (body_obj == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
@@ -566,6 +668,10 @@ ehem_rc ehem_key_create(ehem_ctx *ctx, const ehem_key_create_params *params,
     }
     if (params->descr != NULL && params->descr_len > 0 &&
         !add_b64_field(body_obj, "descr", params->descr, params->descr_len)) {
+        goto oom_obj;
+    }
+    if (params->return_pubkey != 0 &&
+        !ehem_json_add_bool(body_obj, "return_pubkey", true)) {
         goto oom_obj;
     }
 
@@ -586,17 +692,8 @@ ehem_rc ehem_key_create(ehem_ctx *ctx, const ehem_key_create_params *params,
         return rc;
     }
 
-    if (!ehem_json_get_string(root, "kid", &kid)) {
-        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                           "keymgmt/create: response missing 'kid'");
-    } else if (!ehem_proto_is_kid_hex(kid)) {
-        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                           "keymgmt/create: 'kid' is not 32 hex chars");
-    } else {
-        memcpy(kid_out, kid, KID_HEX_LEN);
-        kid_out[KID_HEX_LEN] = '\0';
-        rc = EHEM_OK;
-    }
+    /* kid_out first, then the record when asked for (REQ-KEY-012). */
+    rc = new_key_reply(ctx, root, "keymgmt/create", kid_out, record_out);
     ehem_json_free(root);
     return rc;
 
@@ -988,21 +1085,24 @@ static ehem_rc derive_params_ok(ehem_ctx *ctx,
  * ECDH Z of kid and the peer, or the HMAC SHA2 parent's secret with no peer
  * (OAS 1.3.1 5142-5162; Firmware/src/api_keymgmt.c:47-75, 2025-2056 at tag
  * 1.3.1). The SDK builds the body and maps the outcome; the KDF is the
- * device's.
+ * device's. The reply's record goes to `record_out` as create's
+ * (new_key_reply).
  *
- * implements: REQ-KEY-009
+ * implements: REQ-KEY-009, REQ-KEY-012 (record_out, return_pubkey)
  */
 ehem_rc ehem_key_derive(ehem_ctx *ctx, const ehem_key_derive_params *params,
-                        char *kid_out)
+                        char *kid_out, ehem_key_details **record_out)
 {
     ehem_json *body_obj;
     ehem_json *root = NULL;
     char *body;
-    const char *rkid;
     bool have_ext;
     bool have_pub;
     ehem_rc rc;
 
+    if (record_out != NULL) {
+        *record_out = NULL;           /* NULL on every failure (REQ-KEY-012) */
+    }
     if (ctx == NULL) {
         return EHEM_ERR_ARG;
     }
@@ -1015,6 +1115,11 @@ ehem_rc ehem_key_derive(ehem_ctx *ctx, const ehem_key_derive_params *params,
                              "keymgmt/derive: params, kid, label, type and "
                              "kid_out are required");
     }
+    rc = check_return_pubkey(ctx, "keymgmt/derive", params->return_pubkey,
+                             record_out);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
     rc = derive_params_ok(ctx, params);
     if (rc != EHEM_OK) {
         return rc;
@@ -1023,10 +1128,12 @@ ehem_rc ehem_key_derive(ehem_ctx *ctx, const ehem_key_derive_params *params,
     have_pub = (params->pubkey != NULL);
 
     /* Body {kid,label,type[,ext_kid|pubkey(b64)][,mode][,descr(b64)]
-     * [,hkdf_salt(b64)]} in that order (the JSON layer preserves insertion
-     * order — REQ-BUILD-003). No peer member at all selects the HMAC parent
-     * (the device tests the members' presence, api_keymgmt.c:2046-2049 at tag
-     * 1.3.1). `type` and `mode` pass through verbatim. */
+     * [,hkdf_salt(b64)][,return_pubkey]} in that order (the JSON layer
+     * preserves insertion order — REQ-BUILD-003). No peer member at all
+     * selects the HMAC parent (the device tests the members' presence,
+     * api_keymgmt.c:2046-2049 at tag 1.3.1). `type` and `mode` pass through
+     * verbatim. `return_pubkey` is a JSON true, last, only when asked (a
+     * non-boolean reads as false, OAS 1.3.1 11637-11640). */
     body_obj = ehem_json_new_object();
     if (body_obj == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
@@ -1046,7 +1153,9 @@ ehem_rc ehem_key_derive(ehem_ctx *ctx, const ehem_key_derive_params *params,
                         params->descr_len)) ||
         (params->hkdf_salt != NULL &&
          !add_b64_field(body_obj, "hkdf_salt", params->hkdf_salt,
-                        params->hkdf_salt_len))) {
+                        params->hkdf_salt_len)) ||
+        (params->return_pubkey != 0 &&
+         !ehem_json_add_bool(body_obj, "return_pubkey", true))) {
         ehem_json_free(body_obj);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
@@ -1073,17 +1182,8 @@ ehem_rc ehem_key_derive(ehem_ctx *ctx, const ehem_key_derive_params *params,
         return rc;
     }
 
-    if (!ehem_json_get_string(root, "kid", &rkid)) {
-        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                           "keymgmt/derive: response missing 'kid'");
-    } else if (!ehem_proto_is_kid_hex(rkid)) {
-        rc = ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
-                           "keymgmt/derive: 'kid' is not 32 hex chars");
-    } else {
-        memcpy(kid_out, rkid, KID_HEX_LEN);
-        kid_out[KID_HEX_LEN] = '\0';
-        rc = EHEM_OK;
-    }
+    /* kid_out first, then the record when asked for (REQ-KEY-012). */
+    rc = new_key_reply(ctx, root, "keymgmt/derive", kid_out, record_out);
     ehem_json_free(root);
     return rc;
 }
@@ -1128,10 +1228,20 @@ static ehem_rc build_search_descr(ehem_key_search_mode mode,
  * (OAS 1.3.1 4431), and a 404 only means the exact route did not match (OAS
  * 4529-4530) — the 1.x 404 → empty-page remap would hide that error.
  *
+ * Body {descr, offset, limit[, type][, mode][, return_pubkey]} in that order,
+ * each filter only when set in `params` (REQ-KEY-011): `type` and `mode`
+ * verbatim — no allowlist, the device's 400 for an unknown or GENERIC_DER
+ * type and an unknown or empty mode maps to ARG (firmware api_keymgmt.c:
+ * 369-426 at tag 1.3.1), and a later firmware's names need no SDK change —
+ * and `"return_pubkey": true` for a nonzero `with_pubkey` (honoured only
+ * with the device's pubkey_in_search policy, api_keymgmt.c:428-432). With no
+ * filter the body is REQ-KEY-002's exactly.
+ *
  * implements: REQ-KEY-002 (no 404 remap; the device table decides: 400 → ARG,
- * 404 → NOT_FOUND, 409 → STATE, 500 → DEVICE) */
-static ehem_rc search_one_page(ehem_ctx *ctx, const char *descr,
-                               size_t offset, size_t limit,
+ * 404 → NOT_FOUND, 409 → STATE, 500 → DEVICE), REQ-KEY-011 (the filters) */
+static ehem_rc search_one_page(ehem_ctx *ctx,
+                               const ehem_key_search_params *params,
+                               const char *descr, size_t offset, size_t limit,
                                ehem_key_page **out)
 {
     ehem_json *body_obj;
@@ -1139,14 +1249,19 @@ static ehem_rc search_one_page(ehem_ctx *ctx, const char *descr,
     char *body;
     ehem_rc rc;
 
-    /* Body {descr, offset, limit} in that order. */
     body_obj = ehem_json_new_object();
     if (body_obj == NULL) {
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
     if (!ehem_json_add_string(body_obj, "descr", descr) ||
         !ehem_json_add_int64(body_obj, "offset", (int64_t)offset) ||
-        !ehem_json_add_int64(body_obj, "limit", (int64_t)limit)) {
+        !ehem_json_add_int64(body_obj, "limit", (int64_t)limit) ||
+        (params->type != NULL &&
+         !ehem_json_add_string(body_obj, "type", params->type)) ||
+        (params->mode != NULL &&
+         !ehem_json_add_string(body_obj, "mode", params->mode)) ||
+        (params->with_pubkey != 0 &&
+         !ehem_json_add_bool(body_obj, "return_pubkey", true))) {
         ehem_json_free(body_obj);
         return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
     }
@@ -1232,14 +1347,16 @@ ehem_rc ehem_key_search(ehem_ctx *ctx, const ehem_key_search_params *params,
     if (rc != EHEM_OK) {
         return ehem_ctx_fail(ctx, rc, 0, NULL, "out of memory");
     }
-    rc = search_one_page(ctx, descr, offset, limit, out);
+    rc = search_one_page(ctx, params, descr, offset, limit, out);
     free(descr);
     return rc;
 }
 
 /* implements: REQ-KEY-002 (the walk advances by the entries and ends on a page
  * without entries or offset >= total, never on "fewer than requested";
- * merged: total / deleted / invalid latest, listed = slots = entries) */
+ * merged: total / deleted / invalid latest, listed = slots = entries),
+ * REQ-KEY-011 (the filters ride on every page; a PQC-cut page — 3 ML-KEM /
+ * ML-DSA matches with public keys — continues at offset + 3) */
 ehem_rc ehem_key_search_all(ehem_ctx *ctx, const ehem_key_search_params *params,
                             ehem_key_page **out)
 {
@@ -1279,7 +1396,8 @@ ehem_rc ehem_key_search_all(ehem_ctx *ctx, const ehem_key_search_params *params,
         ehem_key_page *page = NULL;
         size_t listed;
 
-        rc = search_one_page(ctx, descr, offset, KEYMGMT_WALK_PAGE, &page);
+        rc = search_one_page(ctx, params, descr, offset, KEYMGMT_WALK_PAGE,
+                             &page);
         if (rc != EHEM_OK) {
             free(descr);
             ehem_key_page_free(acc);
@@ -1327,8 +1445,11 @@ ehem_rc ehem_key_search_all(ehem_ctx *ctx, const ehem_key_search_params *params,
  * KeyObject 11218-11225) — into caller-owned details. `type` is required;
  * everything else is optional (absent → NULL / 0; an undecodable base64 field
  * reads as absent, decode_opt_b64). At most one of pubkey / der is present.
+ * The create / derive reply record (new_key_reply, only when it has a `type`;
+ * its `kid` member is ignored here) is parsed by the same function.
  *
- * implements: REQ-KEY-003 (the get record: label and created stored)
+ * implements: REQ-KEY-003 (the get record: label and created stored),
+ * REQ-KEY-012 (the same parser for the create / derive record)
  */
 static ehem_rc parse_key_details(ehem_ctx *ctx, const ehem_json *root,
                                  ehem_key_details **out)

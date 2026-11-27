@@ -24,7 +24,12 @@
  *           - refusals: an HPKE-only parent → DEVICE / 406, a target
  *             MLKEM768 → ARG / 400, a peerless non-HMAC parent → 406;
  *           PROBE: the exact "keymgmt:derive" scope is ACCEPTED (200)
- *           alongside the SDK's "keymgmt:gen")
+ *           alongside the SDK's "keymgmt:gen"),
+ *           REQ-KEY-012 (the derive reply's record: a CURVE25519 derive with
+ *           record_out and return_pubkey → its pubkey equals ehem_key_get's
+ *           (and X25519(HKDF output, 9)), its type carries no ATT and equals
+ *           get's; a SHA2-256 derive's record type is the bare "SHA2-256",
+ *           no pubkey)
  *
  * Links the STATIC lib + internal headers (ehem_test_support) for the crypto
  * shim (X25519, HMAC-SHA256, the RNG), crypto_ref (HKDF-SHA512, SHA-1 — the
@@ -101,7 +106,7 @@ static void create_key(dv_state *s, const char *type, const char *mode,
     p.type = type;
     p.label = label;
     p.mode = mode;
-    assert_int_equal(ehem_key_create(s->ctx, &p, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 }
 
@@ -209,7 +214,21 @@ static ehem_key_derive_params derive_params(const char *parent,
 static void derive_ok(dv_state *s, const ehem_key_derive_params *p,
                       char kid[EHEM_KID_HEX_SIZE])
 {
-    ehem_rc rc = ehem_key_derive(s->ctx, p, kid);
+    ehem_rc rc = ehem_key_derive(s->ctx, p, kid, NULL);
+    if (rc != EHEM_OK) {
+        printf("derive %s failed: rc=%s http=%ld detail=%s\n", p->type,
+               ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status,
+               ehem_last_error(s->ctx)->message);
+    }
+    assert_int_equal(rc, EHEM_OK);
+    ehem_test_track(&s->reg, kid);
+}
+
+/* derive_ok with a record_out. */
+static void derive_ok_rec(dv_state *s, const ehem_key_derive_params *p,
+                          char kid[EHEM_KID_HEX_SIZE], ehem_key_details **rec)
+{
+    ehem_rc rc = ehem_key_derive(s->ctx, p, kid, rec);
     if (rc != EHEM_OK) {
         printf("derive %s failed: rc=%s http=%ld detail=%s\n", p->type,
                ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status,
@@ -225,7 +244,7 @@ static void derive_refused(dv_state *s, const ehem_key_derive_params *p,
                            ehem_rc want, long http, const char *what)
 {
     char kid[EHEM_KID_HEX_SIZE] = {0};
-    ehem_rc rc = ehem_key_derive(s->ctx, p, kid);
+    ehem_rc rc = ehem_key_derive(s->ctx, p, kid, NULL);
     printf("[probe] %s: rc=%s http=%ld\n", what, ehem_rc_str(rc),
            ehem_last_error(s->ctx)->http_status);
     if (rc == EHEM_OK) {
@@ -693,6 +712,95 @@ static void test_exact_derive_scope_probe(void **state)
     ehem_zeroize(priv, sizeof priv);
 }
 
+/* -------------------------------------------------------------------------- */
+/* The derive reply record (record_out, return_pubkey)                        */
+/* -------------------------------------------------------------------------- */
+
+static void test_derive_record_out(void **state)
+{
+    dv_state *s = *state;
+    char parent[EHEM_KID_HEX_SIZE], kid[EHEM_KID_HEX_SIZE];
+    char kid_sym[EHEM_KID_HEX_SIZE];
+    char label[32];
+    uint8_t priv[EHEM_X25519_KEYSIZE], pub[EHEM_X25519_KEYSIZE];
+    uint8_t z[EHEM_X25519_KEYSIZE];
+    uint8_t okm[EHEM_X25519_KEYSIZE], want_pub[EHEM_X25519_KEYSIZE];
+    ehem_key_details *rec = NULL;
+    ehem_key_details *d = NULL;
+    ehem_key_type_info ti;
+    ehem_key_derive_params p;
+    ehem_rc rc;
+
+    create_key(s, "CURVE25519", NULL, parent);
+    local_keypair(priv, pub);
+    local_z(s, parent, priv, z);
+
+    /* CURVE25519 target with return_pubkey: the record's public key is the
+     * derived key's, equal to get's. */
+    p = derive_params(parent, "CURVE25519", label);
+    p.pubkey = pub;
+    p.pubkey_len = sizeof pub;
+    p.return_pubkey = 1;
+    rc = ehem_key_derive(s->ctx, &p, kid, &rec);
+    if (rc != EHEM_OK) {
+        printf("derive CURVE25519 with record_out failed: rc=%s http=%ld "
+               "detail=%s\n", ehem_rc_str(rc),
+               ehem_last_error(s->ctx)->http_status,
+               ehem_last_error(s->ctx)->message);
+    }
+    assert_int_equal(rc, EHEM_OK);
+    ehem_test_track(&s->reg, kid);
+    if (rec == NULL) {
+        fail_msg("%s", "derive CURVE25519: no record (kid-only reply)");
+    }
+    assert_int_equal(ehem_key_get(s->ctx, kid, &d), EHEM_OK);
+    printf("[probe] derive record: type \"%s\" (get \"%s\"), label %s, "
+           "pubkey %u B\n", rec->type, d->type,
+           rec->label != NULL ? rec->label : "(none)",
+           (unsigned)rec->pubkey_len);
+    assert_string_equal(rec->type, d->type);
+    assert_int_equal(ehem_key_type_parse(rec->type, &ti), EHEM_OK);
+    assert_int_equal(ti.family, EHEM_KEY_FAMILY_CURVE25519);
+    assert_true((ti.roles & EHEM_KEY_ROLE_ATT) == 0);     /* never ATT */
+    assert_non_null(rec->label);
+    assert_string_equal(rec->label, label);
+    assert_int_equal(rec->created, d->created);
+    assert_int_equal(rec->updated, d->updated);
+    assert_non_null(rec->pubkey);
+    assert_int_equal((int)rec->pubkey_len, EHEM_X25519_KEYSIZE);
+    assert_non_null(d->pubkey);
+    assert_memory_equal(rec->pubkey, d->pubkey, EHEM_X25519_KEYSIZE);
+    if (local_okm(z, sizeof z, NULL, 0, "CURVE25519", okm, sizeof okm) == 0) {
+        assert_int_equal(ehem_x25519_keypair_from_seed(okm, NULL, want_pub),
+                         EHEM_OK);
+        assert_memory_equal(rec->pubkey, want_pub, sizeof want_pub);
+        printf("[probe] derive record pubkey == X25519(local HKDF output, 9) "
+               "— MATCHES\n");
+    }
+    ehem_key_details_free(d);
+    d = NULL;
+    ehem_key_details_free(rec);
+    rec = NULL;
+
+    /* SHA2-256 target: the bare type, no public key (none requested). */
+    p = derive_params(parent, "SHA2-256", label);
+    p.pubkey = pub;
+    p.pubkey_len = sizeof pub;
+    derive_ok_rec(s, &p, kid_sym, &rec);
+    if (rec == NULL) {
+        fail_msg("%s", "derive SHA2-256: no record (kid-only reply)");
+    }
+    printf("[probe] derive record: SHA2-256 target type \"%s\"\n", rec->type);
+    assert_string_equal(rec->type, "SHA2-256");
+    assert_null(rec->pubkey);
+    assert_int_equal((int)rec->pubkey_len, 0);
+    ehem_key_details_free(rec);
+
+    ehem_zeroize(priv, sizeof priv);
+    ehem_zeroize(z, sizeof z);
+    ehem_zeroize(okm, sizeof okm);
+}
+
 int main(void)
 {
     ehem_require_test_url();
@@ -710,6 +818,7 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_secp_targets_determinism, setup, teardown),
         cmocka_unit_test_setup_teardown(test_derive_refusals, setup, teardown),
         cmocka_unit_test_setup_teardown(test_exact_derive_scope_probe, setup, teardown),
+        cmocka_unit_test_setup_teardown(test_derive_record_out, setup, teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

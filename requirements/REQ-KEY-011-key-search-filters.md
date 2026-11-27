@@ -64,30 +64,83 @@ separate obligation from the pattern search itself (REQ-KEY-002, atomic
 rule); both use the one params struct of decision D16.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport): byte-exact bodies — `type` only, `mode` only,
+- [x] Unit (fake transport): byte-exact bodies — `type` only, `mode` only,
       `with_pubkey` only, all three, and none (equal to REQ-KEY-002's
       body); a NULL `type` / `mode` and a zero `with_pubkey` add no member.
-- [ ] Unit: matched entries with `pubkey` decode to the expected bytes,
+      — 2026-11-27 (STEP-M14-240): tests/unit/test_keymgmt.c
+      `test_search_type_mode_body` — none → exactly
+      `{"descr":"^RVhUQUlE","offset":0,"limit":10}`; `,"type":"SECP256R1"}`
+      only; `,"mode":"ECDH,ExDSA"}` only; `with_pubkey` 7 →
+      `,"return_pubkey":true}` only; all three (a suffix pattern) →
+      `…,"type":"MLDSA65","mode":"ECDH_RAW","return_pubkey":true}`;
+      verbatim, no allowlist: `GENERIC_DER` + an empty mode and
+      `SECP999R9` + `ecdh` sent as given; `ehem_key_search_all` carries the
+      filter on both pages (offsets 0 and 2). Mutation (the `type` member
+      dropped; `return_pubkey` never sent): the test fails.
+- [x] Unit: matched entries with `pubkey` decode to the expected bytes,
       entries without one have NULL / 0, an undecodable base64 `pubkey`
       gives NULL / 0 for that entry while the page parses (`EHEM_OK`, the
       tolerant rule of REQ-KEY-010); a search-all whose first page returns 3
       ML-DSA entries against a limit of 10 continues to the next page.
-- [ ] Unit: a device 400 for an unknown `type` or `mode` → `EHEM_ERR_ARG`
+      — 2026-11-27 (STEP-M14-240): test_keymgmt `test_search_pubkey_decode`
+      (`with_pubkey`: a 49-byte P-384 point and a 56-byte X448 key
+      byte-exact, an AES256 match NULL / 0, an undecodable `"@@@@"` NULL / 0
+      with the page `EHEM_OK`; `ehem_key_search_all` over a first page of 3
+      ML-DSA-44 / -65 / -87 matches (1312 / 1952 / 2592 B) against the walk's
+      10 → the next body at offset 3, then offset 5, ending on the empty
+      page: 5 entries, every public key byte-exact). ASan / LSan green.
+- [x] Unit: a device 400 for an unknown `type` or `mode` → `EHEM_ERR_ARG`
       with http_status 400.
-- [ ] Live on the virtual HEM (`EHEMTEST` keys with one run-unique descr
+      — 2026-11-27 (STEP-M14-240): test_keymgmt `test_search_filter_device_400`
+      (an empty-bodied 400 for type `NOT_A_TYPE` and mode `SIGN` through
+      `ehem_key_search`, and for type `GENERIC_DER` through
+      `ehem_key_search_all` → ARG, http_status 400, the page NULL).
+- [x] Live on the virtual HEM (`EHEMTEST` keys with one run-unique descr
       prefix: SECP256R1 mode `ECDH,ExDSA`, SECP256R1 mode `ExDSA`, ED25519,
       CURVE25519 mode `ECDH_RAW`; cleanup per REQ-TEST-003): the prefix
       search with `type` `SECP256R1` finds both P-256 keys; with `mode`
       `ECDH` the P-256 `ECDH,ExDSA` key and the CURVE25519 key; with `mode`
       `ECDH_RAW` only the CURVE25519 key; with `type` `SECP256R1` and `mode`
       `ExDSA` both P-256 keys; with `type` `ED448` none (an empty page).
-- [ ] Live: `type` `GENERIC_DER` → `EHEM_ERR_ARG` with http_status 400.
+      — 2026-11-27 (STEP-M14-240), `v1.3.1-sim`, alone under the hem.lock
+      (wolfSSL 20:56-20:57Z, OpenSSL 21:00Z) and in both full runs:
+      tests/integration/test_keymgmt_search_live.c `test_search_filters` —
+      those four keys plus a CURVE25519 mode `HPKE` key under one run-unique
+      descr prefix: no filter → all 5; `type` SECP256R1 → exactly the two
+      P-256 keys; `mode` `ECDH` → exactly the `ECDH,ExDSA` P-256 key and the
+      `ECDH_RAW` CURVE25519 key (not ED25519, not the HPKE key); `mode`
+      `ECDH_RAW` → only the raw key; `mode` `HPKE` → only the HPKE key;
+      `type` SECP256R1 + `mode` `ExDSA` → both P-256 keys; `type` ED448 →
+      `EHEM_OK`, an empty page; teardown cleanup.
+- [x] Live: `type` `GENERIC_DER` → `EHEM_ERR_ARG` with http_status 400.
+      — 2026-11-27 (STEP-M14-240), `v1.3.1-sim`, both builds:
+      `test_search_filters` — `type` `GENERIC_DER` → ARG / 400, the page
+      NULL; also `mode` `SIGN` → ARG / 400.
 - [ ] Live, policy `pubkey_in_search` off (the virtual HEM of 2026-11-26):
       `with_pubkey` returns the same matches with no `pubkey`; the policy
       value read with `ehem_system_config` is recorded.
-- [ ] Live on a module initialised with `EHEM_POLICY_PUBKEY_IN_SEARCH`
+      — 2026-11-27 (STEP-M14-240): OPEN — the hosted virtual HEM has
+      reported policy 0x7 (`pubkey_in_search` on) since the lead's wipe and
+      re-initialisation of 17:19Z, so the off branch cannot run on it, and
+      no wipe / re-initialisation is allowed in this run (L14).
+      `test_search_filters` reads the policy (`EHEM_POLICY_PUBKEY_IN_SEARCH`),
+      prints it and takes the off branch by itself on a module without it
+      (the same five matches with every pubkey NULL / 0; a page of 15 over
+      four ML-DSA-44 matches lists all four): the STEP-M14-280 playground
+      module (policy `[]`) or the physical device — carried to STEP-M14-310
+      by the lead.
+- [x] Live on a module initialised with `EHEM_POLICY_PUBKEY_IN_SEARCH`
       (REQ-AUTH-011 — the virtual HEM re-initialised with the user's grant,
       the self-hosted module of STEP-M14-280, or the physical device at
       STEP-M14-310): each asymmetric match carries a `pubkey` byte-identical
       to its `ehem_key_get` pubkey. Until such a module is available this
       criterion stays open and the reason is recorded here.
+      — 2026-11-27 (STEP-M14-240), the hosted virtual HEM re-initialised by
+      the lead at 17:19Z with policy 0x7 (`ehem_system_config` `has_policy`
+      1, `pubkey_in_search` ON, printed by the test), both builds, alone and
+      in both full runs: `test_search_filters` with `with_pubkey` → the same
+      five matches, each `pubkey` byte-identical to its `ehem_key_get`
+      pubkey (the two P-256 points, the Ed25519 key, the `ECDH_RAW` and the
+      HPKE-only X25519 keys); and four ML-DSA-44 matches under a second
+      prefix: one page of 15 → 3 entries (the PQC cut met live), the
+      `ehem_key_search_all` walk → all four, each with its 1312-byte key.

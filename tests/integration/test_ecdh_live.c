@@ -101,7 +101,7 @@ static void create_key(ecdh_state *s, const char *type, const char *mode,
     p.type = type;
     p.label = label;
     p.mode = mode;
-    if (ehem_key_create(s->ctx, &p, kid) != EHEM_OK) {
+    if (ehem_key_create(s->ctx, &p, kid, NULL) != EHEM_OK) {
         fail_msg("create %s mode %s: %s (http %ld)", type,
                  mode != NULL ? mode : "(none)",
                  ehem_last_error(s->ctx)->message,

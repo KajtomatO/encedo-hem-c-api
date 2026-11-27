@@ -142,7 +142,7 @@ static void test_get_and_scope_probe(void **state)
     p.descr = descr;
     p.descr_len = sizeof descr;
 
-    rc = ehem_key_create(s->ctx, &p, kid);
+    rc = ehem_key_create(s->ctx, &p, kid, NULL);
     if (rc != EHEM_OK) {
         fail_msg("ehem_key_create failed: %s (%s)",
                  ehem_rc_str(rc), ehem_last_error(s->ctx)->message);

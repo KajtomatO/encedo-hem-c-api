@@ -85,7 +85,7 @@ static void create_key(xwing_state *s, const char *type, const char *mode,
     p.type = type;
     p.label = label;
     p.mode = mode;
-    assert_int_equal(ehem_key_create(s->ctx, &p, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 }
 

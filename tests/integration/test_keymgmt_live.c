@@ -110,7 +110,7 @@ static void test_list_all_population(void **state)
         ehem_test_label(label, sizeof label);
         p.type = "AES256";
         p.label = label;
-        rc = ehem_key_create(s->ctx, &p, kid);
+        rc = ehem_key_create(s->ctx, &p, kid, NULL);
         if (rc != EHEM_OK) {
             fail_msg("ehem_key_create failed: %s (%s)",
                      ehem_rc_str(rc), ehem_last_error(s->ctx)->message);

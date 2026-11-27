@@ -100,7 +100,7 @@ static void create_key(sign_state *s, const char *type, const char *mode,
     p.label = label;
     p.mode = mode;
 
-    rc = ehem_key_create(s->ctx, &p, kid);
+    rc = ehem_key_create(s->ctx, &p, kid, NULL);
     if (rc != EHEM_OK) {
         fail_msg("create %s failed: %s (%s)", type, ehem_rc_str(rc),
                  ehem_last_error(s->ctx)->message);

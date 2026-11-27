@@ -76,6 +76,10 @@ that acts on it.
 | 2026-11-27 | `GET /api/keymgmt/get/{kid}` — the record shape and scopes | 437, 4546-4612, 4563-4566, 11218-11312 | the list-style record `created, type (flag set), label, descr, updated, pubkey \| der`, no `kid`; `PKEY,GENERIC_DER` returns only the compressed EC point as `pubkey`, `CERT,GENERIC_DER` only `der`; scopes `keymgmt:get`, `keymgmt:gen` or `keymgmt:use:<kid>`; unknown KID → 404 | `v1.3.1-sim` (`test_keymgmt_get_live`): a created ED25519 key with a 4-byte descr → `ATT,PKEY,ExDSA,ED25519`, the label, the descr, `created` / `updated` equal to its list entry's, a 32-byte `pubkey`, no `der`; the module's `ATT,PKEY,GENERIC_DER` record (the TLS key) → a 33-byte `pubkey` starting `0x02`, no `der`; its `CERT,GENERIC_DER` record → a 643-byte `der` starting `0x30`, no `pubkey`; `keymgmt:get` and `keymgmt:gen` bearers → 200 with the same record; an unknown KID → 404 | pending | Matches the OAS (baseline root cause 8 closed). `ehem_key_details` gains `label` and `created`; the header documents the material per record kind (REQ-KEY-003). |
 | 2026-11-27 | `GET /api/keymgmt/list*` — the envelope counters | 4149-4152, 11332-11362 | `{offset, deleted, invalid, total, listed, list}`; `listed` = page slots (entries + CRC-failed records); next page at `offset + listed` until `offset + listed >= total` | `v1.3.1-sim` (`test_keymgmt_live`, 11 records — 9 `EHEMTEST` AES keys + the 2 system records, 2 walk pages): all six fields present on every page; merged `total` 11 = `listed` 11 = `slots` 11, `invalid` 0, every created kid exactly once; `deleted` 1221 at that run, 1298 after the keygen matrix, 1301 after the failure-injection run (baseline N8: the deleted-record counter grows with every suite run) | pending | Matches the OAS. The walk advances by the wire `listed` (`ehem_key_page.slots`) and the page carries `deleted` / `invalid` (REQ-KEY-001 rev 4). No CRC-failed record exists on the module, so the slot rule (an unreadable record counted in `listed` / `invalid`, absent from `list`) is unit-proven only; the defrag (STEP-M14-250) is the remedy for the counter growth. |
 | 2026-11-27 | `POST /api/keymgmt/search` — no match, `total`, the pattern bound | 4424, 4431, 4450-4453, 11422-11452 | no match → 200 with an empty list (404 only for a route mismatch); `total` = every valid record in the storage, not the matches; the decoded pattern 1..128 B | `v1.3.1-sim` (`test_keymgmt_search_live`): a no-match prefix search → 200, empty list, `total` 4 (the storage); a prefix search with one match → `listed` 1, `total` 4; a 128-byte descr found by its whole 128 bytes as a `^` prefix and as a `$` suffix pattern | pending | Matches the OAS. The 1.x 404 → empty-page remap is removed (a search 404 → `EHEM_ERR_NOT_FOUND`); `pattern_len` 0 / > 128 and `offset` / `limit` > 65535 are refused locally (REQ-KEY-002 rev 2). |
+| 2026-11-27 | `GET /api/keymgmt/list/{offset}/{limit}/pubkey` (new in 1.3.0, DEV-447) — public keys in the list, the policy, the PQC page cut | 380-384, 403-404, 4331-4409, 11296-11308 | every asymmetric record with a stored public part carries `pubkey` (the `KeyObject.pubkey` format), `GENERIC_DER` and symmetric records never; honoured only with the policy `pubkey_in_list` (without it the segment is accepted and ignored); a page ends after 3 ML-KEM / ML-DSA public keys (`listed` < `limit`) — continue at `offset + listed` | `v1.3.1-sim`, policy 0x7 (`pubkey_in_list` on since the lead's 17:19Z re-initialisation) (`test_keymgmt_list_pubkey_live`, both backends): served; the listed public keys of a created ED25519 (32 B), SECP256R1 (33 B) and four MLKEM768 keys (1184 B) are byte-identical to `ehem_key_get`'s; the AES256 key and the module's two `GENERIC_DER` system records list none; `/list/0/15/pubkey` over 9 records answered 8 entries (`listed` 8, `total` 9) holding exactly 3 ML-KEM public keys, the third the page's last entry — the cut; with 12 more `EHEMTEST` AES128 records created ahead of the test's keys (a scratch variant of the test), `/list/6/15/pubkey` over 21 records answered 14 entries (`listed` 14, `total` 21), the walk's entries 6-19, ending on the third ML-KEM key — the cut at a non-zero offset; the `/pubkey` walk listed exactly the plain walk's kids (9, and 21 with the padding) — as the OAS. The policy-off leg ("accepted and ignored") is not observable on this module | pending (STEP-M14-310; the policy-off leg also on the STEP-M14-280 playground module, policy `[]`) | Matches the OAS. `EHEM_KEY_LIST_PUBKEY` sends `/list/{offset}/{limit or 15}/pubkey`, entries decode `pubkey` tolerantly, and the walk advances by the wire `listed`, so the cut loses nothing (REQ-KEY-010). |
+| 2026-11-27 | `POST /api/keymgmt/search` — the `type` / `mode` filters (DEV-420, DEV-503, DEV-520) | 472-474, 4427-4433, 4508-4517, 11453-11466 | `type` = the exact subtype (`GENERIC_DER` → 400, an unknown name → 400); `mode` = every listed flag set on the record (`ECDH` also matches `ECDH,ExDSA` and `ECDH_RAW` keys, `ECDH_RAW` only raw keys, `HPKE` HPKE keys), one of six literals, else 400; both combine; a filter that fits nothing → an empty page | `v1.3.1-sim` (`test_keymgmt_search_live`, both backends; five `EHEMTEST` keys under one run-unique descr prefix — SECP256R1 `ECDH,ExDSA`, SECP256R1 `ExDSA`, ED25519, CURVE25519 `ECDH_RAW`, CURVE25519 `HPKE`): `type` SECP256R1 → both P-256 keys; `mode` `ECDH` → the `ECDH,ExDSA` P-256 key and the `ECDH_RAW` key (not ED25519, not the HPKE key); `mode` `ECDH_RAW` → the raw key only; `mode` `HPKE` → the HPKE key only; `type` SECP256R1 + `mode` `ExDSA` → both P-256 keys; `type` ED448 → 200, an empty list; `type` `GENERIC_DER` → 400; `mode` `SIGN` → 400 — as the OAS | pending | Matches the OAS. `type` / `mode` are sent verbatim when set (no SDK allowlist; the 400 → `EHEM_ERR_ARG`, http_status 400) (REQ-KEY-011). |
+| 2026-11-27 | `POST /api/keymgmt/search` `return_pubkey` (DEV-447) and the PQC page cut in search | 380-384, 4455-4460, 11467-11473 | `return_pubkey: true` adds `pubkey` to asymmetric matches only with the policy `pubkey_in_search` and a token, silently ignored otherwise; never for `GENERIC_DER`; with public keys a page ends after 3 ML-KEM / ML-DSA matches | `v1.3.1-sim`, policy 0x7 (`pubkey_in_search` on): each of the five filter keys' `pubkey` equals its `ehem_key_get` pubkey (the HPKE-only X25519 key included); four ML-DSA-44 matches under a second prefix: one page of 15 with `return_pubkey` → 3 entries (the cut), the walk by entries → all four, each with its 1312-byte key — as the OAS. The policy-off leg is not observable on this module | pending (STEP-M14-310; policy off on the STEP-M14-280 playground module) | Matches the OAS. `with_pubkey` sends `"return_pubkey": true`; `ehem_key_search_all` advances by the entries and ends only on an empty page (REQ-KEY-011, REQ-KEY-002). |
+| 2026-11-27 | `POST /api/keymgmt/create` / `derive` reply — the stored record (DEV-435) and `return_pubkey` (DEV-421; baseline N7) | 4735-4740, 4822-4838, 5225-5239, 11388-11395, 11504-11507, 11637-11640 | `kid` always, then the record read back from flash (`created`, `type`, `label`, `descr`, `updated`), `pubkey` only with `return_pubkey: true`; the kid only when the read-back failed (the key is stored) | `v1.3.1-sim` (`test_keymgmt_mutate_live`, `test_derive_live`, both backends): an ED25519 create with `return_pubkey` → `type` `ATT,PKEY,ExDSA,ED25519`, label, the 6-byte descr, `created` / `updated` and the 32-byte `pubkey` equal to `ehem_key_get`'s; AES256 with `return_pubkey` → the record without `pubkey`; SECP256R1 without it → no `pubkey`; a CURVE25519 derive with `return_pubkey` → `type` `PKEY,ECDH,CURVE25519` (no `ATT`) and a `pubkey` equal to get's and to X25519(the local HKDF output, 9); a SHA2-256 derive → `type` the bare `SHA2-256`. The kid-only fallback is not reproducible on demand (unit tests only) — as the OAS | pending | Matches the OAS. `record_out` returns the record as an `ehem_key_details` (NULL for a kid-only reply), `kid_out` first; `return_pubkey` without `record_out` is refused locally (REQ-KEY-012). |
 | 2026-11-27 | `POST /api/keymgmt/create` — modes, `SHA1`, limits, the reserved `EXTAID` | 481-483, 4742-4768, 11227-11241, 11397-11415 | SECP* without a mode → no usage flag; `ECDH_RAW` = `ECDH` + the raw flag; `HPKE` alone for P-256/384/521, X25519/X448, ML-KEM (other types 400); `SHA1` = the OTP seed (`ATT,SHA1`); label 1..64 printable, descr ≤ 128 B; a descr starting `EXTAID` → 400 | `v1.3.1-sim` (`test_keymgmt_mutate_live`): SECP256R1 without a mode → `ATT,PKEY,SECP256R1`; with `ECDH_RAW` → `ATT,PKEY,ECDH,ECDH_RAW,SECP256R1`; CURVE25519 with `HPKE` → `ATT,PKEY,HPKE,CURVE25519`; `SHA1` → `ATT,SHA1`; ED25519 with `HPKE` → 400, nothing stored; a 64-character label and a 128-byte descr round-trip unchanged through list and get; a create body with an `EXTAID…` descr (sent through the internal request path) → 400, no new record | pending | Matches the OAS (baseline N5: `ECDH_RAW` works through the pass-through). Labels / descrs and `EXTAID` are checked client-side (`EHEM_KEY_LABEL_MAX` 64, `EHEM_KEY_DESCR_MAX` 128; REQ-KEY-005 rev 3); modes stay a pass-through. |
 | 2026-11-27 | create vocabulary — the 24 type strings (list = get) | 11227-11280, 11417-11420 | flag order `ATT,PKEY,ECDH,ECDH_RAW,ExDSA,CERT,PQC,HPKE` + the name | `v1.3.1-sim` (`test_keygen_matrix_live`, 24 rows): `ATT,PKEY,ECDH,ExDSA,SECP256R1` / `…SECP384R1` / `…SECP521R1` / `…SECP256K1` (mode `ECDH,ExDSA`), `ATT,PKEY,ExDSA,ED25519`, `ATT,PKEY,ExDSA,ED448`, `ATT,PKEY,ECDH,CURVE25519`, `ATT,PKEY,ECDH,CURVE448`, `ATT,SHA2-256` / `-384` / `-512`, `ATT,SHA3-256` / `-384` / `-512`, `ATT,SHA1`, `ATT,AES128` / `192` / `256`, `ATT,PKEY,PQC,MLKEM512` / `768` / `1024`, `ATT,PKEY,PQC,MLDSA44` / `65` / `87`; get's `type` equal to list's for every row | pending | Matches the OAS; the classifier knows `SHA1` (`EHEM_KEY_FAMILY_HMAC_SHA1`), `ECDH_RAW` / `HPKE` (mode bits) and `PQC` (a role bit) (REQ-KEY-006 rev 2). |
 | 2026-11-27 | `POST /api/keymgmt/import` — dedup, key checks, modes, PQC keys | 474, 565-569, 5016-5040, 5091-5092, 5114-5118 | the same KID already stored → 409; X25519 u = 0 / 1 → 400; `HPKE` / `ECDH_RAW` modes → 400; ED25519 takes `ECDH`; ML-KEM / ML-DSA keys decoded (exact lengths); no `ATT` / `PKEY` on an imported key; the OAS says nothing on importing material whose record was deleted | `v1.3.1-sim` (`test_update_import_live`): a duplicate X25519 import → 409; u = 0 and u = 1 → 400; SECP256R1 with `ECDH_RAW` → 400; SECP256R1 with `ECDH,ExDSA` lists as `ECDH,ExDSA,SECP256R1`, ED25519 without a mode as `ExDSA,ED25519`, ED25519 with `ECDH` as `ECDH,ExDSA,ED25519`; ML-KEM-768 and ML-DSA-44 public keys made on the module, read, the pair deleted, then imported → 200, get type `PQC,MLKEM768` / `PQC,MLDSA44`, readback byte-identical (1184 / 1312 B); an arbitrary 800-byte MLKEM512 key → 400 (1.2.2 stored it). **Dedup across a delete:** none — the fixed P-256 point and RFC 8032 Ed25519 key, imported and deleted by every earlier suite run, imported again with 200, and so did the public half of a just-deleted generated pair | pending | Matches the OAS; the duplicate maps to `EHEM_ERR_STATE` (baseline N6 / REQ-API-013), the SDK caps `pubkey_len` at `EHEM_KEY_PUBKEY_MAX` 2592 (REQ-KEY-008 rev 5). The test keeps random import material (a time-only seed made two runs within one second collide with 409). |
@@ -1023,6 +1027,69 @@ the same-commit comparison run (under the lock).
   step's runs) its two system records, no `EHEMTEST` key (`deleted` 1368,
   N8). The local module was stopped (`compose down`) at the end, the images
   kept.
+
+## Run 2026-11-27 (STEP-M14-240, keymgmt extras: list / search public keys, the search filters, the create / derive record)
+
+The same module (`Encedo nGINE FW v1.3.1-sim`, policy 0x7 since the lead's
+17:19Z re-initialisation — `pubkey_in_list` and `pubkey_in_search` on),
+every run under the hem.lock with the VIRTUAL_* credentials mapped; raw
+logs in the developer's scratch space. The bindings add
+`EHEM_KEY_LIST_PUBKEY` (`/list/{offset}/{limit or 15}/pubkey`, entry
+`pubkey`), the search `type` / `mode` / `with_pubkey` filters and the
+create / derive `record_out` + `return_pubkey`. The new
+`test_keymgmt_list_pubkey_live` and the new `test_search_filters` of
+`test_keymgmt_search_live` read the policy with `ehem_system_config`,
+print it and assert the branch the module is in (here: policy on). The
+new create / derive record functions of `test_keymgmt_mutate_live` and
+`test_derive_live` do not depend on the policy (the create / derive
+`return_pubkey` is not policy-gated, OAS 4822-4838, 5225-5239) and do
+not read it.
+
+- **Alone, under the lock, both backends** (wolfSSL 5.6.6 20:56-20:59Z,
+  OpenSSL 3.0.13 20:59-21:02Z): `test_keymgmt_list_pubkey_live` 1 / 1,
+  `test_keymgmt_search_live` 2 / 2, `test_keymgmt_mutate_live` 5 / 5,
+  `test_derive_live` 9 / 9 — the four rows above. The module's two system
+  records list as `ATT,PKEY,GENERIC_DER` and `CERT,GENERIC_DER`, neither
+  with a public key on the `/pubkey` form.
+- **After the review fix** (the single-page cut check of
+  `test_keymgmt_list_pubkey_live` takes its offset from the `/pubkey`
+  walk instead of assuming offset 0): the binary alone, 1 / 1 on wolfSSL
+  (21:55Z) and OpenSSL (22:11Z), the page at offset 0 here (8 entries);
+  a scratch variant with 12 `EHEMTEST` AES128 records created ahead of
+  the test's keys (21:57Z) → `/list/6/15/pubkey`, 14 entries of 21 ending
+  on the third ML-KEM key, while the old offset-0 page held 15 records
+  and no PQC key. The device cuts the page wherever the third PQC public
+  key falls, not only at the start of the storage.
+- **`EHEM_TEST_REPEAT=1 ./dev test it --virtual`** (gcc / wolfSSL,
+  21:05:43-21:19:53Z): **26 pass, 1 fail of 27** (the new
+  `test_keymgmt_list_pubkey_live` is the 27th binary): `test_ext_login_live`
+  failed in its tamper leg (`:331` — the authreply with its last signature
+  character flipped answered 200 / `EHEM_OK` in 832 ms where a refusal is
+  401); the known watch item, not this step's (it touches no ExtAuth code):
+  the same binary alone right after, twice (21:33-21:35Z), passed with
+  401 / `EHEM_ERR_AUTH_FAILED` in 1660-1674 ms. The cause is the
+  padding-bit tamper of STEP-M14-285's row (the last character of the
+  43-character HS256 tag carries 2 unused bits the device ignores);
+  STEP-M14-285 fixed the test on `development` after this worktree was
+  cut, so this run still had the old tamper.
+- **`EHEM_TEST_REPEAT=1 ./dev test it --virtual --openssl`** (OpenSSL,
+  21:19:53-21:33:35Z): **27 pass, 0 fail.** Every binary green in the
+  STEP-M14-070 runs is green on this backend; on wolfSSL every one but the
+  flake above.
+- **Not observable here:** the policy-off legs of REQ-KEY-010 / -011 (the
+  `/pubkey` segment and `return_pubkey` accepted and ignored) — this module
+  has the policies on and no wipe / re-initialisation is allowed in this
+  run (L14); the tests take the off branch by themselves on a module
+  without the policy (the STEP-M14-280 playground module, policy `[]`, or
+  the physical device at STEP-M14-310). The create / derive kid-only reply
+  (the device's failed read-back) is not reproducible on demand — unit
+  tests only.
+- **Residue:** a read-only `/pubkey` walk after the runs (21:37Z, and
+  again at 22:11Z after the review-fix runs) held the module's two system
+  records only (`ATT,PKEY,GENERIC_DER`,
+  `CERT,GENERIC_DER`, no public key listed) — no `EHEMTEST` and no `EXTAID`
+  record; `deleted` 1845, then 2051 (N8).
+- No disruptive test, no wipe / init (lead decision L14).
 
 ## Open probes
 

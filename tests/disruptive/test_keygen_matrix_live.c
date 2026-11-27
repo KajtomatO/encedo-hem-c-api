@@ -246,7 +246,7 @@ static void run_row(matrix_state *s, const matrix_row *r)
     p.label = label;
     p.mode = r->mode;
     for (int t = 0; t < MATRIX_RETRIES; t++) {
-        rc = ehem_key_create(s->ctx, &p, kid);
+        rc = ehem_key_create(s->ctx, &p, kid, NULL);
         if (!is_transient(rc)) {
             break;
         }

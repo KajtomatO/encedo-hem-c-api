@@ -213,7 +213,7 @@ static void test_update_roundtrip(void **state)
     cp.label = label1;
     cp.descr = descr1;
     cp.descr_len = sizeof descr1 - 1;
-    assert_int_equal(ehem_key_create(s->ctx, &cp, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &cp, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 
     d = get_rec(s->ctx, kid);
@@ -231,7 +231,7 @@ static void test_update_roundtrip(void **state)
     ehem_test_label(label_later, sizeof label_later);
     cp.type = "AES128";
     cp.label = label_later;
-    assert_int_equal(ehem_key_create(s->ctx, &cp, kid_later), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &cp, kid_later, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid_later);
     list_scan(s->ctx, kid, kid_later, &at0, &at_later0, &deleted0);
     assert_true(at0 >= 0);
@@ -346,7 +346,7 @@ static void test_update_label_required_probe(void **state)
     ehem_test_label(label, sizeof label);
     cp.type = "ED25519";
     cp.label = label;
-    assert_int_equal(ehem_key_create(s->ctx, &cp, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &cp, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
 
     rc = ehem_key_update(s->ctx, kid, NULL, EHEM_KEY_DESCR_SET, descr,
@@ -470,7 +470,7 @@ static void test_import_x25519_ecdh_crosscheck(void **state)
     cp.type = "CURVE25519";
     cp.label = label;
     cp.mode = "ECDH_RAW";
-    assert_int_equal(ehem_key_create(s->ctx, &cp, kid_dev), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &cp, kid_dev, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid_dev);
 
     assert_int_equal(ehem_key_get(s->ctx, kid_dev, &d), EHEM_OK);
@@ -581,7 +581,7 @@ static uint8_t *device_pubkey(ui_state *s, const char *type, size_t *len)
     ehem_test_label(label, sizeof label);
     cp.type = type;
     cp.label = label;
-    assert_int_equal(ehem_key_create(s->ctx, &cp, kid), EHEM_OK);
+    assert_int_equal(ehem_key_create(s->ctx, &cp, kid, NULL), EHEM_OK);
     ehem_test_track(&s->reg, kid);
     assert_int_equal(ehem_key_get(s->ctx, kid, &d), EHEM_OK);
     assert_non_null(d->pubkey);

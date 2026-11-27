@@ -14,6 +14,12 @@
  *           SECP256R1), CURVE25519 with HPKE (ATT,PKEY,HPKE,CURVE25519) and
  *           SHA1 (ATT,SHA1); ED25519 with mode HPKE → EHEM_ERR_ARG /
  *           http_status 400, no key created),
+ *           REQ-KEY-012 (firmware 1.3.x answers create with the stored
+ *           record: an ED25519 create with record_out and return_pubkey →
+ *           type / label / descr / created / updated equal to ehem_key_get's
+ *           and the 32-byte pubkey equal to the get pubkey; an AES256 create
+ *           with return_pubkey → a record without pubkey; without
+ *           return_pubkey → pubkey NULL; record_out NULL still works),
  *           REQ-KEY-004 (delete it → it is gone from the listing; deleting the
  *           same kid again → EHEM_ERR_NOT_FOUND with http_status 404 — fw
  *           1.3.x), REQ-API-013 (a get of the deleted kid → EHEM_ERR_NOT_FOUND,
@@ -142,7 +148,7 @@ static void test_create_list_delete(void **state)
     p.descr_len = sizeof descr;
 
     /* Create. */
-    rc = ehem_key_create(s->ctx, &p, kid);
+    rc = ehem_key_create(s->ctx, &p, kid, NULL);
     if (rc != EHEM_OK) {
         fail_msg("ehem_key_create failed: %s (%s)",
                  ehem_rc_str(rc), ehem_last_error(s->ctx)->message);
@@ -232,7 +238,7 @@ static void test_label_descr_limits_roundtrip(void **state)
     p.label = label;
     p.descr = descr;
     p.descr_len = sizeof descr;
-    rc = ehem_key_create(s->ctx, &p, kid);
+    rc = ehem_key_create(s->ctx, &p, kid, NULL);
     if (rc != EHEM_OK) {
         fail_msg("create with a 64-char label / 128-byte descr: %s (%s)",
                  ehem_rc_str(rc), ehem_last_error(s->ctx)->message);
@@ -289,7 +295,7 @@ static void test_extaid_descr_refused(void **state)
     p.label = label;
     p.descr = descr;
     p.descr_len = sizeof descr;
-    rc = ehem_key_create(s->ctx, &p, kid);
+    rc = ehem_key_create(s->ctx, &p, kid, NULL);
     assert_int_equal(rc, EHEM_ERR_ARG);
     assert_int_equal(ehem_last_error(s->ctx)->http_status, 0);
 
@@ -337,7 +343,7 @@ static void create_type_string(mut_state *s, const char *type, const char *mode,
     p.type = type;
     p.label = label;
     p.mode = mode;
-    rc = ehem_key_create(s->ctx, &p, kid);
+    rc = ehem_key_create(s->ctx, &p, kid, NULL);
     if (rc != EHEM_OK) {
         fail_msg("create %s mode %s: %s (%s)", type, mode ? mode : "(none)",
                  ehem_rc_str(rc), ehem_last_error(s->ctx)->message);
@@ -402,7 +408,7 @@ static void test_create_mode_type_strings(void **state)
     p.type = "ED25519";
     p.label = label;
     p.mode = "HPKE";
-    rc = ehem_key_create(s->ctx, &p, kid);
+    rc = ehem_key_create(s->ctx, &p, kid, NULL);
     printf("[test_keymgmt_mutate_live] create ED25519 mode HPKE: rc=%s "
            "http=%ld\n", ehem_rc_str(rc), ehem_last_error(s->ctx)->http_status);
     if (rc == EHEM_OK) {
@@ -414,6 +420,114 @@ static void test_create_mode_type_strings(void **state)
     assert_no_new_kid(s, before, after);
     ehem_key_page_free(before);
     ehem_key_page_free(after);
+}
+
+/* The record create hands back (firmware 1.3.x, OAS 1.3.1 4822-4838,
+ * 11388-11395) against ehem_key_get of the same kid.
+ * verifies: REQ-KEY-012 */
+static void assert_record_eq_get(mut_state *s, const char *kid,
+                                 const ehem_key_details *rec,
+                                 int expect_pubkey)
+{
+    ehem_key_details *d = NULL;
+
+    assert_non_null(rec);
+    assert_int_equal(ehem_key_get(s->ctx, kid, &d), EHEM_OK);
+    assert_string_equal(rec->type, d->type);
+    assert_non_null(rec->label);
+    assert_string_equal(rec->label, d->label);
+    assert_int_equal((int)rec->descr_len, (int)d->descr_len);
+    if (d->descr_len > 0) {
+        assert_memory_equal(rec->descr, d->descr, d->descr_len);
+    }
+    assert_true(rec->created != 0);
+    assert_int_equal(rec->created, d->created);
+    assert_int_equal(rec->updated, d->updated);
+    assert_null(rec->der);
+    if (expect_pubkey) {
+        assert_non_null(rec->pubkey);
+        assert_non_null(d->pubkey);
+        assert_int_equal((int)rec->pubkey_len, (int)d->pubkey_len);
+        assert_memory_equal(rec->pubkey, d->pubkey, d->pubkey_len);
+    } else {
+        assert_null(rec->pubkey);
+        assert_int_equal((int)rec->pubkey_len, 0);
+    }
+    printf("[test_keymgmt_mutate_live] create record: type \"%s\" label %s "
+           "descr %u B created %lld updated %lld pubkey %u B — equals the get "
+           "record\n", rec->type, rec->label, (unsigned)rec->descr_len,
+           (long long)rec->created, (long long)rec->updated,
+           (unsigned)rec->pubkey_len);
+    ehem_key_details_free(d);
+}
+
+static void test_create_record_out(void **state)
+{
+    mut_state *s = *state;
+    static const uint8_t descr[] = { 0x52, 0x45, 0x43, 0x00, 0xFF, 0x10 };
+    ehem_key_create_params p;
+    char label[32];
+    char kid[EHEM_KID_HEX_SIZE] = {0};
+    ehem_key_details *rec = NULL;
+    ehem_rc rc;
+
+    /* ED25519 with record_out + return_pubkey: the whole record, the
+     * 32-byte public key included. */
+    memset(&p, 0, sizeof p);
+    ehem_test_label(label, sizeof label);
+    p.type = "ED25519";
+    p.label = label;
+    p.descr = descr;
+    p.descr_len = sizeof descr;
+    p.return_pubkey = 1;
+    rc = ehem_key_create(s->ctx, &p, kid, &rec);
+    if (rc != EHEM_OK) {
+        fail_msg("create ED25519 with record_out: %s (%s)", ehem_rc_str(rc),
+                 ehem_last_error(s->ctx)->message);
+    }
+    ehem_test_track(&s->reg, kid);
+    if (rec == NULL) {
+        fail_msg("%s", "create ED25519: no record (kid-only reply) — the "
+                 "device's read-back failed?");
+    }
+    assert_int_equal((int)rec->pubkey_len, 32);
+    assert_record_eq_get(s, kid, rec, 1);
+    ehem_key_details_free(rec);
+    rec = NULL;
+
+    /* AES256 with return_pubkey: a record, no public key (symmetric). */
+    memset(&p, 0, sizeof p);
+    ehem_test_label(label, sizeof label);
+    p.type = "AES256";
+    p.label = label;
+    p.return_pubkey = 1;
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, &rec), EHEM_OK);
+    ehem_test_track(&s->reg, kid);
+    assert_record_eq_get(s, kid, rec, 0);
+    ehem_key_details_free(rec);
+    rec = NULL;
+
+    /* SECP256R1 with record_out but without return_pubkey: no pubkey. */
+    memset(&p, 0, sizeof p);
+    ehem_test_label(label, sizeof label);
+    p.type = "SECP256R1";
+    p.label = label;
+    p.mode = "ExDSA";
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, &rec), EHEM_OK);
+    ehem_test_track(&s->reg, kid);
+    assert_record_eq_get(s, kid, rec, 0);
+    ehem_key_details_free(rec);
+    rec = NULL;
+
+    /* record_out NULL: the kid only, as in 1.x. */
+    memset(&p, 0, sizeof p);
+    ehem_test_label(label, sizeof label);
+    p.type = "ED25519";
+    p.label = label;
+    memset(kid, 0, sizeof kid);
+    assert_int_equal(ehem_key_create(s->ctx, &p, kid, NULL), EHEM_OK);
+    ehem_test_track(&s->reg, kid);
+    assert_int_equal((int)strlen(kid), 32);
 }
 
 int main(void)
@@ -431,6 +545,8 @@ int main(void)
         cmocka_unit_test_setup_teardown(test_extaid_descr_refused, setup,
                                         teardown),
         cmocka_unit_test_setup_teardown(test_create_mode_type_strings, setup,
+                                        teardown),
+        cmocka_unit_test_setup_teardown(test_create_record_out, setup,
                                         teardown),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

@@ -306,14 +306,23 @@ static void test_keymgmt_refusals(void **state)
     char kid[EHEM_KID_HEX_SIZE];
     ehem_key_page *page = NULL;
     ehem_key_details *d = NULL;
+    ehem_key_create_params cp;
 
     (void)state;
     assert_non_null(fake);
     ctx = ctx_with(fake);
+    memset(&cp, 0, sizeof cp);
+    cp.type = "ED25519";
+    cp.label = "k";
+    cp.return_pubkey = 1;
 
     REFUSED(ehem_key_list(ctx, 0, 10, 0, NULL), "keymgmt/list");
     REFUSED(ehem_key_list_all(ctx, 0, NULL), "keymgmt/list");
-    REFUSED(ehem_key_create(ctx, NULL, kid), "keymgmt/create");
+    REFUSED(ehem_key_list(ctx, 0, 10, EHEM_KEY_LIST_PUBKEY << 1, &page),
+            "keymgmt/list");
+    REFUSED(ehem_key_create(ctx, NULL, kid, NULL), "keymgmt/create");
+    /* return_pubkey without a record_out (STEP-M14-240, REQ-KEY-012). */
+    REFUSED(ehem_key_create(ctx, &cp, kid, NULL), "keymgmt/create");
     REFUSED(ehem_key_delete(ctx, NULL), "keymgmt/delete");
     REFUSED(ehem_key_search(ctx, NULL, 0, 10, NULL), "keymgmt/search");
     REFUSED(ehem_key_search_all(ctx, NULL, NULL), "keymgmt/search");

@@ -205,7 +205,7 @@ static void test_defrag_start_live(void **state)
     memset(&kp, 0, sizeof kp);
     kp.type  = "AES256";
     kp.label = label;
-    rc = ehem_key_create(s->ctx, &kp, kid);
+    rc = ehem_key_create(s->ctx, &kp, kid, NULL);
     if (rc != EHEM_OK) {
         fail_msg("ehem_key_create failed: %s (%s)", ehem_rc_str(rc),
                  ehem_last_error(s->ctx)->message);

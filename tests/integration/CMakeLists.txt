@@ -19,7 +19,8 @@ ehem_add_integration_test(test_keymgmt_live SOURCES test_keymgmt_live.c)
 
 # REQ-KEY-004/005, REQ-TEST-003: live create → list → delete round-trip with
 # EHEMTEST key hygiene, the 64 / 128 limits round trip, the 1.3.1 mode / type
-# strings. Exception to the public-API-only rule (like test_keymgmt_get_live):
+# strings; REQ-KEY-012: the record create returns (record_out, return_pubkey)
+# against ehem_key_get. Exception to the public-API-only rule (like test_keymgmt_get_live):
 # the reserved-EXTAID probe drives the INTERNAL ehem_proto_request_json to send
 # a create body the public binding refuses, so it links the static lib +
 # internal headers via ehem_test_support. Still `integration`.
@@ -30,8 +31,15 @@ target_compile_options(test_keymgmt_mutate_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_keymgmt_mutate_live COMMAND test_keymgmt_mutate_live)
 set_tests_properties(test_keymgmt_mutate_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
-# REQ-KEY-002: live descr prefix search (hit + no-match) (public API only).
+# REQ-KEY-002: live descr prefix search (hit + no-match); REQ-KEY-011: the
+# type / mode filters and with_pubkey against the module's policy (public API
+# only).
 ehem_add_integration_test(test_keymgmt_search_live SOURCES test_keymgmt_search_live.c)
+
+# REQ-KEY-010: live key list with public keys (EHEM_KEY_LIST_PUBKEY) — the
+# module's pubkey_in_list policy read and its branch asserted, the PQC page
+# cut met by four ML-KEM keys (public API only).
+ehem_add_integration_test(test_keymgmt_list_pubkey_live SOURCES test_keymgmt_list_pubkey_live.c)
 
 # REQ-KEY-003: live single-key get + a per-KID scope probe. Exception to the
 # public-API-only rule (like test_auth_live): the scope probe drives the INTERNAL
@@ -104,7 +112,8 @@ ehem_add_integration_test(test_logger_live SOURCES test_logger_live.c)
 # REQ-KEY-009: live derive — the firmware 1.3.x HKDF-SHA512 pipeline
 # reproduced byte for byte (ECDH and HMAC parents, salt, ext_kid peer,
 # CURVE25519 and SHA1 targets), SECP* determinism, the 406 / 409 / 400
-# refusals and the exact-scope probe. Internal-linking (shim, crypto_ref
+# refusals and the exact-scope probe; REQ-KEY-012: the derive reply's record
+# (record_out, return_pubkey). Internal-linking (shim, crypto_ref
 # HKDF-SHA512 / SHA-1 on either backend, internal request path).
 add_executable(test_derive_live test_derive_live.c)
 target_link_libraries(test_derive_live PRIVATE ehem_test_support cmocka::cmocka)
