@@ -18,6 +18,8 @@ under `examples/` are the runnable examples (the last section), and
 [encedo-hem-tool](https://github.com/KajtomatO/encedo-hem-tool) — the
 command-line client, in its own repository since the SDK's 1.2.1 — is the
 broadest living usage documentation: every binding is drivable from it.
+Coming from a 1.x release? [Migrating from 1.x](#migrating-from-1x) lists
+what 2.0 changes.
 
 ## Getting started
 
@@ -90,7 +92,7 @@ There is no global mutable state beyond `ehem_global_init()` /
 crypto library loaded at run time is the one the SDK was built against
 (`EHEM_ERR_BACKEND_MISMATCH` otherwise — see the error model); a refused
 init leaves the global state untouched, so cleanup is a no-op and a later
-init re-checks. In 1.x a context is used by one
+init re-checks. In 2.x a context is used by one
 thread at a time; internals keep all mutable state inside the context so a
 per-context lock can be added later without redesign.
 
@@ -127,15 +129,20 @@ guessing — the headers note each case.
 
 ### Memory and ownership
 
-Output structs are heap-allocated by the library and released with their
-matching `ehem_*_free()` — all NULL-safe. Byte buffers are
+Output structs handed back through a `**out` parameter are heap-allocated
+by the library and released with their matching `ehem_*_free()` — all
+NULL-safe. Byte buffers are
 `(uint8_t *ptr, size_t len)` pairs; strings are NUL-terminated UTF-8.
 Secret material (passphrase-derived keys, shared secrets, plaintexts,
 tokens) is zeroized on free. Strings returned by `ehem_version()` and
-`ehem_rc_str()` are static — never free them. The one caller-owned output
-is `ehem_build_info` (1.2): `ehem_build_info_get()` fills your struct with
-static strings and cannot fail; its size is fixed for all of 1.x (new facts
-take its `reserved` slots), so any 1.x binary can call any 1.x library.
+`ehem_rc_str()` are static — never free them. Two outputs are allocated by
+the caller instead. `ehem_build_info` (1.2): `ehem_build_info_get()` fills
+your struct with static strings and cannot fail; its size is fixed for all
+of 2.x — the 1.x layout, unchanged in 2.0.0 — and new facts take its
+`reserved` slots, so any 2.x binary can call any 2.x library.
+`ehem_key_type_info`: `ehem_key_type_parse()` fills your struct (a stack
+local is fine) and allocates nothing; its size and layout are fixed for
+all of 2.x as well.
 
 ### Options and the ABI
 
@@ -144,9 +151,41 @@ field, stamped by `ehem_options_init()` — the ONLY supported way to
 prepare the struct. The library reads only the fields the caller's
 `abi_size` covers, and zero is always "use the default" for every scalar,
 so the struct grows append-only across versions without breaking either
-direction of the ABI. Response parsing is tolerant everywhere: unknown
+direction of the ABI. `ehem_init_params` (`ehem_init_params_init()`)
+follows the same rule. Response parsing is tolerant everywhere: unknown
 JSON fields are ignored (device firmware may be newer than the SDK);
 missing REQUIRED fields are `EHEM_ERR_PROTOCOL` with detail.
+
+**The 2.x ABI promise** (REQ-API-012; stated at `ehem_version()` in
+`ehem.h`). The 2.x line is the shared library `libencedo-hem.so.2`
+(`libencedo-hem.dll` on Windows — the DLL name carries no version) and
+targets HEM firmware 1.3.x only. Within 2.x:
+
+- exported symbols are never removed and never change signature;
+  additions are minor versions (the `export_symbols` gate holds the 2.0
+  baseline of exported names);
+- `ehem_options` keeps `abi_size` as its first field, stamped by
+  `ehem_options_init()`, and grows append-only with zero = default for
+  every scalar; every other caller-allocated input struct that carries
+  `abi_size` and an `*_init()` function (`ehem_init_params`) follows the
+  same rule;
+- `ehem_rc` is append-only and never renumbered;
+- a library-allocated output struct (one a call hands back through a
+  `**out` parameter and that its own `ehem_*_free()` releases, and the
+  context-owned `ehem_error`) may grow in minors — callers never size it;
+  the element struct of an array it points to (`ehem_key_entry`) is
+  indexed by the caller, so it keeps its size;
+- `ehem_build_info`, a caller-allocated output struct, keeps its size for
+  the whole 2.x line; a new fact takes a `reserved` slot;
+- every other caller-allocated public struct without `abi_size`, input
+  (for example `ehem_key_create_params`, `ehem_key_import_params`) or
+  output (`ehem_key_type_info`, which `ehem_key_type_parse()` fills
+  whole), and every public macro that sizes a member of a public struct
+  keep their size and layout for the whole 2.x line.
+
+Anything that breaks these rules is a major version. The 1.x line kept
+the same disciplines under the 1.0 freeze (REQ-API-008) through 1.2.1;
+what 2.0.0 changes is listed in [Migrating from 1.x](#migrating-from-1x).
 
 ### Authentication: passphrase and mobile
 
@@ -241,6 +280,21 @@ retries (at most one each per request):
 Anything beyond these is the caller's policy: the SDK does no generic
 retries (`request_pace_ms` offers optional client-side pacing for
 rate-sensitive devices).
+
+## Migrating from 1.x
+
+2.0.0 is a major version: the HEM firmware 1.3.x API changes public
+structs, limits, encodings and outcomes, so the 1.0 ABI freeze ends with
+1.2.1 and 2.0.0 starts the 2.x promise above. This section lists every
+removal, rename, signature change and changed outcome between 1.2.1 and
+2.0.0; each 2.0 change adds its rows here with the change itself.
+
+| Area | 1.x (up to 1.2.1) | 2.0.0 | What to do |
+|---|---|---|---|
+| Version | `ehem_version()` `"1.2.1"`; the CMake package and `encedo-hem.pc` at 1.2.1 | `"2.0.0"` (also in the `User-Agent`, `encedo-hem/2.0.0`); package and `encedo-hem.pc` at 2.0.0 | The CMake package version file is `SameMajorVersion`: `find_package(encedo-hem 1.2 …)` does not find 2.x — ask for `find_package(encedo-hem 2 …)` (or `2.0.0 EXACT`) |
+| Shared library | `libencedo-hem.so.1` (SONAME 1) | `libencedo-hem.so.2` / `.so.2.0.0` (SONAME 2); the Windows DLL stays `libencedo-hem.dll` | Rebuild and relink against the 2.0 headers: a program linked to `.so.1` keeps needing `.so.1`; on Windows there is no side-by-side install — ship the 2.0 DLL with the program built against it |
+| Supported firmware | HEM firmware 1.2.2 | HEM firmware 1.3.x only | Devices that stay on 1.2.2 stay on encedo-hem 1.2.1 or older |
+| ABI promise | the 1.x promise (REQ-API-008, frozen at 1.0.0) | the 2.x promise (REQ-API-012; "Options and the ABI" above) | Code built against a 2.x header runs against any later 2.x library |
 
 ## Module index
 

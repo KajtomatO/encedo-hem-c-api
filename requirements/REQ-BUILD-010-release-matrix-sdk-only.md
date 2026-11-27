@@ -117,13 +117,34 @@ workflow again at the RC gate (STEP-M14-300) and the release.
       SDK label, libcurl and OpenSSL/wolfSSL versions; the wolfSSL asset's
       README names the -shared SDK as what loads it. Checked in the local
       dry run's archives.)*
-- [ ] Rev 5, version line (STEP-M14-020): `project(VERSION 2.0.0)`;
+- [x] Rev 5, version line (STEP-M14-020): `project(VERSION 2.0.0)`;
       `package-lib.sh` derives the SONAME from the project version
       (`grep -rn 'libencedo-hem\.so\.1' scripts/release/` finds no assert);
       a local Release dry run of `package.sh` on both backends passes
       every assert, with the -shared
       package carrying `libencedo-hem.so.2` and its consumer gates resolving
       it; the Windows -shared package still names `libencedo-hem.dll`.
+      *(2026-11-27, STEP-M14-020: `project(VERSION 2.0.0)`; package-lib.sh
+      takes the major from the project version and, on the Linux -shared
+      branch, reads DT_SONAME from the built library, requires
+      `libencedo-hem.so.<major>` (and the file `libencedo-hem.so.<version>`
+      with the SONAME link shipped) and checks the consumers against the
+      derived name; the grep and `git grep -n 'so\.1\b' scripts` are
+      empty; `shellcheck scripts/release/*.sh` clean. Dry run against the
+      pinned prefixes (deps/, deps-openssl/): `package.sh deps linux <dist>`
+      — unit 39/39, the classifier, the -shared package with
+      `libencedo-hem.so.2.0.0` (SONAME `libencedo-hem.so.2`, NEEDED
+      libwolfssl.so.42 + libc, RUNPATH `$ORIGIN`), consumer_cmake_shared and
+      consumer_pc_shared resolving `libencedo-hem.so.2` and
+      `libwolfssl.so.42` from the unpacked package under `env -u
+      LD_LIBRARY_PATH ldd`; `package.sh deps-openssl linux <dist> static` —
+      unit 38/38, the classifier, no wolfSSL symbol, both static consumers
+      with the `pkg-config --static` closure; both exit 0, SHA256SUMS
+      verified, both version files and `.pc` at 2.0.0. Windows: the MinGW
+      cross build of the SDK names the DLL `libencedo-hem.dll` and
+      package-lib.sh's Windows branch (unchanged) packages and asserts
+      `bin/libencedo-hem.dll`; the Windows -shared package itself is first
+      built by the release run at STEP-M14-300 (the criterion below).)*
 - [ ] Rev 5 (STEP-M14-300): a release dispatch on `development` before the
       first candidate yields the 8 assets as artifacts labelled
       `2.0.0+g<sha>` — every assert, the unit suites, the consumer gates and

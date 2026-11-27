@@ -123,20 +123,56 @@ recommendation Q8). The Windows DLL name stays because Windows consumers
 ship the DLL beside their executable (Q9).
 
 **Acceptance criteria:**
-- [ ] Version line (STEP-M14-020): `project(VERSION 2.0.0)`;
+- [x] Version line (STEP-M14-020): `project(VERSION 2.0.0)`;
       `test_version` passes (`ehem_version()` equals the project version);
       the shared library builds as `libencedo-hem.so.2.0.0` with SONAME
       `libencedo-hem.so.2` (`readelf -d`); the package version file reports
       2.0.0 and a consumer asking for 1.2 does not find it; MinGW cross
       build still names `libencedo-hem.dll`.
-- [ ] Export gate (STEP-M14-020): `tests/unit/exports_baseline_1.0.txt`
+      *(2026-11-27, STEP-M14-020: CMakeLists.txt `VERSION 2.0.0`;
+      test_version green on `./dev ci` gcc/clang, `--openssl` gcc/clang and
+      asan; a fresh build links `libencedo-hem.so.2.0.0`, `readelf -d` →
+      `SONAME [libencedo-hem.so.2]`; the installed `encedo-hem.pc` reads
+      `Version: 2.0.0` and the version file `PACKAGE_VERSION "2.0.0"`; a
+      probe project's `find_package(encedo-hem 1.2)`, `1.2.1 EXACT` and `1`
+      find nothing, `2` and `2.0.0 EXACT` find 2.0.0, and the probe (NEEDED
+      `libencedo-hem.so.2`) prints `ehem_version()=2.0.0`; the MinGW cross
+      build (cmake/toolchain-mingw-w64.cmake against the MSYS2 UCRT64 curl
+      and wolfSSL packages) links `libencedo-hem.dll`, export-table name
+      `libencedo-hem.dll`.)*
+- [x] Export gate (STEP-M14-020): `tests/unit/exports_baseline_1.0.txt`
       deleted; the gate reads `tests/unit/exports_baseline_2.0.txt`; its
       messages name REQ-API-012; negative test recorded (a fabricated
       baseline symbol → the gate exits 1).
-- [ ] `include/ehem/ehem.h` at `ehem_version()` states the 2.x promise
+      *(2026-11-27, STEP-M14-020: the working list = 110 names generated
+      from the built library with the gate's own listing (the 101 of 1.0 +
+      the nine post-1.0 additions — seven from 1.1.0, ehem_build_info_get
+      and ehem_ext_qr_payload from 1.2.0; equal to the headers' EHEM_API
+      set and to the MinGW DLL's exports); tests/unit/CMakeLists.txt
+      passes the 2.0 file; check_exports.cmake (`verifies: REQ-API-006,
+      REQ-API-012`) prints `ABI baseline OK — all 110 2.0 baseline symbols
+      present` and on a removal `ABI BREAK: 2.0 baseline symbol(s) missing
+      …` naming REQ-API-012; a scratch baseline plus
+      `ehem_fabricated_symbol` → exit 1 with that message.)*
+- [x] `include/ehem/ehem.h` at `ehem_version()` states the 2.x promise
       above (no "1.x" promise text left in the public headers), and
       docs/API-GUIDE.md "Conventions" repeats it (STEP-M14-020; the guide
       text can land with STEP-M14-270).
+      *(2026-11-27, STEP-M14-020: "THE 2.x ABI PROMISE (REQ-API-012; shared
+      library SONAME libencedo-hem.so.2)" with every rule above — symbols;
+      ehem_options and every abi_size + `*_init()` input struct
+      (`ehem_init_params` today); ehem_rc append-only; growable
+      library-allocated outputs (the `**out` structs each `ehem_*_free()`
+      releases, and the context-owned ehem_error; the array element
+      ehem_key_entry keeps its size); ehem_build_info fixed for 2.x; every
+      other caller-allocated struct without abi_size — input, or output
+      such as ehem_key_type_info, named there — and every member-sizing
+      macro fixed for 2.x — plus "2.x targets HEM firmware 1.3.x only";
+      `implements: REQ-API-012` there; the other 1.x texts of ehem.h say
+      2.x; `grep -n '1\.x' include/ehem/*.h` → the section name "Migrating
+      from 1.x" only. docs/API-GUIDE.md "Conventions" → "Options and the
+      ABI" repeats the promise; "Migrating from 1.x" opened with the
+      version, SONAME, firmware and promise rows.)*
 - [ ] RC gate (STEP-M14-300): the working list equals the exports of the
       2.0.0 candidate (every `EHEM_API` symbol in the headers, the
       `export_symbols` CTest green on every ci.yml leg) and is frozen;
@@ -148,7 +184,12 @@ ship the DLL beside their executable (Q9).
       `v1.2.1` headers and the 2.0.0 candidate headers — checked by a
       scripted diff of the two header sets (recorded in the step
       evidence) — plus the changed outcomes listed above.
-- [ ] Unit: the backward-compat direction of `ehem_options` still holds in
+- [x] Unit: the backward-compat direction of `ehem_options` still holds in
       2.0 (an options block whose `abi_size` predates the newest field gets
       defaults; `abi_size` 0 is refused — tests/unit/test_context.c, as
       under REQ-API-008).
+      *(2026-11-27, STEP-M14-020: test_options_request_pace (an `abi_size`
+      of `offsetof(ehem_options, request_pace_ms)` → the 0 default) and
+      test_options_uninitialized_rejected (`abi_size` 0 → EHEM_ERR_ARG),
+      both tagged `verifies: REQ-API-012`, green under 2.0.0 on `./dev ci`
+      gcc/clang, `--openssl` gcc/clang, asan and the Release dry run.)*

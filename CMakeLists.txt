@@ -9,7 +9,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(encedo-hem
-  VERSION 1.2.1
+  VERSION 2.0.0
   DESCRIPTION "Encedo HEM C SDK"
   LANGUAGES C)
 
@@ -397,6 +397,10 @@ if(EHEM_BUILD_SHARED)
     target_link_options(encedo-hem PRIVATE "-Wl,--exclude-libs,ALL")
   endif()
   add_library(encedo-hem::encedo-hem ALIAS encedo-hem)
+  # implements: REQ-API-012 — the SONAME follows the project major
+  # (libencedo-hem.so.2 / .so.2.0.0 for the 2.x line); the release packaging
+  # derives it from the built library instead of naming it (REQ-BUILD-010).
+  # The MinGW DLL carries no version: libencedo-hem.dll for every major.
   set_target_properties(encedo-hem PROPERTIES
     OUTPUT_NAME encedo-hem
     VERSION   ${PROJECT_VERSION}

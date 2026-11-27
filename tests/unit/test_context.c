@@ -98,7 +98,9 @@ static void test_options_init_and_apply(void **state)
 
 /* Request pacing (REQ-NET-006): defaults to 0 (no pace); a set value is copied
  * into the context; an old-ABI options block (abi_size too small to include the
- * field) leaves the default, per the append-only discipline. */
+ * field) leaves the default, per the append-only discipline — the backward-
+ * compat direction of the 2.x ABI promise.
+ * verifies: REQ-API-012 */
 static void test_options_request_pace(void **state)
 {
     (void)state;
@@ -141,7 +143,8 @@ static void test_options_ca_file_requires_path(void **state)
     ehem_ctx_destroy(ctx);
 }
 
-/* A non-NULL options block that was never initialized (abi_size 0) is rejected. */
+/* A non-NULL options block that was never initialized (abi_size 0) is rejected.
+ * verifies: REQ-API-012 */
 static void test_options_uninitialized_rejected(void **state)
 {
     (void)state;

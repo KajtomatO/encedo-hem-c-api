@@ -1,4 +1,5 @@
 ehem_attestation_free
+ehem_build_info_get
 ehem_cert_info_free
 ehem_cert_inspect
 ehem_cert_install_free
@@ -8,6 +9,7 @@ ehem_ciphertext_free
 ehem_ctx_create
 ehem_ctx_destroy
 ehem_decrypt
+ehem_device_init
 ehem_ecdh
 ehem_ecdh_secret_free
 ehem_encrypt
@@ -19,6 +21,7 @@ ehem_ext_init
 ehem_ext_init_free
 ehem_ext_mac
 ehem_ext_mac_free
+ehem_ext_qr_payload
 ehem_ext_request
 ehem_ext_request_free
 ehem_ext_token
@@ -29,6 +32,8 @@ ehem_global_cleanup
 ehem_global_init
 ehem_hmac
 ehem_hmac_verify
+ehem_init_info_free
+ehem_init_params_init
 ehem_key_create
 ehem_key_delete
 ehem_key_derive
@@ -54,6 +59,7 @@ ehem_login
 ehem_login_mobile
 ehem_logout
 ehem_mac_free
+ehem_master_secret_from_mnemonic
 ehem_mldsa_sign
 ehem_mldsa_signature_free
 ehem_mldsa_verify
@@ -61,6 +67,8 @@ ehem_mlkem_decaps
 ehem_mlkem_encaps
 ehem_mlkem_encaps_result_free
 ehem_mlkem_secret_free
+ehem_mnemonic_free
+ehem_mnemonic_generate
 ehem_notify_event_check
 ehem_notify_event_new
 ehem_notify_event_result_free
@@ -92,6 +100,7 @@ ehem_system_status
 ehem_system_status_free
 ehem_system_version
 ehem_system_version_free
+ehem_system_wipeout
 ehem_tls_recover
 ehem_unwrap
 ehem_unwrapped_free

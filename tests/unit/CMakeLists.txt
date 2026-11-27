@@ -126,14 +126,16 @@ add_test(NAME tests_backend_free
     -P ${CMAKE_CURRENT_SOURCE_DIR}/check_tests_backend_free.cmake)
 set_tests_properties(tests_backend_free PROPERTIES LABELS unit)
 
-# REQ-API-006: the shared library must export only ehem_* symbols.
-# Scripted nm/objdump check, run as a CTest with the `unit` label — wherever a
-# shared library is built (EHEM_BUILD_SHARED, REQ-BUILD-006).
+# REQ-API-006: the shared library must export only ehem_* symbols; REQ-API-012:
+# every name of the 2.0 ABI baseline (a working list until the 2.0.0 freeze)
+# must still be exported. Scripted nm/objdump check, run as a CTest with the
+# `unit` label — wherever a shared library is built (EHEM_BUILD_SHARED,
+# REQ-BUILD-006).
 if(TARGET encedo-hem)
   add_test(NAME export_symbols
     COMMAND ${CMAKE_COMMAND}
       -DEHEM_SHARED_LIB=$<TARGET_FILE:encedo-hem>
-      -DEHEM_EXPORTS_BASELINE=${CMAKE_CURRENT_SOURCE_DIR}/exports_baseline_1.0.txt
+      -DEHEM_EXPORTS_BASELINE=${CMAKE_CURRENT_SOURCE_DIR}/exports_baseline_2.0.txt
       -P ${CMAKE_CURRENT_SOURCE_DIR}/check_exports.cmake)
   set_tests_properties(export_symbols PROPERTIES LABELS unit)
 endif()

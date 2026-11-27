@@ -1,16 +1,23 @@
 # check_exports.cmake — assert the shared library exports ONLY ehem_* symbols,
-# and (from 1.0 on) that every FROZEN-baseline symbol is still exported.
+# and that every symbol of the ABI baseline is still exported.
 #
-# verifies: REQ-API-006, REQ-API-008
+# verifies: REQ-API-006, REQ-API-012
 #
 # Run as a CTest (label `unit`):
 #   cmake -DEHEM_SHARED_LIB=<path-to-libencedo-hem.so|.dll> \
-#         [-DEHEM_EXPORTS_BASELINE=<exports_baseline_1.0.txt>] \
+#         [-DEHEM_EXPORTS_BASELINE=<exports_baseline_2.0.txt>] \
 #         -P check_exports.cmake
 #
-# The baseline (REQ-API-008, the 1.0 ABI freeze): removing or renaming a
-# symbol listed there is a MAJOR-version break and fails this gate; new
-# symbols beyond the baseline are fine (minor-version additions).
+# The baseline (REQ-API-012, the 2.0 ABI baseline, tests/unit/
+# exports_baseline_2.0.txt): removing or renaming a symbol listed there is a
+# MAJOR-version break and fails this gate; new symbols beyond the baseline are
+# fine (minor-version additions). Until the 2.0.0 release-candidate gate
+# (STEP-M14-300) freezes it, the list is a WORKING one: an M14 change that
+# removes or renames an export deletes its line in the same commit and lists
+# it in docs/API-GUIDE.md "Migrating from 1.x"; an M14 addition appends its
+# name. The gate compares NAMES only — struct layouts, constants and
+# signatures are the migration notes' job. (The 1.x line's frozen 1.0 list,
+# exports_baseline_1.0.txt, ended with 1.2.1; git history keeps it.)
 #
 # Linux/macOS: parse `nm -D --defined-only`.
 # Windows (MinGW): parse the export table from `objdump -p`.
@@ -126,7 +133,7 @@ if(NOT "ehem_version" IN_LIST _symbols)
   message(FATAL_ERROR "ehem_version is not exported")
 endif()
 
-# REQ-API-008: the 1.0 ABI baseline — every frozen symbol must still exist.
+# REQ-API-012: the 2.0 ABI baseline — every baseline symbol must still exist.
 if(DEFINED EHEM_EXPORTS_BASELINE)
   if(NOT EXISTS "${EHEM_EXPORTS_BASELINE}")
     message(FATAL_ERROR "baseline not found: ${EHEM_EXPORTS_BASELINE}")
@@ -140,12 +147,14 @@ if(DEFINED EHEM_EXPORTS_BASELINE)
   endforeach()
   if(_removed)
     message(FATAL_ERROR
-      "ABI BREAK: 1.0-frozen symbol(s) missing from the shared library: "
-      "${_removed}\nRemoving or changing a frozen symbol requires a MAJOR "
-      "version bump (REQ-API-008).")
+      "ABI BREAK: 2.0 baseline symbol(s) missing from the shared library: "
+      "${_removed}\nRemoving or renaming a baseline symbol within 2.x "
+      "requires a MAJOR version bump (REQ-API-012). Until the 2.0.0 freeze, "
+      "a deliberate M14 removal deletes the name from the working baseline "
+      "and adds a row to docs/API-GUIDE.md 'Migrating from 1.x'.")
   endif()
   list(LENGTH _baseline _nbase)
-  message(STATUS "ABI baseline OK — all ${_nbase} frozen 1.0 symbols present")
+  message(STATUS "ABI baseline OK — all ${_nbase} 2.0 baseline symbols present")
 endif()
 
 message(STATUS "export check OK — exported: ${_symbols}")
