@@ -1,9 +1,9 @@
 ---
 id: REQ-AUTH-006
 title: ExtAuth pairing bindings — init, validate, mac
-status: needs-reverify
+status: verified
 priority: must
-revision: 3   # 2026-11-26 (M14): criteria revision — exact scope match; 409 = state / already paired / storage full (EHEM_ERR_STATE), 406 = storing failed, 400 = reply rejected (EHEM_ERR_ARG); label 1..64 printable; no pairing cap at validate; strict base64 for epk / pid; keymgmt/get returns the EXTAID descr (the rev 2 quirk is gone); the live dedup probe is 409; verified → needs-reverify until STEP-M14-150 is done
+revision: 4   # 2026-11-27 (STEP-M14-100 done): needs-reverify → verified — its steps 150 and 100 are done; the get-label leg ticked (c20a285). Rev 3: 2026-11-26 (M14): criteria revision — exact scope match; 409 = state / already paired / storage full (EHEM_ERR_STATE), 406 = storing failed, 400 = reply rejected (EHEM_ERR_ARG); label 1..64 printable; no pairing cap at validate; strict base64 for epk / pid; keymgmt/get returns the EXTAID descr (the rev 2 quirk is gone); the live dedup probe is 409; verified → needs-reverify until STEP-M14-150 is done
 source: user decision 2026-07-22 (M8 decomposition); encedo-hem-api-doc auth/ext-init.md, ext-validate.md, ext-mac.md; encedo_firmware api_auth.c:838 (init), :980 (validate), :1174 (mac); hem-api-tester test_5.php; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D2 (status mapping), D8 / D26 (strict base64 of caller-supplied epk / pid), ARCHITECTURE.md §11 M14 phases 2-3; OAS 1.3.1 360-372, 1068-1082, 1108-1110, 1144-1165, 1190-1229, 1243-1251, 1273-1294, 9172-9180 (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_auth.c:1196-1365 (ext/init), :1383-1658 (ext/validate; import status :1579-1585), :1660-1813 (ext/mac), Firmware/src/repo.c:1234-1260 (REPO_ImportKey_status) at tag 1.3.1; M14 study auth.json items ext-pairing-access, ext-validate-status-remap, ext-b64-strict-args, ext-paired-key-record, cross.json items ext-validate-409, b64-caller-passthrough-strict; M14 baseline 2026-11-26 (test_ext_pair_live fails on the rev 2 descr pin)
 depends_on: ["REQ-AUTH-003", "REQ-KEY-004", "REQ-API-013"]
 supersedes: null

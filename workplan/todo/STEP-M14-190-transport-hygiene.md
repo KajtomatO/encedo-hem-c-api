@@ -174,3 +174,4 @@ observed.
       later bindings' cases land with STEP-M14-200 … 230); API-GUIDE
       "Conventions" / "Memory and ownership" updated; difference-log rows
       (ALPN before / after) added; TRACE regenerated.
+- [ ] Error-detail hygiene (found at STEP-M14-100): every public function that returns EHEM_ERR_ARG on a NULL / invalid argument clears the context's last error first (ehem_ctx_clear_error) so ehem_last_error() describes the LAST call (REQ-API-004) — ehem_key_list / _all / get / delete / update / derive and the other modules' early returns; a unit case per module.

@@ -8,18 +8,21 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-160 DONE — scope sets. The token cache is keyed by scope SET (an entry "
-    "serves every value it holds, order-insensitive superset lookups); the eJWT `scope` is a string for one value "
-    "and a JSON array for more, ext/request seals the same set; after a 401 the single re-acquisition requests "
-    "the dropped entry's whole set; ehem_auth_prefetch(ctx, \"s1 s2 …\") acquires one bearer for up to 8 values "
-    "(one login, one phone push in mobile mode) — EHEM_OK with no I/O when an entry already covers the set; "
-    "bindings that need a two-KID token pass a space-separated set. Proof: ./dev ci gcc + clang 40/40 on both "
-    "backends, ASan 40/40, the gates, MinGW -fsyntax-only, five mutants killed; the virtual HEM: test_auth_live "
-    "4/4 (one prefetch, key_list and key_search on one bearer whose scope claim is the array), "
-    "test_ext_login_live (a two-value ext/request bearer serves both scopes); the live suite 15 pass / 6 fail. "
-    "Status changes: REQ-AUTH-002, 003, 007 and 013 → verified; REQ-AUTH-014 and REQ-AUTH-010 → implemented "
-    "(attended phone criteria carried by STEP-M14-310). STEP-M14-100 is in doing (its own worktree). Same day, "
-    "earlier: STEP-M14-050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-100 DONE — key management on firmware 1.3.1. ehem_key_get returns the "
+    "list-style record (ehem_key_details gains label and created; the flag-set type; descr); the list walk "
+    "advances by the wire `listed` (ehem_key_page gains slots, deleted, invalid); ehem_key_list / _all take flags "
+    "(every bit refused until STEP-M14-240); ehem_key_search takes ehem_key_search_params (pattern 1..128 B, "
+    "offset / limit ≤ 65535; no 404 → empty remap); labels 1..64, descr ≤ 128, the EXTAID descr prefix refused "
+    "client-side; import 409 on a duplicate, a 2592-byte public-key cap; the classifier knows SHA1, ECDH_RAW, "
+    "HPKE and PQC (24 creatable types). Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, the "
+    "gates, MinGW -fsyntax-only, a mutation tree (17 + 3 tests fail on the 1.x behaviour); the virtual HEM: the "
+    "keymgmt live binaries, test_ext_pair_live (get returns the pairing record's label), test_hmac_live (SHA1 key "
+    "→ 404), test_sign_live and the disruptive 24-row keygen matrix green; the live suite 17 pass / 4 fail; a "
+    "crossed call in test_auth_live (STEP-M14-160's prefetch leg) fixed at the merge. Status changes: "
+    "REQ-KEY-001, 003, 006, 008 and REQ-AUTH-006 → verified; REQ-TEST-004 and REQ-OPS-005 → implemented (physical "
+    "legs carried by STEP-M14-310); REQ-KEY-002 / 005 stay needs-reverify until STEP-M14-240. STEP-M14-220 is in "
+    "doing (its own worktree). Same day, earlier: STEP-M14-160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and "
+    "the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
