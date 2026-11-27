@@ -117,3 +117,4 @@ virtual HEM shows them.
       rows written.
 - [ ] REQ-KEY-007 criteria ticked with evidence; difference-log rows added;
       TRACE regenerated.
+- [ ] Error-detail hygiene (carried from STEP-M14-100 / 190): `ehem_key_update` clears the last error (or fails through `ehem_ctx_fail`) before every EHEM_ERR_ARG return, so `ehem_last_error()` describes this call (REQ-API-004); a unit case.
