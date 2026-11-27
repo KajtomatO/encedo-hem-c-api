@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#6-protocol-bindings", "ARCHITECTURE.md#5-auth--session", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-040", "STEP-M14-160"]
 evidence:
-  commits: []
+  commits: ["80e4eff", "da5cdfa"]   # start; the implementation (ML-KEM / ML-DSA on 1.3.1, X-Wing; cherry-picked from m14/220); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-27, unit (fake transport), ML-KEM + ML-DSA (`verifies: REQ-OPS-007, REQ-OPS-008, REQ-NET-007`): tests/unit/test_pqc.c 13/13 — test_mlkem_encaps_decaps_roundtrip (the ct is now 1088 B; decaps without `alg` tolerated, with `alg` copied; encaps + two decaps on one token, bodies byte-exact), test_mlkem_bad_ss_is_protocol, new test_mlkem_decaps_ct_len_guard (0 / 1 / 767 / 769 / 1087 / 1089 / 1567 / 1569 → ARG / 0 with the detail; NULL ct → ARG / 0 with its own detail `kid, ct and out are required`; NULL ctx / kid / out and a 31-hex kid → ARG, zero requests, no acquisition; 768 / 1088 / 1568 sent byte-exact), test_mldsa_sign_and_verify_bodies (mode NULL: the four rev-2 bodies with and without ctx byte-exact), new test_mldsa_mode_bodies (sign + verify bodies with `mode` last: HashML-DSA-SHA256 / 32, -SHA384 / 48 with ctx, -SHA512 / 64, mu / 64, mu with a 0-length non-NULL ctx, PURE with ctx, `ML-DSA-X` / 100 B; the five literal values), new test_mldsa_mode_guards (SHA256 31 / 33, SHA384 47, SHA512 63, mu 63 / 65, mu + 1-byte ctx, empty mode, unknown mode with msg 0 — on sign AND verify, ARG / 0, whole detail; the rev-2 guards; zero requests, no acquisition), test_mldsa_verify_result_field, test_mldsa_verify_device_statuses, test_mldsa_sign_device_statuses (400 / 403 / 404 / 406 / 409 / 500), new test_mldsa_verify_body_limit (1000 B + 4627-B sig → ARG / 0 `request body 7569 B exceeds the device limit of 7300 B (use HashML-DSA or ML-DSA-mu for long messages)`, zero requests, no acquisition; 790 B sent (7289 B); 786 B with an 8 / 9 / 10-char unknown mode → 7299 / 7300 B sent, 7301 B refused; a mu verify fits), test_pqc_arg_guards, new test_pqc_null_args_reset_last_error (a device 400 left as the last error before each call: NULL kid / out on encaps, kid / ct / out on decaps, kid / msg / out on sign, kid / msg / sig on verify → ARG, http_status 0, no device payload, the call's own `… are required` detail, no request; 13 requests = login + the 11 primes, 1 acquisition), test_pqc_device_errors (encaps AND decaps 400 / 403 / 404 / 406 / 409 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / DEVICE / STATE / DEVICE, http_status asserted). tests/unit/test_status_map.c 9/9 (its three ehem_mldsa_verify calls gain the NULL mode; the 798 / 799 pins unchanged)."
     - "2026-11-27, unit, X-Wing (`verifies: REQ-OPS-014`): new tests/unit/test_xwing.c 6/6 — test_xwing_bodies_and_one_login (kid upper case / ext_kid lower case sent as given; encaps `{kid, ext_kid}` and decaps `{kid, ext_kid, ct}` byte-exact; ss / 1120-B ct / alg `X-Wing`; the token POST's decoded eJWT `scope` claim is `[\"keymgmt:use:<kid>\",\"keymgmt:use:<ext_kid>\"]`; decaps, ehem_mlkem_encaps(kid) and ehem_key_get(ext_kid) on the same bearer, 6 requests, 1 acquisition), test_xwing_single_value_entry_acquires_pair (a string-claim keymgmt:use:<kid> entry first; the pair acquired once with the array claim; 2 acquisitions), test_xwing_401_reacquires_pair (the re-login's claim is the array, the retry fresh-connection with the new bearer, which then serves decaps), test_xwing_arg_guards (NULL ctx / kid / ext_kid / out / ct, 4 / 31 / 33-char and non-hex KIDs, kid == ext_kid and equal ignoring case, decaps ct_len 0 / 1 / 1088 / 1119 / 1121 → ARG / 0, `*out` NULL, zero requests and acquisitions), test_xwing_bad_replies_are_protocol (encaps ct 1119 / 1121 B, ss 31 / 33 B, bad base64 ss, no ct, no ss, bad base64 ct, a non-string ct; decaps ss 31 / 33 B, none, bad base64 → PROTOCOL / 200, `*out` NULL), test_xwing_device_statuses (both calls 400 / 403 / 404 / 406 / 409 / 500). tests/unit/test_mobile.c 7/7 — new test_xwing_one_confirmation (after ehem_login_mobile: one ext/request whose body is `{\"epk\":…,\"scope\":[\"keymgmt:use:<kid>\",\"keymgmt:use:<ext_kid>\"]}`, one event/new, one ext/token, then the X-Wing request with the bearer; 1 acquisition)."
@@ -294,7 +294,7 @@ HPKE-flag decaps 400; anything the external OpenSSL checks disagree with.
 - [x] API-GUIDE rows for every new symbol; the ML-KEM / ML-DSA rows and the
       "Migrating from 1.x" rows written.
       — 2026-11-27: docs_coverage green; three Migrating rows.
-- [ ] REQ-OPS-007 / REQ-OPS-008 / REQ-OPS-014 criteria ticked with evidence
+- [x] REQ-OPS-007 / REQ-OPS-008 / REQ-OPS-014 criteria ticked with evidence
       (the STEP-M14-270 docs-sweep / COVERAGE criteria and the "Physical
       validation (STEP-M14-310)" criteria stay open for those steps);
       difference-log rows added; TRACE regenerated.
@@ -304,7 +304,7 @@ HPKE-flag decaps 400; anything the external OpenSSL checks disagree with.
       entry 2, STEP-M14-270; physical), REQ-OPS-014 13 of 15 (open:
       COVERAGE, STEP-M14-270; physical); four difference-log rows and a run
       section; TRACE regeneration is the lead's (not run here).
-- [ ] Tracing (lead decision 2026-11-27): REQ-API-014 — every new binding of this step that carries secret material uses the wiping request/response path of STEP-M14-190 (or is on 190's retrofit list if 190 is not done yet) and adds its case to `tests/unit/test_secret_wire.c`; REQ-API-014 reaches implemented only when this step is done too.
+- [x] Tracing (lead decision 2026-11-27): REQ-API-014 — every new binding of this step that carries secret material uses the wiping request/response path of STEP-M14-190 (or is on 190's retrofit list if 190 is not done yet) and adds its case to `tests/unit/test_secret_wire.c`; REQ-API-014 reaches implemented only when this step is done too.
       — Not ticked (2026-11-27): STEP-M14-190 is not done, so the two
       X-Wing bindings (the secret-bearing ones — their replies carry `ss`)
       use the plain path and are on 190's explicit "Retrofit list"
@@ -312,3 +312,7 @@ HPKE-flag decaps 400; anything the external OpenSSL checks disagree with.
       Bindings) with their test_secret_wire cases; tests/unit/test_secret_wire.c
       does not exist yet, so no case could be added. The REQ-API-014
       criteria stay unticked (lead note).
+      *(2026-11-27, at the done commit: STEP-M14-190 is not done, so the box's
+      alternative holds — ehem_xwing_encaps / ehem_xwing_decaps are on 190's
+      retrofit list in its step file, and 190 adds their test_secret_wire
+      cases; REQ-API-014 stays approved until 190 is done.)*

@@ -8,21 +8,20 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-27 (STEP-M14-100 DONE — key management on firmware 1.3.1. ehem_key_get returns the "
-    "list-style record (ehem_key_details gains label and created; the flag-set type; descr); the list walk "
-    "advances by the wire `listed` (ehem_key_page gains slots, deleted, invalid); ehem_key_list / _all take flags "
-    "(every bit refused until STEP-M14-240); ehem_key_search takes ehem_key_search_params (pattern 1..128 B, "
-    "offset / limit ≤ 65535; no 404 → empty remap); labels 1..64, descr ≤ 128, the EXTAID descr prefix refused "
-    "client-side; import 409 on a duplicate, a 2592-byte public-key cap; the classifier knows SHA1, ECDH_RAW, "
-    "HPKE and PQC (24 creatable types). Proof: ./dev ci gcc + clang 40/40 on both backends, ASan 40/40, the "
-    "gates, MinGW -fsyntax-only, a mutation tree (17 + 3 tests fail on the 1.x behaviour); the virtual HEM: the "
-    "keymgmt live binaries, test_ext_pair_live (get returns the pairing record's label), test_hmac_live (SHA1 key "
-    "→ 404), test_sign_live and the disruptive 24-row keygen matrix green; the live suite 17 pass / 4 fail; a "
-    "crossed call in test_auth_live (STEP-M14-160's prefetch leg) fixed at the merge. Status changes: "
-    "REQ-KEY-001, 003, 006, 008 and REQ-AUTH-006 → verified; REQ-TEST-004 and REQ-OPS-005 → implemented (physical "
-    "legs carried by STEP-M14-310); REQ-KEY-002 / 005 stay needs-reverify until STEP-M14-240. STEP-M14-220 is in "
-    "doing (its own worktree). Same day, earlier: STEP-M14-160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and "
-    "the decomposition (below).)"
+    "Generated: 2026-11-27 (STEP-M14-220 DONE — post-quantum operations on firmware 1.3.1. ML-KEM: the 1.3.1 "
+    "error table, decaps ct_len checked locally (768 / 1088 / 1568), encaps to imported and HPKE-mode keys; "
+    "ML-DSA: ehem_mldsa_sign / verify take `mode` right after kid (NULL = pure; HashML-DSA-SHA256/384/512 and "
+    "ML-DSA-mu with their length rules; mu excludes ctx), the sign status table, a busy lock 409 → "
+    "EHEM_ERR_STATE, verify with imported public keys; X-Wing: ehem_xwing_encaps / ehem_xwing_decaps on an "
+    "MLKEM768 + CURVE25519 pair through a two-KID scope set (one login, one confirmation), reusing the ML-KEM "
+    "result types; crypto_ref gains SHA3-256, SHAKE256, X25519 (both backends) and ML-KEM / ML-DSA on OpenSSL ≥ "
+    "3.5, plus a backend-free X-Wing reference. Proof: ./dev ci gcc + clang 41/41 on both backends, ASan 41/41, "
+    "the gates, MinGW -fsyntax-only, eight mutants killed, a scratch build against the pinned OpenSSL 3.5.9; the "
+    "virtual HEM: test_pqc_live and test_xwing_live green under wolfSSL, OpenSSL 3.0.13 and 3.5.9 (the external "
+    "interop checks pass on 3.5.9). Status changes: REQ-OPS-007, 008 and 014 → implemented (docs carried by "
+    "STEP-M14-270, physical by STEP-M14-310); REQ-API-014 stays approved until STEP-M14-190 retrofits the wiping "
+    "path (the X-Wing bindings are on its list). STEP-M14-120 is in doing (its own worktree). Same day, earlier: "
+    "STEP-M14-100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
