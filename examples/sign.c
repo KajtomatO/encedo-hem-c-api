@@ -9,6 +9,11 @@
  *                            (default https://my.ence.do); MESSAGE defaults
  *                            to a fixed sentence
  *
+ * The 2.x connect step first: ehem_system_check_firmware() — one
+ * unauthenticated GET /api/system/version — refuses a device below firmware
+ * 1.3.0 with EHEM_ERR_UNSUPPORTED (encedo-hem 2.x speaks the 1.3.x API; a
+ * 1.2.x device needs encedo-hem 1.2.1) before any credential is used.
+ *
  * The authenticated shape: ehem_login() only records the credential; the
  * first authenticated call — here ehem_key_list_all(), scope keymgmt:list —
  * runs the challenge/derive/token exchange and caches the bearer per scope,
@@ -32,6 +37,7 @@
 #include "ehem/auth.h"
 #include "ehem/keymgmt.h"
 #include "ehem/crypto.h"
+#include "ehem/system.h"
 
 /* The device's `alg` selector for a key type, or NULL when the type cannot
  * sign at all (ECDH-only curves, symmetric keys, certificates, ...). */
@@ -114,6 +120,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "sign: ehem_ctx_create(%s): %s\n", url, ehem_rc_str(rc));
         ehem_global_cleanup();
         return 1;
+    }
+    rc = ehem_system_check_firmware(ctx, NULL);   /* 2.x: firmware 1.3.0+ */
+    if (rc != EHEM_OK) {
+        code = report(ctx, "ehem_system_check_firmware", rc);
+        goto out;
     }
     rc = ehem_login(ctx, passphrase);        /* records the credential only */
     if (rc != EHEM_OK) {

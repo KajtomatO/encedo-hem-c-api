@@ -267,8 +267,16 @@ shared rule of REQ-NET-007 (decision D8). The 1.2.2 records stay below
       sign statuses (the `ehem_mldsa_sign` doc still points to
       ehem_mlkem_encaps's 406 text), the per-set maxima, the 65 s advice,
       the five macros and the two signature rows.)*
-- [ ] Rev 3 (docs sweep, STEP-M14-270): KNOWN-ISSUES.md entry 2 of "PQC
+- [x] Rev 3 (docs sweep, STEP-M14-270): KNOWN-ISSUES.md entry 2 of "PQC
       endpoint response bugs" is closed as fixed in 1.3.1.
+      — 2026-11-28 (STEP-M14-270): the History entry "FIXED in fw 1.3.1 —
+      PQC endpoint response bugs", item 2 closed with its 1.3.1 outcome (200
+      `{"verified": false}` for an invalid signature, OAS 339; 409 for a busy
+      lock, OAS 502, 7786; `ehem_mldsa_verify` reads `verified` and maps the
+      409 to `EHEM_ERR_STATE`). The current part gains "The ML-DSA lock (30 s)
+      and the default request timeout (30 s)". docs/COVERAGE.md lists
+      `POST /api/crypto/pqc/mldsa/sign` (OAS 7591) and `…/verify` (OAS 7706)
+      as BOUND with REQ-OPS-008.
 - [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM): an
       `EHEMTEST` MLDSA65 key signs (pure, `mode` NULL) → `alg` "MLDSA65",
       3309-byte signature; device verify → `EHEM_OK`; with one flipped bit

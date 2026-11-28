@@ -58,8 +58,8 @@ extern "C" {
  *     binaries built against an older minor keep working in both
  *     directions; every other caller-allocated input struct that carries
  *     abi_size and an *_init() function (ehem_init_params in
- *     <ehem/auth.h>, ehem_attest_params in <ehem/system.h>) follows the
- *     same rule;
+ *     <ehem/auth.h>, ehem_hpke_params in <ehem/crypto.h>,
+ *     ehem_attest_params in <ehem/system.h>) follows the same rule;
  *   - ehem_rc values are append-only, never renumbered;
  *   - a library-allocated output struct (one a call hands back through a
  *     **out parameter and that its own ehem_*_free() releases, and the

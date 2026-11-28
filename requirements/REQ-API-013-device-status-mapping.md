@@ -154,7 +154,7 @@ over cleartext.
       → ARG) and the device-error cases of test_sign, test_verify,
       test_ecdh, test_hmac, test_cipher, test_pqc (400 → ARG, 409 →
       STATE).
-- [ ] docs/API-GUIDE.md "HTTP mapping" states the table, the cloud rule and
+- [x] docs/API-GUIDE.md "HTTP mapping" states the table, the cloud rule and
       every remaining binding remap; no public header note still says a
       device 406 means "not found" or that 400 / 409 are
       `EHEM_ERR_DEVICE` (grep recorded). — 2026-11-27 (STEP-M14-030),
@@ -179,6 +179,22 @@ over cleartext.
       `ehem_ecdh_hkdf` block states the same table. The raw hint is detail
       text with the row's rc, already named in the API-GUIDE "A binding
       may add detail text" paragraph — no remap row.)*
+      — 2026-11-28 (STEP-M14-270, every binding step done — the header half):
+      the sweep script (scratchpad step-m14-270/header_status_notes.py: a
+      device 400 / 409 / 413 / 418 / 503 → `EHEM_ERR_DEVICE` or a 406 →
+      `NOT_FOUND` in include/ehem/*.h, comment lines joined three at a time)
+      found one leftover — system.h `ehem_system_shutdown`, "409 (install in
+      progress) → EHEM_ERR_DEVICE" — rewritten to the table (409 →
+      `EHEM_ERR_STATE`, 403 → `EHEM_ERR_SCOPE_DENIED`; the code already
+      mapped it so — test_config `test_shutdown_409`); the re-run lists 3
+      candidate lines, none a 1.x device mapping: auth.h:540 (a 500 →
+      DEVICE), crypto.h:747 (the wrap 406 → DEVICE) and system.h:346 (the
+      check-in CLOUD leg's generic table, where a 409 / 503 → DEVICE is the
+      rule). Every paragraph named above (keymgmt list / search / get /
+      update / import / derive, crypto verify / cipher, storage, system
+      install-cert / selftest, auth ext/init) states the 2.0 table; the
+      API-GUIDE half unchanged since STEP-M14-030 (re-read; the ML-DSA lock,
+      the any-token and detail paragraphs added by the later steps).
 - [x] Live on the virtual HEM: `ehem_key_get` of an unknown KID →
       `EHEM_ERR_NOT_FOUND`, http_status 404; importing the same
       `EHEMTEST` public key twice → the second call `EHEM_ERR_STATE`,

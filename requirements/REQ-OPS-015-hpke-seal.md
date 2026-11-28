@@ -334,7 +334,13 @@ the OpenSSL-backend build (decision D13, study design question 11).
       for the 15 names, the 8 limits, the params / suite / sealed / opened
       types and the five functions, "Scopes" and "Memory and ownership"
       updated; docs_coverage Passed on every leg.
-- [ ] Docs (STEP-M14-270): docs/COVERAGE.md lists the route as bound.
+- [x] Docs (STEP-M14-270): docs/COVERAGE.md lists the route as bound.
+      — 2026-11-28 (STEP-M14-270): `POST /api/crypto/hpke/seal` (OAS 7334),
+      build All, BOUND (2.0.0), `ehem_hpke_seal` (`ehem_hpke_params`,
+      `ehem_hpke_params_init`, `ehem_hpke_sealed_free`), REQ-OPS-015; the
+      crypto notes name the any-token rule of a `pubkey` seal and lead
+      decision L18 for the two-cause 403 detail of a `kid` recipient; the path
+      check 89 / 89, 0 problems.
 - [x] Live on the virtual HEM (STEP-M14-230): for each of SECP256R1,
       SECP384R1, SECP521R1, CURVE25519, CURVE448, MLKEM512, MLKEM768 and
       MLKEM1024, an `EHEMTEST` key created with mode `HPKE`: `ehem_hpke_seal`

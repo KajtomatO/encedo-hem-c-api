@@ -11,7 +11,9 @@ management — is defined in
 native applications — first among them the encedo-pkcs11 module — complete,
 typed access to the Encedo HEM network cryptographic device over its
 REST/HTTPS API, from a simple connection test (MVP) up to full coverage of
-the encedo-hem-api-doc spec.
+the device API — since 2.0.0 (M14) the HEM REST API of firmware 1.3.x, whose
+OpenAPI file for 1.3.1 is vendored as the contract (1.x covered the
+encedo-hem-api-doc spec of firmware 1.2.2).
 
 **Core components:**
 
@@ -29,10 +31,11 @@ the encedo-hem-api-doc spec.
   expiry, refreshes silently before expiration. Mobile-app confirmation
   flow is a late milestone but the session design reserves room for it
   (blocking wait with caller timeout).
-- **Protocol bindings** — one module per API group mirroring the doc repo
-  (`auth`, `keymgmt`, `crypto`, `system`, `logger`, `storage`): builds
-  request JSON, parses response JSON into caller-owned structs, maps HTTP
-  and device error codes.
+- **Protocol bindings** — one module per API group, following the OpenAPI
+  tags (`auth`, `keymgmt`, `crypto`, `system`, `logger`, `storage`; the
+  ExtAuth, broker and HPKE parts in modules of their own): builds request
+  JSON, parses response JSON into caller-owned structs, maps HTTP and device
+  error codes (the firmware 1.3.x status table, REQ-API-013).
 - **Transport** — HTTPS via libcurl, hidden behind a small function-pointer
   interface (vtable); unit tests inject a fake transport and never touch
   the network.
@@ -44,11 +47,12 @@ the encedo-hem-api-doc spec.
   the SDK's published static package (user decision 2026-10-27, M13); until
   then it was built and released here, with the protected-key policy
   mirrored from the Python `wipe_keys.py` (§8).
-- **Test suites** — unit (fake transport, no device), integration (real
-  device, enabled by env/config — runs on the development machine where a
-  HEM is available now; CI gains a device later and only then enables the
-  integration label), and a *disruptive* suite (reboot, firmware) that is
-  never run automatically.
+- **Test suites** — unit (fake transport, no device), integration (a HEM
+  on firmware 1.3.x, enabled by env/config — since M14 a virtual HEM
+  during development and a physical device for the release validation, run
+  from the development machine; a virtual HEM in CI is M14 phase 6, not yet
+  decided — §11), and a *disruptive* suite (reboots, the key-storage
+  reclaim, USB exposure) that is never run automatically.
 
 **Technology choices:**
 
@@ -67,8 +71,9 @@ the encedo-hem-api-doc spec.
   for a small, stable need.
 - **Unit tests:** CMocka — pure C, cross-platform, built-in mocking.
 - **CI:** GitHub Actions — build + unit tests on Linux and Windows from
-  day one; integration tests run locally against the dev-machine HEM until
-  CI gets device access (user decision 2026-07-15). M10 added a release
+  day one; integration tests run locally — since M14 against the virtual
+  HEM — until CI gets device access (user decision 2026-07-15; M14 phase 6
+  plans a virtual HEM in CI). M10 added a release
   workflow (artifacts on every push to `main`, GitHub Releases on `v*`
   tags — user decisions 2026-10-07/09); since M13 it publishes the SDK
   library packages only — the static one on OpenSSL, the shared one on a
@@ -89,7 +94,7 @@ the context.
   the pkcs11 extract); no code copied from GPL PKCS#11 implementations.
 - **Context handle, no globals** — encedo-pkcs11 needs one connection per
   slot (multiple HEMs in one process); also what makes the library testable.
-- **Synchronous, blocking API in 1.x** — the primary consumer (PKCS#11) is
+- **Synchronous, blocking API (1.x and 2.x)** — the primary consumer (PKCS#11) is
   synchronous; mobile-confirm waits take a caller-supplied timeout. State
   is organized so a lock around each context can be added later without
   redesign (mirrors HEM-GEN-5).
@@ -155,10 +160,12 @@ the context.
   published Windows binaries need Windows 10 / Server 2016 or later (older
   Windows: update KB2999226).
 - **Integration-test device policy: disposable** (user decision
-  2026-07-15) — the dev-machine HEM is a pure test device; tests may
+  2026-07-15) — the test HEM is a pure test device; tests may
   create and delete anything **except** the device's own TLS material and
-  paired authenticators (the protected set).
-- **Synchronous API in 1.x; context-based, no global state** — matches the
+  paired authenticators (the protected set). Since M14 the development
+  device is a virtual HEM (firmware 1.3.1 simulator); the physical unit is
+  used only for the final validation (STEP-M14-310).
+- **Synchronous API (1.x and 2.x); context-based, no global state** — matches the
   PKCS#11 consumer; state layout must allow adding a per-context lock
   later without redesign (mirrors HEM-GEN-5).
 - **The SDK reads no config files** — URL, credentials, timeouts arrive as
@@ -172,9 +179,11 @@ the context.
 ## 2. Context & constraints
 
 The **Encedo HEM** is a network cryptographic device (hardware encryption
-module) addressed by URL and driven over a REST/HTTPS API of roughly 50
-endpoints in six groups: `auth`, `keymgmt`, `crypto`, `system`, `logger`,
-`storage`. Authentication is a custom **eJWT** challenge–response: the
+module) addressed by URL and driven over a REST/HTTPS API — on firmware
+1.3.1, 89 paths / 94 operations in seven OpenAPI tags: `auth`, `system`,
+`keymgmt`, `crypto`, `storage`, `logger` and `diag` (the last on R&D DIAG
+builds only); firmware 1.2.2 had roughly 50 endpoints in six groups
+(docs/COVERAGE.md). Authentication is a custom **eJWT** challenge–response: the
 client derives an X25519 keypair from the user passphrase
 (PBKDF2-HMAC-SHA256, device `eid` as salt), performs ECDH against the
 device's per-challenge session
@@ -183,10 +192,15 @@ bearer token with a TTL. Every subsequent call carries the token in the
 `Authorization` header. Some operations require narrower, per-key scopes.
 
 Keys on the device carry an immutable 16-byte **KID**, a **LABEL**
-(user-facing ASCII), and a **DESCR** (≤ 64-byte opaque, mutable,
-prefix-searchable blob). Supported key types span ECDSA/ECDH (secp256r1/
-384r1/521r1/256k1), Ed25519/Ed448, X25519/X448, AES-128/192/256, HMAC
-(SHA-2/SHA-3), ML-KEM 512/768/1024, and ML-DSA 44/65/87.
+(1..64 bytes of printable text on firmware 1.3.x; 1..32 on 1.2.2), and a
+**DESCR** (≤ 128-byte opaque, mutable, prefix-searchable blob; ≤ 64 on
+1.2.2; the prefix `EXTAID` is reserved for paired authenticators). The 24
+creatable key types span ECDSA/ECDH (secp256r1/384r1/521r1/256k1),
+Ed25519/Ed448, X25519/X448, AES-128/192/256, HMAC (SHA-2/SHA-3), `SHA1`
+(the HOTP / TOTP seed, new in 1.3.x), ML-KEM 512/768/1024, and ML-DSA
+44/65/87; key modes `ECDH`, `ExDSA`, `ECDH_RAW` (the raw ECDH secret) and
+`HPKE`. X-Wing runs on an ML-KEM-768 + X25519 key pair, ChaCha20-Poly1305
+on an AES-256 key.
 
 Constraints that shape the design:
 
@@ -205,9 +219,16 @@ Constraints that shape the design:
   dual-licensed (per the pinned 5.7.2 tarball's `COPYING`/`LICENSING`;
   re-check on every bump) — published binaries link it dynamically and
   never bundle it statically (§1; risk #1 in §12).
-- **The API doc has known gaps** — its `DISCREPANCIES.md` records
-  divergences between documentation, Encedo Manager, and the test suite.
-  Precedence order for conflicts: real device > Encedo Manager > API doc.
+- **The contract is the firmware's OpenAPI file** (since M14,
+  `requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`, generated
+  from the firmware source). Precedence for conflicts
+  (REQUIREMENTS-MANAGEMENT.md §8): the real device > the firmware source at
+  the release tag > the OpenAPI file > the HEM API reference, with Encedo
+  Manager still authoritative for the login KDF; the virtual HEM is the test
+  vehicle, its differences logged in `docs/FW-1.3.1-DIFFERENCES.md` and
+  settled by the physical device. (1.x: real device > Encedo Manager > the
+  encedo-hem-api-doc pages, whose `DISCREPANCIES.md` recorded the 1.2.2
+  divergences.)
 
 ## 3. Component overview
 
@@ -246,7 +267,7 @@ graph TD
   No global library state; `ehem_global_init/cleanup` exist only to wrap
   the process-global backend steps — `curl_global_init` and `wolfCrypt_Init`
   (documented, idempotent).
-- **Threading (1.x):** a context may be used by one thread at a time;
+- **Threading (1.x and 2.x):** a context may be used by one thread at a time;
   callers serialize. Internals keep all mutable state inside the context
   struct so a per-context lock can be added without redesign.
 - **Memory:** output structs are heap-allocated by the library and
@@ -255,25 +276,44 @@ graph TD
   static strings — REQ-API-011); byte buffers are
   `(uint8_t *ptr, size_t len)` pairs; strings are NUL-terminated UTF-8.
   Secret material (passphrase-derived keys, shared secrets, tokens) is
-  zeroized on free.
+  zeroized on free, and since 2.0.0 the SDK's own wire copies of it (request
+  and response bodies, parsed trees) are wiped before release
+  (REQ-API-014).
 - **Errors:** every call returns `ehem_rc` (enum). The set must let the
   PKCS#11 backend implement its HEM-ERR-1 table without guessing, at
   minimum: `OK`, `EHEM_ERR_NETWORK`, `EHEM_ERR_UNREACHABLE`,
   `EHEM_ERR_AUTH_EXPIRED`, `EHEM_ERR_AUTH_FAILED`, `EHEM_ERR_SCOPE_DENIED`,
   `EHEM_ERR_USER_REJECTED`, `EHEM_ERR_CONFIRM_TIMEOUT`,
   `EHEM_ERR_NOT_FOUND`, `EHEM_ERR_DEVICE`, `EHEM_ERR_PROTOCOL`,
-  `EHEM_ERR_ARG`, `EHEM_ERR_NOMEM`, `EHEM_ERR_UNSUPPORTED`. The last
-  HTTP status, device error payload, and a human-readable message are
-  retrievable from the context (`ehem_last_error`).
-- **ABI/versioning:** semantic versioning; 1.0.0 froze the public ABI
-  (REQ-API-008, 2026-08-06). `ehem_version()` returns the runtime
-  version. The growable-struct discipline is decided and shipped:
-  `ehem_options` carries `abi_size` (stamped by `ehem_options_init()`,
-  append-only growth, zero = default); `ehem_rc` is append-only;
-  library-allocated outputs may grow in minors. Shared library builds
-  export only `ehem_*` symbols (visibility hidden by default;
-  MinGW/Windows uses an export macro), and the export gate enforces the
-  frozen 1.0 symbol baseline — removals/renames are major-version breaks.
+  `EHEM_ERR_ARG`, `EHEM_ERR_NOMEM`, `EHEM_ERR_UNSUPPORTED`; 1.2 appended
+  `EHEM_ERR_BACKEND_MISMATCH` (REQ-API-010) and 2.0.0 `EHEM_ERR_STATE`
+  (device state: HTTP 409 / 503) and `EHEM_ERR_VERIFY_FAILED` (a
+  verification ran and said "not valid") — REQ-API-003; the device status
+  table of firmware 1.3.x is REQ-API-013. The last HTTP status, device
+  error payload, and a human-readable message are retrievable from the
+  context (`ehem_last_error`).
+- **ABI/versioning:** semantic versioning. 2.0.0 (M14, firmware 1.3.x)
+  is a major version and re-freezes the public ABI for the whole 2.x line
+  (REQ-API-012; the 1.x freeze of 1.0.0 ended with 1.2.1): shared library
+  SONAME 2 (`libencedo-hem.so.2`; the Windows DLL keeps the name
+  `libencedo-hem.dll`), the CMake package `SameMajorVersion`. The 2.x
+  promise, stated at `ehem_version()` in `ehem.h` and in docs/API-GUIDE.md
+  "Options and the ABI": exported symbols are never removed and never
+  change signature (additions are minors); `ehem_options` and every input
+  struct with `abi_size` + `*_init()` (`ehem_init_params`,
+  `ehem_hpke_params`, `ehem_attest_params`) grow append-only with zero =
+  default; `ehem_rc` is append-only; library-allocated outputs may grow in
+  minors, except an array element the caller indexes (`ehem_key_entry`)
+  and `ehem_logger_key_info`, which `ehem_logger_key()` hands back but
+  `ehem_logger_key_verify()` also takes caller-filled (size and layout kept);
+  `ehem_build_info` and every other caller-allocated struct without
+  `abi_size`, and every macro that sizes a public struct member, keep their
+  size and layout for 2.x. `ehem_version()` returns the runtime version.
+  Shared library builds export only `ehem_*` symbols (visibility hidden by
+  default; MinGW/Windows uses an export macro), and the export gate holds
+  the 2.0 symbol baseline (`tests/unit/exports_baseline_2.0.txt`, frozen at
+  the RC gate) — removals/renames are major-version breaks, listed in
+  docs/API-GUIDE.md "Migrating from 1.x".
 
 ## 5. Auth & session
 
@@ -309,42 +349,81 @@ sequenceDiagram
 - **eJWT:** hand-rolled compact JWT encode (base64url-nopad segments +
   HMAC-SHA256 tag with the ECDH shared secret; hardcoded header
   `{"ecdh":"x25519","alg":"HS256","typ":"JWT"}` per the python client).
-  No JWT library dependency — the format is custom anyway.
-- **Token cache:** tokens keyed by scope string with expiry; a safety
-  margin triggers silent re-acquisition before expiry (HEM-AUTH-6
-  upstream). Per-KID scope tokens (HEM-SDK-3) use the same cache once the
-  KID↔scope encoding is confirmed (§12 risk 3). Logout drops the base
-  credential material and the entire cache (HEM-AUTH-7 upstream).
+  No JWT library dependency — the format is custom anyway. Firmware 1.3.x
+  (OAS 228-243, 716-718, 741-768): the `scope` claim is a string for one
+  value and an array of up to 8 for a scope set (REQ-AUTH-014); the issued
+  bearer's `exp` is capped at 12 h (5 min when the request has none) — the
+  SDK keeps requesting now + 3600 s; with `trusted_ts` off a login whose
+  `iat` is in range sets the device clock; the `ecdh` header belongs to the
+  signed request JWTs only (a bearer carrying it is 401).
+- **Token cache:** one entry per acquired scope **set** with the bearer's
+  own `exp` (read from its payload; 300 s for a seeded bearer whose `exp`
+  cannot be read), served to any call whose scopes the set contains — a
+  superset match, any order; a 60 s safety margin triggers silent
+  re-acquisition before expiry (HEM-AUTH-6 upstream; REQ-AUTH-002,
+  REQ-AUTH-014). Firmware 1.3.x matches scopes exactly, so per-KID scope
+  tokens (`keymgmt:use:<kid>`, HEM-SDK-3) are one entry per KID, and
+  `ehem_auth_prefetch` acquires a set up front (one login, or one push in
+  mobile mode). Logout drops the base credential material and the entire
+  cache (HEM-AUTH-7 upstream).
 - **Credential handling:** the passphrase is used to derive the keypair
   and may be retained (caller's choice via option) only to allow silent
   token refresh; all secret intermediates are zeroized after use.
-- **Mobile-app confirmation** (late milestone): same session engine, one
+- **Mobile-app confirmation** (shipped in M8): same session engine, one
   extra state — request fired, blocking wait with caller-supplied timeout;
-  the API reserves a pollable variant for consumers that cannot block.
-  Distinct results for "rejected on phone" vs. "timed out".
+  a pollable variant serves consumers that cannot block. Distinct results
+  for "rejected on phone" vs. "timed out". Firmware 1.3.x binds the
+  `ext/request` `ctx` into the request's nonce (an authreply with another
+  `ctx` is 401 at `ext/token`) and holds the approved scopes to the
+  `auth/token` scope rules (406); a scope set is one request and one push
+  (REQ-AUTH-007, REQ-AUTH-010).
 
 ## 6. Protocol bindings
 
-- One source module per API group, mirroring the doc repo layout:
-  `proto_auth.c`, `proto_keymgmt.c`, `proto_crypto.c`, `proto_system.c`,
-  `proto_logger.c`, `proto_storage.c`.
+- One source module per API group: `proto_auth.c` (login, token cache,
+  `auth/init`), `proto_ext.c` (the ExtAuth pairing and login routes),
+  `proto_notify.c` (the cloud notification broker), `proto_keymgmt.c`,
+  `proto_crypto.c` (sign / verify, ECDH and its HKDF derivations, HMAC,
+  OTP, cipher, wrap, KDF, random, ML-KEM, X-Wing, ML-DSA), `proto_hpke.c`
+  (HPKE seal / open), `proto_system.c` (status, version and the firmware
+  check, check-in, config, TLS recovery, wipe, self-test, attestation,
+  defrag, reboot / shutdown), `proto_logger.c`, `proto_storage.c`; the
+  shared request path, the device status table and the request pre-checks
+  in `proto_common.c`; the key-type classifier in `keytype.c`.
 - Each binding: build URL + JSON body from typed C structs → invoke
   transport with headers supplied by the session engine → parse response
   JSON into caller-owned structs → translate HTTP status + device error
   body into `ehem_rc`.
 - **Tolerant parsing:** unknown JSON fields are ignored (device firmware
   may be newer than the SDK); missing required fields are
-  `EHEM_ERR_PROTOCOL` with detail.
-- **Doc discrepancies:** where doc, Manager, and test suite disagree, the
-  real device wins; findings are recorded back into requirement files.
+  `EHEM_ERR_PROTOCOL` with detail; base64 the device sends stays tolerant
+  (an undecodable opaque blob reads as absent) unless a REQ names the field
+  required. In the other direction firmware 1.3.x demands strict canonical
+  standard base64 (OAS 362-372), so caller-supplied base64 strings are
+  checked strictly before any I/O (decision D26), and every deterministic
+  device refusal the SDK can foresee is a local `EHEM_ERR_ARG` with
+  `http_status` 0 (decision D8, REQ-NET-007).
+- **Contract and discrepancies:** the firmware's OpenAPI file is the
+  contract (since M14); where it, the firmware source and the device
+  disagree the precedence of REQUIREMENTS-MANAGEMENT.md §8 applies and the
+  finding is recorded in the owning REQ and, for the virtual HEM vs the
+  OpenAPI file vs the physical device, in `docs/FW-1.3.1-DIFFERENCES.md`.
+  (1.x: where the doc pages, Manager and the test suite disagreed, the real
+  device won.)
 - **Check-in cert harvest** (REQ-SYS-006): the check-in binding decodes the
   leg-2 `checked` JWT payload and exposes the cloud-delivered chain
   (`ehem_checkin_info.newcrt_chain`), plus the device's current serial from
-  the leg-1 `csn` claim (`current_serial`) — the inputs the cert-install
-  tool uses to rotate a certificate the firmware itself cannot apply
-  (REQ-SYS-003 root cause). A public `ehem_cert_inspect()` reads a base64
-  DER chain's leaf identity (serial + validity) via the crypto shim's
-  wolfCrypt cert decoder, so no ASN.1 leaks out of the shim.
+  the leg-1 `csn` claim (`current_serial`) — the inputs a cert-install tool
+  uses to install or inspect a renewed certificate. On firmware 1.2.2 that
+  was the only way to rotate it (the firmware could not apply the check-in's
+  certificate — the 1.x REQ-SYS-003 root cause, history); firmware 1.3.1
+  stores the renewed certificate itself and serves it after a reboot (OAS
+  1935-1949; the certificate matches the host name by SAN or CN), so
+  `cert_updated` is true only for `newcrt` "OK" and the REQ-NET-005
+  recovery names what leg 3 answered (REQ-SYS-003, REQ-NET-005). A public
+  `ehem_cert_inspect()` reads a base64 DER chain's leaf identity (serial +
+  validity) via the crypto shim's certificate decoder (wolfCrypt or
+  OpenSSL), so no ASN.1 leaks out of the shim.
 
 ## 7. Transport
 
@@ -382,11 +461,13 @@ sequenceDiagram
 - **TLS trust:** HEM devices may present self-signed or device-specific
   certificates; the context options support system trust (default), a
   caller-supplied CA/pinned certificate, and an explicit opt-in insecure
-  mode for lab use. The exact device certificate model is verified in M1
-  (§12 risk 4).
+  mode for lab use. Firmware 1.3.x speaks TLS 1.3 only (two suites, OAS
+  46); an initialised device serves the certificate of its key-storage
+  record `DNS:<hostname>`, renewed by the check-in (§6, §12 risk 4); the
+  virtual HEM is reached through a TLS front end with a public certificate.
 - Timeouts: separate connect and total-request timeouts; the
   mobile-confirm flow passes its longer wait explicitly per request.
-- No retries in 1.x beyond token re-acquisition and the automatic check-in
+- No retries (1.x and 2.x) beyond token re-acquisition and the automatic check-in
   certificate recovery (expired device cert → check-in → single retry on a
   fresh connection, opt-out via options — user decision 2026-07-15); any
   further retry policy is the caller's.
@@ -426,20 +507,42 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
 - **Unit** (CTest label `unit`): CMocka, fake transport, no network; cover
   JSON round-trips, eJWT construction against fixed test vectors, token
   cache expiry logic, error mapping. Run on every build, both platforms.
-- **Integration** (label `integration`): real device; enabled only when
+- **Integration** (label `integration`): a real HEM; enabled only when
   `EHEM_TEST_URL` (+ `EHEM_TEST_PASSPHRASE`) is set — otherwise skipped,
-  so CI without a device stays green. The dev-machine device is
+  so CI without a device stays green. The test device is
   disposable (user decision 2026-07-15): tests may create/delete any key
   **except** the protected set (device TLS material, paired
   authenticators); test keys still use a reserved label prefix
   (`EHEMTEST`) so leftovers are recognizable and cleanable.
+  - *Target (M14):* during 2.0.0 development a **virtual HEM**
+    (hem-playground; `./dev test it --virtual` maps `VIRTUAL_EHEM_URL` /
+    `VIRTUAL_EHEM_PASSPHRASE` from the environment or `hem.env`,
+    REQ-BUILD-004); the physical 1.3.1 device only for the final validation
+    (STEP-M14-310). The virtual HEM is the test vehicle, not the contract
+    (§2).
+  - *Firmware gate* (REQ-TEST-008): every live binary first reads
+    `GET /api/system/version` (unauthenticated, read-only) and exits 1
+    unless the firmware is 1.3.x (`EHEM_TEST_ANY_FIRMWARE=1` overrides); no
+    device-identity pins beyond what the target reports in the same run
+    (REQ-TEST-009, optional `EHEM_TEST_HOSTNAME`).
+  - *Serialisation:* the live tests sweep and create `EHEMTEST` keys, so
+    two suites must never run against one module at the same time (a lock
+    around every live run on the development host; CI sharing is a phase 6
+    question, §11).
+  - *Harness sharing:* encedo-hem-tool's live suites include the gate and
+    key-hygiene helpers (`tests/support/integration_env.h`,
+    `ehem_test_keys.h`) from their SDK submodule, so a change there is a
+    cross-repository change checked against the tool at its pin bump.
 - **Disruptive** (label `disruptive`; renamed from *dangerous*, user
   decision 2026-07-16): operations that mutate device availability or
-  state — reboot, firmware upgrade, device wipe/init. Run deliberately,
-  attended, against a device you own; never in unattended CI. Excluded
-  from the default CTest run and from CI unconditionally; requires both
-  the label opt-in and `EHEM_ALLOW_DISRUPTIVE=1`. Never automatic
-  (goal.txt).
+  state — on firmware 1.3.x the storage unlock (USB exposure), a dangling
+  broker registration, the key-generation matrix (kept until the physical
+  1.3.1 device has run it) and the key-storage reclaim (a reboot); a
+  firmware upgrade would belong here too. Device wipe and initialisation
+  are attended-only (below). Run deliberately, attended, against a device
+  you own; never in unattended CI. Excluded from the default CTest run and
+  from CI unconditionally; requires both the label opt-in and
+  `EHEM_ALLOW_DISRUPTIVE=1`. Never automatic (goal.txt).
 - **Attended-only** (user decision 2026-10-07, M10): device
   initialisation and device wipe — the bindings, and encedo-hem-tool's
   commands over them — have **no live CTest at all**, not even under the
@@ -472,8 +575,9 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
 ```
 include/ehem/          public headers (ehem.h, auth.h, keymgmt.h, ...)
 src/                   library sources
-  session.c            auth/session engine
-  proto_*.c            protocol bindings per API group
+  proto_auth.c         auth/session engine (login, token cache, auth/init)
+  proto_*.c            protocol bindings per API group (§6); proto_common.c
+                       the shared request path and the device status table
   transport.c          vtable + helpers
   transport_curl.c     libcurl implementation
   crypto_shim.h        crypto backend contract (backend-free)
@@ -483,7 +587,7 @@ src/                   library sources
   crypto_shim_common.{h,c}
                        what both share (scrub, serial / date formatting,
                        the compatibility-check test seam)
-  jwt.c                eJWT encode/decode
+  ejwt.c               eJWT encode/decode
   vendor/cjson/        vendored cJSON; vendor/bip39/ the BIP39 wordlist
 examples/              status.c, sign.c — the runnable examples
                        (EHEM_BUILD_EXAMPLES; REQ-API-007)
@@ -1468,21 +1572,28 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
   can be built or verified until upstream routes it; re-swept on every
   firmware upgrade, items promote to a numbered milestone when they go
   live; re-checked at the M10 gate 2026-10-10 and at the M12 gate
-  2026-10-27 — firmware still v1.2.2, list unchanged)*:
-  - `DELETE /api/logger/{id}` — documented, handler exists, dispatch
-    commented out (`/* not available in CC mode */`), every request
-    404s (REQ-SYS-009 hook);
+  2026-10-27 — firmware still v1.2.2, list unchanged; **re-swept at
+  firmware 1.3.1 by STEP-M14-270 (2026-11-28)** against the firmware source
+  at tag `1.3.1` and the OpenAPI file — one item closed, four unchanged)*:
+  - `DELETE /api/logger/{id}` — handler exists, dispatch still commented
+    out at 1.3.1 (`/* not available in CC mode */`, firmware
+    `Firmware/src/api.c:2629-2633`); the `logger:del` scope is valid but
+    unused (OAS 277), every request 404s (REQ-SYS-009 hook);
   - `POST /api/keymgmt/list` "extended version" — in Encedo Manager's
-    endpoint registry; firmware implements GET only (REQ-KEY-001 hook);
-  - `system/health` GET+POST — handler prototypes declared in `api.h`,
-    never routed, no doc page;
+    endpoint registry; firmware 1.3.1 still implements GET only (OAS 4122;
+    REQ-KEY-001 hook);
+  - `system/health` GET+POST — handler prototypes declared in `api.h`
+    (`Firmware/src/api.h:126-127`), still never routed, no OpenAPI path;
   - `stream/*` (4 routes) and `x509/*` (7 routes — an undocumented
     device-side CA: ca/init, ca/cert, ca/sign, cert/<sn>, tls/init) —
-    commented out of the v1.2.2 route table with handler code shipped
-    (`api_crypto.c` stream blocks, `api_x509.c`);
-  - `misc/rnd` — fully commented out (the reason `ehem_random`
-    emulates via IV harvest); if a real RNG endpoint ever ships, swap
-    the emulation for it.
+    still commented out of the 1.3.1 route table (`Firmware/src/api.c:1858-1862`,
+    `2240-2266`, `2474-2482`, `2502-2509`, `2620-2624`) with handler code
+    shipped (`api_crypto.c` stream blocks, `api_x509.c`); firmware 1.3.x
+    rejects the x509 scopes (OAS 410);
+  - ~~`misc/rnd`~~ — **closed at 1.3.1:** superseded by
+    `GET /api/crypto/random[/<n>]` (OAS 6872, 6936), which 2.0.0 binds as
+    `ehem_random` in place of the 1.x IV-harvest emulation (M14 phase 4,
+    REQ-OPS-010).
 
 Unscheduled items — the `system/upgrade` family, `hem-tool fw-upgrade`,
 `system/config/provisioning`, `diag/*` — live in [BACKLOG.md](BACKLOG.md),
@@ -1555,10 +1666,29 @@ not in a milestone (user decision 2026-10-07).
    endpoint — is **403** for sign; get→sign on ONE cached
    `keymgmt:use:<kid>` token is 200 (test_sign_live). The shipped design
    stands: exact per-KID scope, one cached token per KID serving both
-   read (get) and use (sign); details in REQ-OPS-001.
+   read (get) and use (sign); details in REQ-OPS-001. (The firmware
+   citations above are of 1.2.2 — history.) **Firmware 1.3.x (M14):**
+   resolved for good, by the firmware: every required scope is an exact
+   match (the one prefix-matched scope is `storage:disk<N>[:ro|:rw]`), a
+   token may carry an array of up to 8 values, requested scopes are
+   validated (400) and the x509 scopes rejected (OAS 263-287, 409-410);
+   `keymgmt/get` accepts `keymgmt:get`, `keymgmt:gen` or
+   `keymgmt:use:<kid>` (OAS 4546-4563). The SDK keeps `keymgmt:use:<kid>`
+   for every per-key call, validates the scope grammar client-side
+   (REQ-AUTH-013) and caches by scope set with `ehem_auth_prefetch`
+   (REQ-AUTH-014) — the "broader scope" idea of 1.x is gone.
 4. **Device TLS certificate model unknown** (self-signed? per-device CA?)
    — affects transport trust options and `hem-tool` UX. *Resolved by:*
    M1 gate against the real device plus the Python client's TLS handling.
+   **Firmware 1.3.x:** TLS 1.3 only with two suites (OAS 46); an
+   initialised device serves the certificate of its key-storage record
+   `DNS:<hostname>`, an uninitialised PPA the `/tmp` TLS files a classic
+   wipe keeps, an uninitialised EPA its bootstrap TLS; the check-in
+   delivers and the device stores a renewed certificate, served after a
+   reboot (OAS 1935-1949, 540-543; REQ-SYS-003, REQ-NET-005). The virtual
+   HEM sits behind a TLS front end with a publicly trusted certificate, so
+   the expired-certificate recovery cannot be exercised there — the
+   physical validation (STEP-M14-310) covers it.
 5. **MinGW build friction for wolfSSL/libcurl** — less-trodden path than
    MSVC or Linux. M1 built and tested clean on MinGW. **MATERIALIZED at M2,
    RESOLVED same day (2026-07-16):** the X25519 crash on Windows
@@ -1582,7 +1712,54 @@ not in a milestone (user decision 2026-10-07).
    bindings, broker client, and confirm engine are new surface; the one
    session-engine touch is the mobile branch at the ensure-token
    chokepoint (REQ-AUTH-010), leaving the passphrase path byte-identical.
+   **Firmware 1.3.x:** the `ext/*` routes are in the OpenAPI file with
+   their 1.3.1 changes — the dead `ext/token` delay is live (≥ 500 ms,
+   OAS 1440-1444), the `ext/request` `ctx` is bound into the reply, the
+   approved scopes follow the `auth/token` rules (REQ-AUTH-006,
+   REQ-AUTH-007); the broker stays cloud-side and undocumented
+   (REQ-AUTH-008; KNOWN-ISSUES, the findings that still hold).
 7. **API doc may lag device firmware** (DISCREPANCIES.md exists for a
    reason) — *Resolved by:* every binding landing with an integration
    test against the real device; device behavior wins and is recorded in
-   the affected REQ.
+   the affected REQ. **Superseded at M14:** the contract is now the OpenAPI
+   file generated from the firmware source (vendored for 1.3.1; precedence
+   in REQUIREMENTS-MANAGEMENT.md §8); the encedo-hem-api-doc pages are
+   history. What remains of this risk is risk 8.
+8. **The virtual HEM is not the contract** (M14). 2.0.0 is developed and
+   verified on a simulator of firmware 1.3.1 (hem-playground), which can
+   differ from the OpenAPI file and from the physical device — in status
+   order, in what it can provoke (no USB host, no RTC drift, a TLS front
+   end) and in its version string. *Mitigation:* every difference is a row
+   of `docs/FW-1.3.1-DIFFERENCES.md` with the SDK's disposition (lead
+   decision L16 for the rows where both answers are non-OK); the physical
+   device settles them before the release (STEP-M14-310, its own column in
+   the log).
+9. **The 1.2.2 key storage is unreadable on 1.3.1** (M14). The upgrade
+   loses every stored key, the TLS material included; there is no
+   migration (OAS 452-463). *Mitigation:* the procedure (wipe over
+   `http://`, init, `ehem_tls_recover`) is documented (docs/API-GUIDE.md,
+   KNOWN-ISSUES.md) and the SDK supports every step of it over plain HTTP
+   (REQ-SYS-014, REQ-NET-007); the physical unit runs it attended at
+   STEP-M14-310. Consumers with keys on 1.2.2 devices need their own plan.
+10. **The append-only key store fills** (M14). Deletes keep space until a
+   reclaim (OAS 528-530, 3946-4120); a test module that runs the live suite
+   daily accumulates thousands of deleted records, and a full store answers
+   409. *Mitigation:* `ehem_system_defrag_check` / `_start` (REQ-SYS-016,
+   REQ-SYS-017) — the reclaim reboots the device, so it is a disruptive,
+   attended action; the keygen matrix stays `disruptive`.
+11. **Cross-repository harness coupling** (M14). encedo-hem-tool's live
+   suites include `tests/support/integration_env.h` and `ehem_test_keys.h`
+   from the SDK submodule, so a change to the firmware gate, the target
+   selection or the key hygiene changes the tool's tests at its next pin
+   bump. *Mitigation:* the helpers stay public-API-shaped and documented in
+   tests/README.md; the tool's 2.x pin bump is its own work item
+   (docs/RELEASING.md).
+12. **The device clock: RTC and `iat` semantics** (M14). Firmware 1.3.x
+   takes its clock from a check-in's `iat` and — with `trusted_ts` off —
+   from each login's `iat`, caps a bearer at 12 h counted from the clock
+   before the login, and treats a clock still at uptime as "not set" (OAS
+   231, 741-768, 1951-1962). The 1.2.2 unit's RTC drifted ~8 %
+   (KNOWN-ISSUES). *Mitigation:* the drift recoveries (REQ-AUTH-004,
+   REQ-AUTH-009), `checkin_on_login` (REQ-AUTH-005), the uptime-clock rule;
+   the drift and the `RTC_SET` audit lines are re-measured on the physical
+   unit (STEP-M14-310).

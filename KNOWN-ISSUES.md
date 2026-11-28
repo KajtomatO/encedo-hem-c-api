@@ -1,12 +1,216 @@
 # Known issues
 
-## OPEN — Device stalls/hangs under sustained load (dev HEM, fw v1.2.2)
+Two parts: what holds for **firmware 1.3.x** — the firmware SDK 2.0.0
+supports — and the **history** of firmware 1.2.2 and SDK ≤ 1.2.1, each
+entry with its outcome on 1.3.1. Swept for 2.0.0 by STEP-M14-270
+(2026-11-28): every 1.2.2 entry re-checked against the OpenAPI file of
+firmware 1.3.1 (`requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`,
+cited `OAS <line>`) and the firmware source at tag `1.3.1`.
 
-**Status:** open (device/firmware issue; client-side mitigation shipped
+Where the virtual HEM the 2.0.0 development ran on, the OpenAPI file and
+(from STEP-M14-310) the physical device disagree, the finding is a row of
+[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md) with the SDK's
+disposition — that log, not this file, is the record of those differences;
+its "Open probes" list what no run could provoke yet.
+
+## Firmware 1.3.x (current)
+
+### OPEN — Upgrading a device from firmware 1.2.2: keys and TLS unreadable, wipe and init mandatory
+
+**Status:** open (firmware design, no migration). **Affected:** every
+device upgraded to 1.3.1 from an earlier firmware.
+
+Firmware 1.3.1 cannot read a key storage written by an earlier firmware —
+the storage has its own master key, a 32-bit type field and a CRC32 record
+check (DEV-519, DEV-520, DEV-524). After the upgrade the stored keys, the
+TLS key and certificate included, are unreadable, so the device serves no
+HTTPS (OAS 452-463). The configuration (the user key) still reads, and
+`auth/token` and `POST /api/system/config` work over plain HTTP, so the way
+back is a wipe over `http://` and a new initialisation: docs/API-GUIDE.md
+"Upgrading a device to firmware 1.3.1" gives the SDK calls (REQ-SYS-014,
+REQ-AUTH-011, REQ-SYS-013). Every key on the device is lost — keys that must
+survive need a backup outside the device before the upgrade (the device
+exports no private key). The attended run on the physical unit is
+STEP-M14-310.
+
+### OPEN — The key store is append-only until a reclaim (`defrag/start`)
+
+**Status:** open (firmware design). **Affected:** long-lived devices and
+test modules that create and delete many keys.
+
+A key delete marks the record deleted and keeps its first 16 B until the
+next reclaim; new keys are always appended, so the space of deleted
+records is not reused until `GET /api/system/defrag/start` rewrites the
+store at the next boot (OAS 528-530, 3946-4120). A full store answers 409
+on create / import / derive (`EHEM_ERR_STATE`). The virtual HEM counted
+2141 deleted records after a day of M14 live runs (every run creates and
+deletes `EHEMTEST` keys); one reclaim brought it to 0 (difference log, "Run
+2026-11-27 (STEP-M14-250 …)"). **SDK:** `ehem_system_defrag_check()` reads
+the dry-run report (`deleted`, `reclaimable`, …) and
+`ehem_system_defrag_start()` requests the reclaim — the device reboots,
+which ends every token (next entry); the live test of the start is in the
+`disruptive` label (REQ-SYS-016, REQ-SYS-017). The list / search envelope
+shows the count too (`ehem_key_page.deleted`), and `ehem_system_selftest()`
+the deleted space as `repo_stats` `fragmented`.
+
+### OPEN — Every reboot invalidates every token
+
+**Status:** open (firmware design). **Affected:** every bearer of every
+user of the module.
+
+Bearer tokens are signed with the per-boot session key, so a reboot — or a
+remote lock (check-in action `L`) — makes every issued token invalid
+(OAS 216-221). Reboots come from `ehem_system_reboot()`, the reclaim
+(`ehem_system_defrag_start()`), a wipe, the 1.3.1 watchdog and fault
+handlers (the stall entry in the history) and power cycles. **SDK:** the
+calls that reboot drop their context's token cache; any other context
+meets a 401 on its next request and re-acquires once (REQ-AUTH-003) — a
+passphrase session silently, a mobile session with one new phone push. A
+bearer the caller holds itself (the one `ehem_ext_token()` returns) is
+simply dead, and a cache entry seeded without a login session (the
+`ehem_device_init()` token) has nothing to re-acquire with — the call
+fails. The SDK never reboots the device on its own (REQ-NET-005: a renewed
+certificate waits for the caller's reboot).
+
+### OPEN — The ML-DSA lock (30 s) and the default request timeout (30 s)
+
+**Status:** open (by design on both sides; documented). **Affected:**
+`ehem_mldsa_sign()` / `ehem_mldsa_verify()` from several sessions at once.
+
+The device runs all ML-DSA work under one lock with a 30 s wait, and a key
+stored in the seed format can wait up to another 30 s for it first (OAS
+502, 7780-7786); the SDK's default `total_timeout_ms` is 30 s too. A
+contended lock therefore shows up as the SDK's own timeout
+(`EHEM_ERR_NETWORK`) or as the device's 409 (`EHEM_ERR_STATE`) / 404,
+depending on the race. **SDK:** documented in docs/API-GUIDE.md "The
+ML-DSA lock and the request timeout" — an application that runs ML-DSA
+from several sessions sets `total_timeout_ms` to at least 65000; the SDK
+does not extend the timeout per call (REQ-OPS-008, REQ-NET-004). Not
+provoked live (no route holds the lock long enough on the virtual HEM).
+
+### OPEN — Device clock drift (measured on firmware 1.2.2; re-measure on 1.3.1)
+
+**Status:** open (physical-device issue; client recoveries shipped).
+**Affected:** the login and the mobile flow on a device whose clock drifts
+away from the client's.
+
+On firmware 1.2.2 the development unit's RTC **gained ~8 %
+continuously** — measured twice via the challenge `exp` (= device time +
+60 s): ~77 min ahead after ~15.4 h of uptime, and ~380 s ahead after ~80
+min of uptime after a power cycle (2026-07-17). The SDK requests a bearer
+`exp` of local time + 3600 s; once the device clock is further ahead, the
+eJWT is already expired for the device and the login fails with 401 —
+roughly 12 h after the last resync. A check-in resyncs the clock
+(`ehem_system_checkin()`, verified twice that day).
+
+What firmware 1.3.1 changes (OAS 231, 716-718, 741-768, 1951-1962):
+
+- with `trusted_ts` **off**, every successful login whose `iat` is in range
+  and later than the initialisation time sets the RTC from `iat`, so the
+  login heals the clock itself; with `trusted_ts` **on** only a check-in
+  sets it (and the login challenge is 403 until then);
+- the issued token's `exp` is capped at 12 h, counted from the clock before
+  the login — the "clamp instead of reject" idea of 1.2.2 is half done: the
+  eJWT's own `exp` is still checked first, so a clock more than 3600 s ahead
+  still gives 401;
+- a check-in that moves the clock by more than 60 s writes an `RTC_SET`
+  audit line with the old and the new time — a drift measurement readable
+  from the audit log.
+
+**SDK (shipped since 1.x, kept in 2.0.0):** the drift-gated check-in and
+retry on a login 401 / RTC 403 / stale mobile authreq (REQ-AUTH-004,
+REQ-AUTH-009), the opt-in `checkin_on_login` (REQ-AUTH-005 — the
+"check-in at session start" recommended for encedo-pkcs11 in 2026-07); a
+device whose clock is still its uptime (challenge `exp` below 1631050000)
+is no drift evidence, so its 401 is `EHEM_ERR_AUTH_FAILED` at once. The
+virtual HEM takes its clock from its host and shows no drift. **To do:**
+re-measure the drift and read the `RTC_SET` lines on the physical unit at
+STEP-M14-310. **Upstream:** calibrate the clock source.
+
+### OPEN — ExtAuth / broker findings that still hold (cloud and app, from M8)
+
+**Status:** open (cloud service and phone app behaviour, not firmware).
+The items of the 2026-08 M8 record (history below) that firmware 1.3.1
+does not change:
+
+1. **The broker rejects drifted authreqs.** `POST
+   api.encedo.com/notify/event/new` checks the authreq's `iat` against the
+   broker's clock with almost no tolerance for the future (401 "Cannot
+   handle token prior to …"), so a device clock ahead of real time breaks
+   the mobile login within minutes of a resync. **SDK:**
+   `ehem_ext_confirm_begin()` runs one drift-gated check-in and re-fires the
+   push (REQ-AUTH-009; the 2 s forward gate). Depends on the device clock
+   (previous entry); re-check on the physical unit (STEP-M14-310).
+2. **`ext/request` ignores a request-body `exp`.** The authreq lifetime is
+   fixed: `iat` + 3600 s, or `iat` + 900 s when the first `keymgmt:use:<kid>`
+   value names an existing key (OAS 1328-1336). A tester / doc note.
+3. **The broker geolocates callers.** `event/new` replies and completed
+   events carry `ipinfo_you` / `ipinfo_aid` / `ipinfo_eid` (IP, host name,
+   city, organisation, coordinates of the caller) for the phone's approval
+   screen; consumers should know this leaves the machine.
+4. **The Encedo app caps mobile bearers at 15 minutes.** The phone stamps
+   its authreply with `exp` = `iat` + 900; firmware 1.3.1 takes that `exp`,
+   capped at 12 h, and gives a bearer of 5 min when the authreply has none
+   (OAS 231, 484-489; REQ-AUTH-007). Mobile-mode consumers re-push at that
+   cadence; the simulated authenticator of the tests copies the authreq
+   `exp`.
+
+### NOTE — TLS 1.3 only
+
+The device's HTTPS listener speaks **TLS 1.3 only** with the suites
+`TLS_CHACHA20_POLY1305_SHA256` and `TLS_AES_256_GCM_SHA384` (OAS 46). A
+libcurl built on a TLS library without TLS 1.3 cannot connect; the SDK's
+release packages (wolfSSL 5.7.2, OpenSSL 3.5) and the distributions'
+current libraries all speak it. The listener starts only after the
+power-up self-test and only when a certificate and key are available (OAS
+46-47): an initialised device whose key storage cannot be read (the
+upgrade entry above) serves plain HTTP only.
+
+### Tracked elsewhere
+
+- **The OpenAPI file vs the virtual HEM** — every difference found during
+  M14 is a row of [docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md)
+  (lead decision L16 for the rows where both answers are non-OK), checked
+  against the physical device at STEP-M14-310.
+- **The 1.2.2 load stall** — the firmware 1.3.1 watchdog and fault hooks
+  change the failure mode (history below); the re-test on the physical
+  unit is STEP-M14-310. The client mitigations stay: `./dev test it`'s
+  `EHEM_TEST_REPEAT` (3 attempts), `EHEM_TEST_PACE_MS` (150 ms) and the
+  opt-in `--reboot-each` diagnostic (REQ-TEST-005).
+
+## History: firmware 1.2.2 / SDK ≤ 1.2.1
+
+Entries of the 1.x era, kept for the record. Each heading says what it
+became on firmware 1.3.1; the text below the status line is the 1.x
+record as it was.
+
+### HISTORY (fw 1.2.2) — Device stalls/hangs under sustained load (dev HEM, fw v1.2.2) — re-test on 1.3.1 pending
+
+**On firmware 1.3.1 (STEP-M14-270, 2026-11-28):** two of the three upstream
+fixes below are in. The RSWDT watchdog is armed at 16 s (DEV-464; firmware
+`Firmware/src/main.c:331-338`, fed by the main loop at `:1820`), so a hang
+now resets the device instead of needing a power cycle. A stack overflow
+sets FLS `0x20` and resets (`main.c:2611-2622`); a malloc failure sets FLS
+`0x10` and does not reset (`main.c:2624-2636`) — an FLS state answers most
+endpoints with 409 (OAS 349); a failed assert still spins in a critical
+section, which the watchdog then resets (`main.c:2809` on — inferred, not
+observed); a fault reset is audited as `FAULT_RESET` at the next boot (OAS
+517); the servers start only after the power-up self-test (OAS 47). Every
+reset ends every token (the current part, "Every reboot invalidates every
+token"). Whether the stall itself is gone is not known — the virtual HEM is
+not representative — so the physical unit re-runs the full live and
+disruptive suites at STEP-M14-310. The client mitigations below stay,
+relabelled: `EHEM_TEST_REPEAT` (3 attempts) and `EHEM_TEST_PACE_MS` (150 ms)
+are `./dev test it`'s defaults for any target, `--reboot-each`
+(REQ-TEST-005) is a diagnostic for ruling out accumulated device state, and
+the keygen matrix keeps its `disruptive` label until the physical 1.3.1
+device has run it (REQ-TEST-004).
+
+**Status (1.x record):** open (device/firmware issue; client-side mitigation shipped
 2026-07-17). **Affected:** all `integration`-labeled tests; surfaced running
 the M5 suite.
 
-### Symptom
+#### Symptom
 
 The development HEM (my.ence.do, fw v1.2.2-DIAG) intermittently stops
 responding. Two grades were observed: **transient stalls** — an operation
@@ -15,7 +219,7 @@ its own — and **hard hangs** — the device stops answering entirely and only 
 physical power-cycle brings it back. The hard hang appeared after the full
 integration suite; a single test rarely triggers it.
 
-### What it is NOT (ruled out by reproduction, 2026-07-17)
+#### What it is NOT (ruled out by reproduction, 2026-07-17)
 
 Per-operation probes (create → list → get → sign → delete for all 23 firmware
 key types, run twice; plus 60 back-to-back signs ≈ 240 TLS connections) all
@@ -26,7 +230,7 @@ load** whose probability rises with total operation count / run length — which
 is why it looked like "the matrix test" (the longest test = the most chances to
 hit a non-recovering stall).
 
-### Why a hang needs a physical reboot
+#### Why a hang needs a physical reboot
 
 - The **watchdog is disabled** in firmware (`user_board.c:342`,
   `WDT->WDT_MR = WDT_MR_WDDIS`), so nothing on-device recovers a hang.
@@ -44,7 +248,7 @@ The exact exhausted resource (heap fragmentation, a blocking flash/audit-log
 write, a task stall) could not be pinned from the client — it needs the
 device's debug UART captured during a hang.
 
-### Update (M7, 2026-07-18 → 22): repo debris NOT the cause
+#### Update (M7, 2026-07-18 → 22): repo debris NOT the cause
 
 Two more data points weaken the "sustained load / heap fragmentation" reading:
 
@@ -61,7 +265,7 @@ Two more data points weaken the "sustained load / heap fragmentation" reading:
   missing TLS material during recovery windows. Root cause still needs the
   device UART.
 
-### Mitigation (client-side, shipped)
+#### Mitigation (client-side, shipped)
 
 - **Stall-retry:** `./dev test it` runs the integration suite with
   `ctest --repeat until-pass:${EHEM_TEST_REPEAT:-3}`; a test that hits a
@@ -79,14 +283,14 @@ Neither prevents a rare hard hang (only the firmware can), but together they let
 the suite pass reliably on the flaky device instead of failing on the first
 stall.
 
-### Upstream (firmware) fixes to file
+#### Upstream (firmware) fixes to file
 
 - Re-enable the watchdog so a stall self-recovers via reset.
 - Give `vApplicationMallocFailedHook` / `vApplicationStackOverflowHook` /
   `vAssertCalled` real bodies (log + reset, not spin).
 - Investigate the stall itself under sustained API load.
 
-### 2026-08-06 update: the keygen matrix is now a reliable trigger — quarantined
+#### 2026-08-06 update: the keygen matrix is now a reliable trigger — quarantined
 
 The M5-era conclusion "not any single crypto op / not any single test"
 is FALSIFIED on the current device state: during the M8 gate,
@@ -108,7 +312,7 @@ kills the device; run the matrix deliberately via `./dev test it -d`
 with a power-cycle on standby. Root cause still needs device UART +
 firmware work (watchdog re-enable) upstream.
 
-### 2026-08-06 (M9 gate): the intermittent variant persists without the matrix
+#### 2026-08-06 (M9 gate): the intermittent variant persists without the matrix
 
 At the M9/1.0 gate, a matrix-FREE `./dev test it` sweep stalled the
 device hard at test 15 of 23 (`test_sign_live` onward all UNREACHABLE),
@@ -117,60 +321,27 @@ quarantine removed the reliable trigger but not the underlying
 sustained-load hang. Post-power-cycle the identical sweep ran **23/23
 green (337 s)** on the first try (the established recovery pattern).
 
-## OPEN — Device clock runs ~8% fast; login breaks after ~12 h; check-in resyncs
+### FIXED in fw 1.3.1 — PQC endpoint response bugs (fw v1.2.2): decaps `alg` leak, mldsa-verify raw status
 
-**Status:** open (device/firmware issue; workaround known, SDK/consumer
-recommendation below). **Affected:** every authenticated call — the login
-starts failing device-wide once the drift accumulates.
+**On firmware 1.3.1 (STEP-M14-270, 2026-11-28): both fixed — closed.**
 
-### Symptom and measurements (dev HEM my.ence.do, fw v1.2.2-DIAG, 2026-07-17)
+1. `mlkem/decaps` passes the KEM's `alg_used` (firmware
+   `Firmware/src/api_crypto.c:3884`, DEV-481) and the reply's `alg` is a
+   required enum (OAS 12486-12491). The SDK 2.0 handling inverts: the live
+   test asserts the decaps `alg` equal to the key's set, and
+   `EHEM_PQC_ALG_SIZE` is reliable in every reply (REQ-OPS-007 rev 3,
+   STEP-M14-220).
+2. `mldsa/verify` answers 200 `{"verified": false}` for an invalid
+   signature (OAS 339) and 409 when the ML-DSA lock is busy (OAS 502,
+   7786). `ehem_mldsa_verify` reads `verified` — `EHEM_OK` /
+   `EHEM_ERR_VERIFY_FAILED` / `EHEM_ERR_PROTOCOL` — and maps the 409 to
+   `EHEM_ERR_STATE` (REQ-OPS-008 rev 3, STEP-M14-040 / STEP-M14-220).
 
-Every login returned **401 on the token POST** with correct credentials.
-Root cause: the device RTC **gains ~8% continuously** — measured twice via
-the challenge `exp` (= device_now + 60): ~77 min ahead after ~15.4 h of
-uptime, and ~380 s ahead after ~80 min of uptime following a power-cycle.
-Since STEP-M2-045 the SDK requests bearer `exp = local_now + 3600`; once the
-device clock is more than that ahead, the requested expiry is already in the
-device's past → the eJWT is rejected as expired. At ~8% drift that happens
-roughly **12 hours after the last resync**.
-
-The existing automatic recovery (REQ-NET-005 / REQ-AUTH-001) does NOT
-trigger here: it keys on expired-cert TLS failures and on a challenge-GET
-403, not on a token-POST 401.
-
-### Workaround
-
-`ehem_system_checkin()` (or encedo-hem-tool's `hem-tool checkin`): the check-in flow resyncs
-the device clock as a side effect — verified twice on 2026-07-17 (challenge
-`exp` returned to exactly now + 60 both times). Run it after any device
-power-cycle and periodically on long-lived deployments.
-
-### Recommendation for consumers / possible SDK feature (note 2026-07-17)
-
-The **encedo-pkcs11 (Cryptoki) implementation should probably run a
-check-in whenever a new session starts** (C_Initialize or first
-C_OpenSession per slot) — it is one unauthenticated round-trip, it heals
-both known device time/cert pathologies (this drift and the REQ-SYS-003
-certificate rotation), and it makes the later authenticated calls
-predictable. Possibly this belongs in the SDK itself as an **opt-in
-option** (e.g. `ehem_options.checkin_on_login`, or extending the
-REQ-NET-005-style auto-recovery to a single check-in + retry on a login
-401) so every consumer gets it without re-implementing. Not decided —
-candidate REQ for a future milestone (user note, 2026-07-17).
-
-### Upstream (firmware) fixes to file
-
-- RTC gains ~8% — calibrate/fix the clock source.
-- Consider tolerating a client `exp` beyond the intended lifetime by
-  clamping instead of rejecting (defense against exactly this drift).
-
-## OPEN — PQC endpoint response bugs (fw v1.2.2): decaps `alg` leak, mldsa-verify raw status
-
-**Status:** open (firmware bugs; the SDK ships defensive handling for both).
+**Status (1.x record):** open (firmware bugs; the SDK ships defensive handling for both).
 **Affected:** `/api/crypto/pqc/mlkem/decaps` and `/api/crypto/pqc/mldsa/verify`.
 Both found at STEP-M6-050 from firmware source and confirmed live 2026-07-17.
 
-### 1. `mlkem/decaps` echoes an unwritten buffer as `alg`
+#### 1. `mlkem/decaps` echoes an unwritten buffer as `alg`
 
 `CRYPTO_MLKEM_Decaps` takes no `alg_used` parameter (crypto.h:27), but the
 handler passes its scratch buffer anyway and serializes it into the response
@@ -183,7 +354,7 @@ truncated, never interpreted (REQ-OPS-007).
 **Upstream fix:** thread `alg_used` through decaps like encaps, or drop the
 field from the decaps response.
 
-### 2. `mldsa/verify` reports failure with a raw error code as the HTTP status
+#### 2. `mldsa/verify` reports failure with a raw error code as the HTTP status
 
 Every other crypto handler maps a failed operation to 406; the mldsa-verify
 handler returns `CRYPTO_MLDSA_Verify`'s raw failure code straight into the
@@ -194,13 +365,48 @@ ANY completed non-200/non-auth status — including out-of-range ones — to
 `EHEM_ERR_DEVICE` with the raw status retrievable (REQ-OPS-008; unit tests
 pin 65307/−229/100). **Upstream fix:** add the missing 406 mapping.
 
-## OPEN — M7 firmware/doc divergences (fw v1.2.2): keymgmt + wrap + storage + logger
+### RESOLVED by fw 1.3.x — M7 firmware/doc divergences (fw v1.2.2): keymgmt + wrap + storage + logger
 
-**Status:** open (firmware/doc bugs; the SDK ships correct behavior grounded in
+**On firmware 1.3.1 (STEP-M14-270, 2026-11-28): all six moved to history.**
+
+1. `keymgmt/update` — **fixed:** each field on its own, an absent field
+   kept, `descr: ""` removes it, neither field 400 (OAS 478-483,
+   4891-4897). `ehem_key_update(ctx, kid, label, descr_op, descr,
+   descr_len)` with `EHEM_KEY_DESCR_KEEP` / `_SET` / `_REMOVE`
+   (REQ-KEY-007 rev 3, STEP-M14-110); encedo-hem-tool's re-send of the
+   stored descr becomes unnecessary at its pin bump.
+2. `keymgmt/derive` — **redesigned:** HKDF-SHA512 with `hkdf_salt` and
+   info `"encedo-derive:v1:<type>"`, reproducible off the device; a repeat
+   is 409; an HMAC parent without a peer is new (OAS 5136-5170;
+   REQ-KEY-009, STEP-M14-120 — `test_derive_live` now asserts the local
+   reconstruction instead of pinning the mismatch).
+3. `keymgmt/import` — **fixed:** an exact length per type, at most 2592 B,
+   full point checks and an X25519 public-key check; a duplicate is 409 →
+   `EHEM_ERR_STATE` (OAS 5009-5025, 5101-5117; REQ-KEY-008, STEP-M14-100).
+   Whether the dedup index survives a delete is not stated by the OAS (a
+   deleted record keeps 16 B until the reclaim, OAS 528-530); the tests keep
+   per-run-unique material.
+4. `cipher/wrap` `"encedo-kek"` — **obsolete:** the derived KEK is
+   HKDF-SHA512 with `hkdf_ctx` + `hkdf_salt` and the label
+   `"encedo-wrap:v1:aes<bits>:"` (OAS 497-501); a caller context starting
+   with `encedo-` is refused (OAS 385-387). `ehem_wrap` / `ehem_unwrap` take
+   `const ehem_derive_args *` (REQ-OPS-009 rev 3, STEP-M14-070).
+5. `storage` uninitialised `sub` — **fixed** (firmware
+   `Firmware/src/api_storage.c:54`, `:166`, DEV-463). The disruptive label
+   of `test_storage_live` stays for its other reason, the USB exposure of the
+   disk (REQ-SYS-010 rev 3, STEP-M14-180).
+6. `logger/{id}` format — **documented:** audit-log format v2 (a header
+   line, per-file signing key, `KEY_INIT` header record, every line signed,
+   `LOGGER_KEY_ROTATE`; OAS 8239-8268); the open session file is 409 →
+   `EHEM_ERR_STATE` (was 406, OAS 8235-8237). `ehem_logger_get` still returns
+   the body verbatim (REQ-SYS-009 rev 3, STEP-M14-180; an offline v2
+   verifier is BACKLOG item 13).
+
+**Status (1.x record):** open (firmware/doc bugs; the SDK ships correct behavior grounded in
 the real device). **Affected:** the M7 keymgmt, cipher-wrap, storage, and logger
 groups. All found + confirmed live 2026-07-18; upstream-doc / firmware filings.
 
-### 1. `keymgmt/update` is a whole-record rewrite — an omitted `descr` CLEARS it
+#### 1. `keymgmt/update` is a whole-record rewrite — an omitted `descr` CLEARS it
 
 `api_post_keymgmt_update` rewrites the key's entire metadata record, so a body
 with `label` but no `descr` wipes any stored DESCR — NOT "left unchanged" as
@@ -210,7 +416,7 @@ update` (encedo-hem-tool, its REQ-TOOL-011 rev 2) re-sends the stored descr
 when `--descr` is omitted so the CLI is least-surprise (REQ-KEY-007 rev2). **Fix:** correct the doc,
 or make the firmware merge omitted fields.
 
-### 2. `keymgmt/derive` output is not externally reproducible
+#### 2. `keymgmt/derive` output is not externally reproducible
 
 The derived key is NOT `HKDF-SHA256(ECDH-secret, "encedo-<type>")` as
 `keymgmt/derive.md` describes: the repo's key-generation step applies an
@@ -228,7 +434,7 @@ only"; `test_derive_live` pins the mismatch so a doc-conformant firmware change
 surfaces (REQ-KEY-009 rev2). **Fix:** document the real derivation, or make it
 match the spec.
 
-### 3. `keymgmt/import` — the 70-byte pubkey cap is dead code
+#### 3. `keymgmt/import` — the 70-byte pubkey cap is dead code
 
 The handler validates `pubkey` with `isvalid_base64(.., 66+4)`, nominally
 capping decoded length at 70 bytes — but that length check never fires (the
@@ -243,7 +449,7 @@ non-compacted deleted slots. Recorded as a REQ-KEY-008 open criterion (the tests
 now use per-run-unique material); confirm at leisure. **Fix:** repair the
 length check; make delete+compaction drop the dedup index entry.
 
-### 4. `cipher/wrap` HKDF info string is `"encedo-kek"`, not the documented `"encedo"`
+#### 4. `cipher/wrap` HKDF info string is `"encedo-kek"`, not the documented `"encedo"`
 
 `CRYPTO_Wrap`'s ECDH-derived-KEK HKDF uses info = `"encedo-kek"` ‖ ctx
 (crypto.c:57 `CRYPTO_HKDF_CONTEXT_KEK`) — a THIRD literal, distinct from both
@@ -254,7 +460,7 @@ secret's real length, so wrap IS externally reproducible. **SDK handling:** the
 `ehem_wrap` header documents `"encedo-kek"`; `test_wrap_live` pins it
 (REQ-OPS-009 rev2). **Fix:** correct the doc.
 
-### 5. `storage/unlock` + `storage/lock` read an uninitialized `sub` pointer
+#### 5. `storage/unlock` + `storage/lock` read an uninitialized `sub` pointer
 
 Both handlers evaluate `strcmp(sub, "M")` before `sub` is assigned (it is only
 set inside the audit-log branch — api_storage.c:44-46 / :132-134): undefined
@@ -264,7 +470,7 @@ handling:** the live test stays `disruptive`-labeled (UB + the unlock exposes
 the microSD to the USB host) — REQ-SYS-010 rev2. **Fix:** assign `sub` before
 the scope check.
 
-### 6. `logger/{id}` files are pipe-delimited, not "JSON-like"
+#### 6. `logger/{id}` files are pipe-delimited, not "JSON-like"
 
 Downloaded audit-log files are a `# Encedo nGINE FW <ver>` header line followed
 by pipe-delimited records (`seq|ts|type|result|…|sig|chain`, base64url fields),
@@ -272,7 +478,17 @@ not the "one JSON-like record per line" `logger/get.md` states. **SDK
 handling:** `ehem_logger_get` returns the body verbatim (never parses it); the
 header documents the real shape (REQ-SYS-009). **Fix:** correct the doc.
 
-## OPEN — M8 ExtAuth/broker findings (fw v1.2.2 + api.encedo.com, 2026-08-05/06)
+### PARTLY FIXED in fw 1.3.1 — M8 ExtAuth/broker findings (fw v1.2.2 + api.encedo.com, 2026-08-05/06)
+
+**On firmware 1.3.1 (STEP-M14-270, 2026-11-28):** (2) the `ext/token`
+anti-bruteforce delay is **fixed** — every reply after the JSON parse is
+padded to ≥ 500 ms, ≥ 1500 ms after more than three failures, a device-wide
+counter (firmware `Firmware/src/api_auth.c:90-139`; OAS 1440-1444; measured
+on the virtual HEM, difference log); (4) `keymgmt/get` **returns the
+list-style record** with `label`, `created` and the `EXTAID` `descr` of a
+pairing (OAS 4546-4600; REQ-KEY-003, REQ-TEST-006). Items (1), (3), (5) and
+(6) are not firmware matters and still hold — the current part,
+"ExtAuth / broker findings that still hold".
 
 Discovered while building and attending the M8 mobile-auth milestone
 (details in REQ-AUTH-006..010 / REQ-TOOL-016; every item live-verified).
@@ -323,9 +539,21 @@ Discovered while building and attending the M8 mobile-auth milestone
    authenticator (tests) copies the authreq `exp` instead, so tests see
    the full lifetime.
 
-## OPEN — A wipe does not always remove the TLS material (fw v1.2.2)
+### RESOLVED in fw 1.3.1 — A wipe does not always remove the TLS material (fw v1.2.2)
 
-**Status:** open (observation, cause unknown). **Affected:** REQ-SYS-014
+**On firmware 1.3.1 (STEP-M14-270, 2026-11-28): resolved — the behaviour is
+deterministic and documented.** A PPA classic wipe keeps `/tmp/tls.json`
+and `/tmp/tls.crt`, so HTTPS starts again after it while the device is
+uninitialised (DEV-519; OAS 46, 540-543); the factory wipe
+(`EHEM_WIPE_FACTORY`) formats the internal disk and removes them; an EPA
+unit without an initialisation serves its bootstrap TLS. After a new
+initialisation the device loads its TLS material from the (empty) key
+storage, so `ehem_tls_recover()` restores HTTPS. `include/ehem/system.h`
+(`ehem_system_wipeout`) and docs/API-GUIDE.md state it (REQ-SYS-014 rev 3,
+REQ-SYS-022, STEP-M14-250). The 1.2.2 observations below remain unexplained
+and are history.
+
+**Status (1.x record):** open (observation, cause unknown). **Affected:** REQ-SYS-014
 (and encedo-hem-tool's REQ-TOOL-022) texts; no functional failure.
 
 The 2026-07-22 wipe of the test device (fw v1.2.2-DIAG) left it serving
@@ -341,7 +569,12 @@ difference is not known. hem-tool (encedo-hem-tool) no longer suggests
 `recovery` after init or wipe (its REQ-TOOL-021 rev 3, REQ-TOOL-022 rev 2);
 run it only if HTTPS does not verify.
 
-## FIXED in 1.2.0 — 1.1.0 `ext pair`: the new Encedo Auth app rejects the QR
+### SDK history (firmware-independent)
+
+The four entries below are SDK / tool records of the 1.x line with no
+firmware part; they hold unchanged for 2.0.0.
+
+#### FIXED in 1.2.0 — 1.1.0 `ext pair`: the new Encedo Auth app rejects the QR
 
 **Status:** fixed in 1.2.0 (STEP-M12-137; found by the user on
 `v1.2.0-rc2`, 2026-10-20). **Affected:** `hem-tool ext pair` in 1.0.0 and
@@ -372,7 +605,7 @@ it (REQ-TOOL-016 rev 3). 1.0/1.1 users pair from the Manager or upgrade
 hem-tool; SDK consumers that built the payload themselves call the new
 function.
 
-## FIXED in 1.2.0 — 1.1.0 `ext pair` on Windows: the terminal QR is "a mess of chars"
+#### FIXED in 1.2.0 — 1.1.0 `ext pair` on Windows: the terminal QR is "a mess of chars"
 
 **Status:** fixed in 1.2.0 (STEP-M12-137; found by the user on
 `v1.2.0-rc3`, 2026-10-20). **Affected:** `hem-tool.exe ext pair` in 1.0.0,
@@ -388,7 +621,7 @@ SDK's 1.2.1 — the full record, the 1.1.0 workaround (`chcp 65001`) and the
 follow-up about other device strings in the console's code page (this
 repository's BACKLOG item 12, moved) live there.
 
-## FIXED in 1.2.0 — 1.1.0 release hem-tool: a foreign libwolfssl crashes it, a missing libwolfssl.dll stops it before `main`
+#### FIXED in 1.2.0 — 1.1.0 release hem-tool: a foreign libwolfssl crashes it, a missing libwolfssl.dll stops it before `main`
 
 **Status:** fixed in 1.2.0 (M12). **Affected:** the 1.1.0 release
 binaries (REQ-BUILD-005), and any consumer of the SDK built against one
@@ -424,13 +657,13 @@ companion asset: put the library from the release's
 works only with the same soname AND build configuration
 (`BUILD-CONFIG.txt`) — which 1.2.0 now checks instead of crashing.
 
-### Symptom (1.1.0)
+##### Symptom (1.1.0)
 
 2026-10-10, v1.1.0-rc4 Linux archive: `hem-tool init-device` printed its
 first lines and aborted with `*** stack smashing detected ***`. The same
 binary works when the companion `libwolfssl.so.42` sits next to it.
 
-### Cause (1.1.0)
+##### Cause (1.1.0)
 
 hem-tool looks for `libwolfssl.so.42` in its own directory first (RUNPATH
 `$ORIGIN`), then in the system library path. Without the companion file it
@@ -446,13 +679,13 @@ with other options is just as unsafe. On Windows the same applies to a
 different `libwolfssl.dll` found on `PATH` (e.g. MSYS2's) when the
 companion DLL is not next to `hem-tool.exe`.
 
-## RESOLVED — Windows (MinGW) X25519 crash: missing wolfCrypt_Init()
+#### RESOLVED — Windows (MinGW) X25519 crash: missing wolfCrypt_Init()
 
 **Status:** resolved 2026-07-16 (same day it was shelved). **Affected:**
 REQ-AUTH-001 (auth crypto), REQ-BUILD-002 (CI on Windows). The `windows-mingw`
 CI job is **re-enabled**; 12/12 unit tests pass on Windows (MSYS2 MINGW64).
 
-### Symptom (historical)
+##### Symptom (historical)
 
 On Windows, the M2 crypto unit tests (`test_crypto`, `test_ejwt`) crashed with
 `EXCEPTION_ACCESS_VIOLATION` the moment any X25519 operation ran. PBKDF2 and
@@ -460,7 +693,7 @@ HMAC-SHA256 (also wolfCrypt) worked fine; only curve25519 crashed. Two earlier
 theories (curve25519_key struct-ABI mismatch, then "miscompiled SP-math in the
 packaged DLL") did not survive debugging.
 
-### Actual root cause
+##### Actual root cause
 
 The SDK never called `wolfCrypt_Init()`. gdb named the full crash chain:
 
@@ -481,7 +714,7 @@ The SDK never called `wolfCrypt_Init()`. gdb named the full crash chain:
   identically without `wolfCrypt_Init()` and reproduces the RFC 7748 §6.1
   vectors byte-for-byte with it. **The packaged wolfSSL is fine.**
 
-### Fix (2026-07-16)
+##### Fix (2026-07-16)
 
 - `ehem_crypto_backend_global_init/cleanup` (`wolfCrypt_Init/Cleanup`) in
   `src/crypto_shim.{h,c}`, orchestrated by `ehem_global_init/cleanup`
@@ -491,7 +724,7 @@ The SDK never called `wolfCrypt_Init()`. gdb named the full crash chain:
   covered too (the default curl transport factory already ran it).
 - `test_crypto` / `test_ejwt` call `ehem_global_init()` in `main`.
 
-### Residual notes
+##### Residual notes
 
 - The struct-free `wc_curve25519_generic` shim is **kept**: the MSYS2 package's
   installed `options.h` does NOT define `WOLFSSL_CURVE25519_BLINDING` even

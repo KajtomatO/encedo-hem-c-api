@@ -170,7 +170,10 @@ run locally (decision D8).
       pubkey / kem refused, Authentication, the reply, the statuses with the
       403 / 406 details, the ARG list); the API-GUIDE `ehem_hpke_open` row;
       docs_coverage Passed.
-- [ ] Docs (STEP-M14-270): docs/COVERAGE.md lists the route as bound.
+- [x] Docs (STEP-M14-270): docs/COVERAGE.md lists the route as bound.
+      — 2026-11-28 (STEP-M14-270): `POST /api/crypto/hpke/open` (OAS 7489),
+      build All, BOUND (2.0.0), `ehem_hpke_open` (`ehem_hpke_opened_free`),
+      REQ-OPS-016; the path check 89 / 89, 0 problems.
 - [x] Live on the virtual HEM (STEP-M14-230): the seal → open round trips
       of REQ-OPS-015 (eight KEMs, the X-Wing pair, the 3 × 3 suites, the
       boundary sizes) return the original message, with the suite names

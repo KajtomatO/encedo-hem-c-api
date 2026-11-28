@@ -5,59 +5,88 @@ A portable **C99 client library** (the *Encedo HEM C SDK*, symbol prefix
 device over its REST/HTTPS API. Its first consumer is the `encedo-pkcs11`
 module.
 
-> **In development: 2.0.0 for HEM firmware 1.3.x** (milestone M14,
-> decomposed 2026-11-26; see ARCHITECTURE.md §11). 2.0.0 supports
-> firmware 1.3.x only and breaks the ABI (SONAME `.so.2`); devices on
-> firmware 1.2.2 stay on 1.2.1. Until 2.0.0 is released the text below
-> describes 1.2.1.
+> **Status: 2.0.0 in development, for HEM firmware 1.3.x** (milestone M14,
+> ARCHITECTURE.md §11; no release candidate yet — the RC gate STEP-M14-300
+> tags `v2.0.0-rc1`, the release gate STEP-M14-320 the release). The latest
+> release is [1.2.1](https://github.com/KajtomatO/encedo-hem-c-api/releases/latest)
+> (2026-11-03), for firmware 1.2.2.
 >
-> **Status: 1.2.1 (2026-11-03)** — the latest release is
-> [1.2.1](https://github.com/KajtomatO/encedo-hem-c-api/releases/latest)
-> (M13 gate passed 2026-11-03; tested as `v1.2.1-rc2`).
-> 1.2.1 is a **patch**: `hem-tool`, the command-line
-> client, has moved to its own repository,
-> [encedo-hem-tool](https://github.com/KajtomatO/encedo-hem-tool)
-> (versions of its own; `c-v1.3.0`, released 2026-10-28, is built on this
-> SDK's 1.2.0 package), so this repository builds, tests and releases the
-> **SDK libraries only** — 8 release assets instead of 12 — and gains
-> runnable [examples](examples/), the test support as a linkable target
-> (`ehem::test-support`) with a gated `add_subdirectory` consumer shape,
-> and `tls-probe` as the release job's certificate-classifier driver.
-> Nothing under `include/` changes: the 1.0 ABI (SONAME `.so.1`) stands.
-> The SDK covers the device API end to end: the full eJWT auth flow
-> (passphrase and mobile push-confirmation), device initialisation and
-> factory reset, key management
-> (list/search/get/create/delete/update/import/derive), every crypto
-> operation (ExDSA sign/verify, ECDH, HMAC, AES incl. wrap/unwrap,
-> ML-KEM, ML-DSA, hardware random), system/logger/storage bindings and
-> the TLS-lifecycle tooling (check-in, cert-install, TLS re-provisioning)
-> — each binding verified against a real HEM (init and wipe in attended
-> runs only). **1.2** (M12) added the crypto-library check at init
-> (`EHEM_ERR_BACKEND_MISMATCH` instead of a crash on a foreign wolfSSL),
-> `ehem_build_info_get`, the **OpenSSL 3 backend** beside wolfSSL, the
-> library-variant and link-mode build switches, an installed
-> `encedo-hem.pc`, and `ehem_ext_qr_payload` (the pairing QR payload the
-> new Encedo Auth app checks).
-> [docs/COVERAGE.md](docs/COVERAGE.md) maps every documented endpoint to
-> its binding; what is still unbound (firmware/UI upgrade, factory
-> provisioning, diagnostics) is parked in [BACKLOG.md](BACKLOG.md). See
-> [ARCHITECTURE.md](ARCHITECTURE.md) for the design and
-> [REQUIREMENTS-MANAGEMENT.md](REQUIREMENTS-MANAGEMENT.md) for how the
+> 2.0.0 speaks the HEM REST API of **firmware 1.3.x only** — devices that stay
+> on firmware 1.2.2 stay on 1.2.1 ([Supported firmware](#supported-firmware)) —
+> and is a **major version**: the ABI breaks (shared library
+> `libencedo-hem.so.2`; the Windows DLL keeps its name), public structs,
+> limits, encodings and outcomes change, and 2.0.0 starts the 2.x ABI
+> promise. Every removal, rename and changed outcome is listed in
+> [docs/API-GUIDE.md "Migrating from 1.x"](docs/API-GUIDE.md#migrating-from-1x).
+> New in 2.0.0: the error codes `EHEM_ERR_STATE` and `EHEM_ERR_VERIFY_FAILED`
+> with the firmware 1.3.x status table and the request pre-checks; scope
+> sets and `ehem_auth_prefetch` (one login or one phone push for several
+> scopes); `ehem_system_check_firmware`; device random over
+> `crypto/random`; `ehem_kdf`; HOTP / TOTP; X-Wing; HPKE seal / open;
+> ChaCha20-Poly1305 and the ECDH HKDF derivations (`ehem_ecdh_hkdf`);
+> deterministic and prehashed ECDSA and the ML-DSA modes; key list and search
+> with public keys, the search filters and the stored record from create /
+> derive; the per-field key update and the reproducible derive; the
+> key-storage reclaim (`defrag`); the factory wipe; the attestation nonce and
+> POST forms; the logger-key challenge with a local proof check.
+>
+> The SDK covers the device API end to end: the eJWT auth flow (passphrase
+> and mobile push-confirmation), device initialisation and wipe, key
+> management, every crypto operation, the system / logger / storage
+> bindings and the TLS-lifecycle calls (check-in, certificate install, TLS
+> re-provisioning). [docs/COVERAGE.md](docs/COVERAGE.md) maps every path of
+> the firmware 1.3.1 OpenAPI file to its binding — 56 of the 89 paths are
+> bound; firmware / UI upgrade, factory provisioning and the DIAG-build
+> diagnostics are parked in [BACKLOG.md](BACKLOG.md). 2.0.0 is developed and
+> verified on a **virtual HEM** ([hem-playground](https://github.com/encedo/hem-playground));
+> a **physical 1.3.1 device** validates it before the release
+> (STEP-M14-310), and device initialisation and wipe are verified in
+> attended runs only. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design
+> and [REQUIREMENTS-MANAGEMENT.md](REQUIREMENTS-MANAGEMENT.md) for how the
 > work is tracked.
+>
+> **Earlier releases:** 1.2.1 (M13) moved `hem-tool` to its own repository,
+> [encedo-hem-tool](https://github.com/KajtomatO/encedo-hem-tool), so this
+> repository builds, tests and releases the SDK libraries only (8 release
+> assets) and gained the runnable [examples](examples/) and
+> `ehem::test-support`; 1.2 (M12) added the crypto-library check at init
+> (`EHEM_ERR_BACKEND_MISMATCH`), `ehem_build_info_get`, the OpenSSL 3
+> backend beside wolfSSL, the build switches, `encedo-hem.pc` and
+> `ehem_ext_qr_payload`; 1.1 (M10) device initialisation and wipe; 1.0
+> (M9) froze the 1.x ABI.
+
+## Supported firmware
+
+| SDK | HEM firmware |
+|---|---|
+| **2.x** (2.0.0, in development) | **1.3.x** — developed against 1.3.1, whose OpenAPI file is vendored at [requirements/start_point/hem-api-1.3.1/](requirements/start_point/hem-api-1.3.1/); `ehem_system_check_firmware()` refuses a device below 1.3.0 |
+| 1.0.0 … 1.2.1 | 1.2.2 |
+
+The SDK never probes the firmware by itself: call
+`ehem_system_check_firmware()` once per session, at connect
+([API guide, "Firmware compatibility"](docs/API-GUIDE.md#firmware-compatibility)).
+Upgrading a device from 1.2.2 to 1.3.1 makes its stored keys and its TLS
+material unreadable — a wipe over `http://` and a new initialisation are
+mandatory ([KNOWN-ISSUES.md](KNOWN-ISSUES.md); the procedure in the API
+guide). Moving code from 1.x: [Migrating from 1.x](docs/API-GUIDE.md#migrating-from-1x).
 
 ## Documentation
 
-- **[docs/API-GUIDE.md](docs/API-GUIDE.md)** — start here: conventions
-  (error model, ownership, auth modes, scopes, TLS, automatic
-  recoveries), a per-header symbol index, and worked examples. The
+- **[docs/API-GUIDE.md](docs/API-GUIDE.md)** — start here: the 2.0
+  conventions (error model and the device status table, ownership, the
+  2.x ABI promise, auth modes, scopes and scope sets, TLS, automatic
+  recoveries, firmware compatibility), the migration notes from 1.x, a
+  per-header symbol index, and worked examples. The
   public headers in `include/ehem/` are the per-symbol reference — every
   contract is documented at the declaration, and a scripted gate keeps
   the guide's index complete.
-- **[docs/COVERAGE.md](docs/COVERAGE.md)** — endpoint-by-endpoint
-  conformance record against the device API documentation.
-- **[KNOWN-ISSUES.md](KNOWN-ISSUES.md)** — firmware bugs and doc
-  divergences the SDK works around (device behavior wins), plus the
-  known issues of the released binaries.
+- **[docs/COVERAGE.md](docs/COVERAGE.md)** — path-by-path coverage
+  record against the firmware 1.3.1 OpenAPI file: every path and method
+  with its disposition, SDK symbols and REQ.
+- **[KNOWN-ISSUES.md](KNOWN-ISSUES.md)** — what to know about firmware
+  1.3.x (the upgrade from 1.2.2, the append-only key store, reboots and
+  tokens, …) and, as history, the firmware 1.2.2 bugs and the 1.x binary
+  issues.
 - **[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md)** —
   where the firmware 1.3.1 OpenAPI contract, the virtual HEM and the
   physical device differ, the live-suite baseline on the virtual HEM, and
@@ -181,7 +210,9 @@ ctest --test-dir build -L unit --output-on-failure
 - **`unit`** — CMocka tests plus a scripted check that the shared library
   exports only `ehem_*` symbols. These never touch the network.
 - **`integration`** — real-device round-trips over the whole surface,
-  **gated on the `EHEM_TEST_URL` environment variable**. With it unset the
+  against a HEM on firmware 1.3.x (the virtual HEM during development, a
+  physical device for the final validation), **gated on the `EHEM_TEST_URL`
+  environment variable**. With it unset the
   integration tests skip, so a checkout without a device stays green:
 
   ```bash
@@ -195,10 +226,12 @@ ctest --test-dir build -L unit --output-on-failure
   `EHEM_TEST_HOSTNAME`, reboot-each and the other variables are described in
   [tests/README.md](tests/README.md#running-integration-tests).
 
-- **`disruptive`** — mutates device availability or state (storage
-  unlock/lock, a dangling broker registration, the key-generation matrix
-  that stalls the dev firmware). Run deliberately and attended, never in
-  unattended CI; requires both the label and `EHEM_ALLOW_DISRUPTIVE=1`.
+- **`disruptive`** — mutates device availability or state: the storage
+  unlock/lock (it exposes a disk to the USB host), a dangling broker
+  registration, the key-generation matrix (kept here until the physical
+  1.3.1 device has run it — it stalled the firmware 1.2.2 unit) and the
+  key-storage reclaim (it reboots the device). Run deliberately and
+  attended, never in unattended CI; requires both the label and `EHEM_ALLOW_DISRUPTIVE=1`.
   Device **wipe and initialisation have no test at all**, not even
   `disruptive` — they are verified in attended runs only (REQ-TEST-007);
   their offline unit tests still run under `unit`.
@@ -234,7 +267,13 @@ The default compiler is `gcc`; set `EHEM_DEV_CC=clang` to switch it. Commands
 that need the device (`test it`, `test all`) use the `EHEM_*` variables when
 set, otherwise auto-source a git-ignored `./hem.env` (and say so on stderr);
 with `--virtual` they take `VIRTUAL_EHEM_URL` / `VIRTUAL_EHEM_PASSPHRASE`
-from the same places instead.
+from the same places instead. One `hem.env` can name both targets — a
+physical device as `EHEM_TEST_URL=https://<device-host>` (+
+`EHEM_TEST_PASSPHRASE`) and the virtual HEM as
+`VIRTUAL_EHEM_URL=https://<virtual-hem-host>` (+ `VIRTUAL_EHEM_PASSPHRASE`);
+the live suite's firmware gate refuses a target that is not on firmware
+1.3.x. Live runs create and delete `EHEMTEST` keys: never run two suites
+against one module at the same time.
 See `./dev help` for the full surface. (`./dev tool` left with hem-tool;
 encedo-hem-tool's own `c/dev tool` runs the built tool with the device
 environment loaded.)
@@ -292,8 +331,8 @@ CertUtil -hashfile <file> SHA256    # Windows
 ## Examples and hem-tool
 
 `examples/status.c` (the device's status under system trust, with the
-SDK's error detail) and `examples/sign.c` (passphrase login, a key found
-by its label, a signature) are the SDK's runnable examples — public API
+SDK's error detail) and `examples/sign.c` (the firmware check, passphrase
+login, a key found by its label, a signature) are the SDK's runnable examples — public API
 only, built with the SDK (`EHEM_BUILD_EXAMPLES`), explained in
 [docs/API-GUIDE.md](docs/API-GUIDE.md#examples-and-hem-tool):
 
@@ -323,7 +362,7 @@ package config finds libcurl and the crypto library (wolfSSL or OpenSSL, as
 built) for the static target itself:
 
 ```cmake
-find_package(encedo-hem CONFIG REQUIRED)
+find_package(encedo-hem 2 CONFIG REQUIRED)   # SameMajorVersion: 2.x only
 target_link_libraries(app PRIVATE encedo-hem::encedo-hem)         # shared
 # or, for embedding:
 target_link_libraries(app PRIVATE encedo-hem::encedo-hem-static)  # static
@@ -341,7 +380,8 @@ cc app.c $(pkg-config --cflags --libs encedo-hem)
 
 ```
 include/ehem/   public headers (ehem_ prefix) — the per-symbol reference
-docs/           API-GUIDE.md · COVERAGE.md · RELEASING.md · FW-1.3.1-DIFFERENCES.md
+docs/           API-GUIDE.md (the 2.0 guide) · COVERAGE.md (against the OAS 1.3.1) ·
+                RELEASING.md · FW-1.3.1-DIFFERENCES.md (the difference log)
 src/            library sources (+ vendored cjson and BIP39 wordlist);
                 crypto_shim_wolfssl.c / crypto_shim_openssl.c = the two backends
 examples/       status.c · sign.c — the runnable examples (EHEM_BUILD_EXAMPLES)
@@ -352,9 +392,11 @@ tests/          unit/ · integration/ · disruptive/ · consumer/ (the installed
                 per-backend test oracle —, fixtures)
 cmake/          MinGW toolchain, package config, encedo-hem.pc
 scripts/        dependency installers, Windows build helpers, release/ (CI release
-                builds: pinned deps, packaging and checks per variant)
+                builds: pinned deps, packaging and checks per variant), trace/
+                (the requirements/TRACE.md generator)
 .github/        workflows: ci.yml (unit CI), release.yml (release builds)
-requirements/   REQ-*.md + generated TRACE.md
+requirements/   REQ-*.md + generated TRACE.md; start_point/ — the vendored firmware
+                1.3.1 OpenAPI file (hem-api-1.3.1/) and the encedo-pkcs11 contract
 workplan/        todo/ · doing/ · done/ step files
 ```
 

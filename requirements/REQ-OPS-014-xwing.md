@@ -195,7 +195,13 @@ OpenSSL-backend build and report `CRYPTO_REF_UNSUPPORTED` elsewhere
       combiner label written as its bytes so the header stays free of a
       trailing backslash) and two API-GUIDE rows; the docs_coverage gate
       green on every leg.
-- [ ] Docs (STEP-M14-270): docs/COVERAGE.md lists both routes as bound.
+- [x] Docs (STEP-M14-270): docs/COVERAGE.md lists both routes as bound.
+      — 2026-11-28 (STEP-M14-270): the rebuilt docs/COVERAGE.md (per OAS tag)
+      has `POST /api/crypto/pqc/xwing/encaps` (OAS 7172) and
+      `POST /api/crypto/pqc/xwing/decaps` (OAS 7257), build All, BOUND (2.0.0),
+      `ehem_xwing_encaps` / `ehem_xwing_decaps`, REQ-OPS-014; the one-off path
+      check (scratchpad step-m14-270/oas_paths_check.py) finds 89 / 89 paths
+      and 94 / 94 operations, every BOUND row with a symbol and a REQ.
 - [x] Live on the virtual HEM (STEP-M14-220): an `EHEMTEST` MLKEM768 key
       and an `EHEMTEST` CURVE25519 key (default mode `ECDH`):
       `ehem_xwing_encaps` → `alg` "X-Wing", 32-byte `ss`, 1120-byte `ct`;

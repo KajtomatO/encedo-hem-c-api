@@ -14,15 +14,23 @@ inside each item are carried over unchanged.
 
 ### 1. `system/upgrade` family
 
-Firmware upload/check/install triad (`POST upload_fw`, `GET check_fw`,
-`GET install_fw`); UI triad (`POST upload_ui`, `GET check_ui`,
-`GET install_ui`); bootloader upload (`POST upload_bootldr`,
-`GET install_bl` — DIAG builds only); `GET /api/system/upgrade/usbmode`;
-plus the bare `GET /api/system/upgrade` base route, found live and
-auth-gated on fw v1.2.2 at the M9 firmware scan. Deferred since M7; doc
-pages `upgrade-firmware.md`, `upgrade-ui.md`, `upgrade-bootloader.md`,
-`upgrade-usbmode.md` (dispositions in `docs/COVERAGE.md`). Everything here
-is disruptive on the device side (ARCHITECTURE.md §9 test policy applies).
+Firmware 1.3.1 has **11 paths** here (OAS 3082-3857; the OAS lines are of
+`requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`): the firmware
+upload / check / install triad (`POST upload_fw`, `GET check_fw`,
+`GET install_fw`, PPA), the UI triad (`POST upload_ui`, `GET check_ui`,
+`GET install_ui`, PPA), `GET usbmode` (all builds), and four DIAG-build-only
+routes — the bootloader upload (`POST upload_bootldr`, `GET install_bl`,
+PPA) and `GET erase_cut/{us}`, `GET res_stat` — which fall under item 4's
+constraint. The bare `GET /api/system/upgrade` found auth-gated on fw
+v1.2.2 at the M9 firmware scan is the prefix route `/api/system/upgrade*`
+(OAS 66): its handler parses what follows. Changed in 1.3.x: 409 while an
+install, a check or (PPA) the post-init disk format runs; the uploads take
+`system:config` as well as `system:upgrade`; strict upload names
+(`firmware.bin` / `firmware.hex` under 3 MiB, `webroot.tar`) answered 400 /
+413 instead of no reply (OAS 108-110, 431-433, 507-511). Deferred since M7;
+the dispositions are in `docs/COVERAGE.md` (the system table, against the
+OAS since 2.0.0). Everything here is disruptive on the device side
+(ARCHITECTURE.md §9 test policy applies).
 
 ### 2. `hem-tool fw-upgrade`
 
@@ -33,17 +41,24 @@ follow item 1 there.
 
 ### 3. `POST /api/system/config/provisioning`
 
-Factory ATECC certificate write: one-shot per ATECC608, 403 on any
-initialised device. Re-dispositioned from "deliberately unbound" on
+Factory ATECC certificate write (OAS 2968-3080; PPA only, EPA 404 — its
+equivalent is the bootstrap `att.crt` of `POST /api/system/config`):
+one-shot per ATECC608, only on a device that is not initialised and holds
+no certificate yet, no token. Re-dispositioned from "deliberately unbound" on
 2026-08-07 (user decision: every unimplemented firmware feature gets a
 milestone — it was last in line in M11). REQ-SYS-011 keeps the
 factory-context caveats.
 
 ### 4. `diag/*` family
 
-Nine DIAG-build-only endpoints — liveness, TRNG draw, fault injection,
-wipe_config, corrupt_repo, memdump; unauthenticated and destructive;
-production firmware builds 404. **Reserved design constraint (user note
+**17 DIAG-build-only paths** in firmware 1.3.1 (OAS 8342-8948; the 1.2.2
+doc listed nine) — liveness, TRNG draw and test, base64 test, fault
+injection (`hang`, `fault`, `break_kat` / `_temp` / `_trng` / `_tls`,
+`disable_selftest`, `policy_corrupt`), configuration and key-storage
+corruption aids (`wipe_config`, `corrupt_repo`, `tear_delete`,
+`chain_break`, `cfg_tear`) and `memdump`; unauthenticated and destructive;
+release firmware builds answer 404. The four DIAG-only `system/upgrade`
+routes of item 1 belong with them. **Reserved design constraint (user note
 2026-08-07):** diag support must NOT enter the production SDK. Candidate
 shapes: (a) hem-tool-only implementation (the tool talks to `diag/*`
 directly, no library surface), or (b) a separate diagnostic SDK/library
@@ -108,8 +123,12 @@ libraries only from 1.2.1 on. Kept here, with its number, for provenance.
 **Moved to encedo-hem-tool** (M13); kept for provenance. User note
 2026-10-19: `hem-tool random` takes a long time — investigate; update the
 help text or the algorithm; perhaps keep its key instead of removing it
-every time. (The SDK's `ehem_random` harvests random bytes through AES
-encrypt IVs — REQ-OPS-002 — and is what the command drives.)
+every time. (The SDK's 1.x `ehem_random` harvested random bytes through AES
+encrypt IVs — REQ-OPS-002 — and was what the command drove. **2.0.0
+replaces the harvest:** `ehem_random(ctx, buf, len)` reads
+`GET /api/crypto/random/<n>`, up to 8192 bytes per request, with no key —
+REQ-OPS-010, superseding REQ-OPS-002 — so the tool's command can drop its
+key handling at its 2.x pin bump.)
 
 ### 12. hem-tool on Windows: device strings in the console's OEM code page
 
@@ -125,6 +144,9 @@ that code page. The QR fix bypassed the code page for the QR rows only.
 User decision 2026-11-26 (M14 decomposition): 2.0.0 binds firmware 1.3.1
 with every feature of the bound endpoints except these, which wait here.
 OAS lines are of `requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`.
+Re-checked against the 2.0.0 surface at STEP-M14-270 (2026-11-28): none of
+these shipped — no public symbol, `ehem_options` field or helper covers
+them; the SDK sends no `X-Request-ID` and no `Connection: keep-alive`.
 
 - **Anonymous key search** — `POST /api/keymgmt/search` without a token
   (`^pattern` of at least 6 bytes, device option `allow_keysearch`); the SDK
@@ -154,14 +176,18 @@ OAS lines are of `requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`.
 
 ## Candidates (no decision taken)
 
-- General config/administration writes other than `wipeout` — `userkey*`
-  rotation and `gen_csr` — deliberately unbound at 1.0 (REQ-SYS-004;
-  `docs/COVERAGE.md`): no HEM-SDK-1..9 consumer needs them. Listed here
-  only so the "candidate if ever wanted" notes have a target. (`wipeout`
-  itself became M10 scope by user decision 2026-10-07.) Since firmware
-  1.3.1 a `userkey` change with a user token needs a proof of the current
-  password: `userkey_hmac` keyed with X25519(new, `spk`) followed by
-  X25519(current, `spk`) over the config `nonce` (OAS 490-496) — item 13.
+- General config/administration writes other than `wipeout` and `tls` —
+  `user`, `email`, `origin`, the option booleans, `storage_*`, `gen_csr` —
+  deliberately unbound since 1.0 (REQ-SYS-004; `docs/COVERAGE.md`, the
+  `POST /api/system/config` note): no HEM-SDK-1..9 consumer needs them.
+  Listed here only so the "candidate if ever wanted" notes have a target.
+  (`wipeout` itself became M10 scope by user decision 2026-10-07; the 1.3.1
+  factory mode is bound in 2.0.0, REQ-SYS-022.) The `userkey*` write — the
+  passphrase change — is item 13 since firmware 1.3.1 asks a user token for
+  a proof of the current password: `userkey_hmac` keyed with X25519(new,
+  `spk`) followed by X25519(current, `spk`) over the config `nonce` (OAS
+  490-496). The device policy is not a candidate: firmware 1.3.x sets it
+  once at `auth/init` (`ehem_init_params.policy`, REQ-AUTH-011).
 - macOS builds (arm64 / x86_64) — kept out of M12 (user decision
   2026-10-12): no consumer needs them yet.
 - An MSVC-ABI Windows library package — kept out of M12 (user decision

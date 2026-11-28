@@ -182,13 +182,41 @@ ship the DLL beside their executable (Q9).
       2.0.0 candidate (every `EHEM_API` symbol in the headers, the
       `export_symbols` CTest green on every ci.yml leg) and is frozen;
       the commit is recorded.
-- [ ] Migration notes (STEP-M14-270, re-checked at STEP-M14-300):
+- [x] Migration notes (STEP-M14-270, re-checked at STEP-M14-300):
       docs/API-GUIDE.md "Migrating from 1.x" names every exported symbol
       removed or changed in signature and every public struct member,
       macro and enum value removed, renamed or resized between the
       `v1.2.1` headers and the 2.0.0 candidate headers — checked by a
       scripted diff of the two header sets (recorded in the step
       evidence) — plus the changed outcomes listed above.
+      — 2026-11-28 (STEP-M14-270, on the tree after the last code step; the
+      re-run on the RC candidate is STEP-M14-300's): the header-diff script
+      (scratchpad step-m14-270/header_diff.py — `git show v1.2.1:include/ehem/<h>`
+      vs the working tree; EHEM_API prototypes, typedef'd structs incl. the
+      split `struct ehem_key_details` form, enums with their numbers,
+      `#define EHEM_*`) reads 110 → 133 functions, 38 → 51 structs, 5 → 9
+      enums, 58 → 129 macros and lists 83 items that must be named: 17
+      changed prototypes, 6 removed / 2 resized struct members, 41 members
+      added to 1.2.1 structs, 7 layout moves and 1 member reorder
+      (`ehem_version_info`: `fwk` / `fws` before the bootloader group), 3
+      enum values appended, 5 removed macros and 1 changed value
+      (`EHEM_CIPHER_AAD_MAX` 16 → 256); no function removed, no enum value
+      removed or renumbered. Before the sweep 4 were missing from the
+      section (`EHEM_CIPHER_ALG_AES192_ECB` / `_AES256_ECB` named only by
+      suffix, `ehem_key_create_params.return_pubkey`'s size change, the
+      `ehem_version_info` reorder) — the rows were completed; the re-run
+      names 83 / 83 (missing 0). The changed outcomes (device 400 / 413 /
+      418 → ARG, 409 / 503 → STATE, the RTC 403 → DEVICE, the key get /
+      delete / update 406 → DEVICE, the search 404 → NOT_FOUND,
+      VERIFY_FAILED, raw `r || s`, the full-length raw ECDH and its rule,
+      `ehem_ecdh` refusing HKDF algs, `cert_updated`) and the platform rows
+      (firmware 1.3.x only, SONAME 2, `find_package(encedo-hem 2 …)`) each
+      have a row (90 rows in all). The removed 1.x names (`devid`,
+      `sig_der`, `has_iv`, `has_tag`, `sig_max_len`, `csr_pem`,
+      `EHEM_CIPHER_IV_LEN`, `EHEM_CIPHER_HKDF_CTX_MAX`, the three ECB
+      macros, `map_406_not_found`) appear only inside the section
+      (removed_names.py: 0 lines outside; the config index row that named
+      `devid` reworded).
 - [x] Unit: the backward-compat direction of `ehem_options` still holds in
       2.0 (an options block whose `abi_size` predates the newest field gets
       defaults; `abi_size` 0 is refused — tests/unit/test_context.c, as

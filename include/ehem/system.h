@@ -1206,7 +1206,9 @@ EHEM_API ehem_rc ehem_tls_recover(ehem_ctx *ctx, const char *register_url,
  * As with reboot, success drops this context's entire token cache. The
  * device accepts scope "system:shutdown" or "system:config"; the SDK
  * requests the narrower "system:shutdown". Returns EHEM_OK once the device
- * has accepted the shutdown; 409 (install in progress) → EHEM_ERR_DEVICE.
+ * has accepted the shutdown; the refusals follow the device status table
+ * (REQ-API-013): 409 (a software install or the post-init disk format in
+ * progress) → EHEM_ERR_STATE, 403 → EHEM_ERR_SCOPE_DENIED.
  */
 EHEM_API ehem_rc ehem_system_shutdown(ehem_ctx *ctx);
 

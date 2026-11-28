@@ -254,18 +254,18 @@ export EHEM_TEST_PASSPHRASE="..."
 EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
 ```
 
-The four disruptive tests: `test_storage_live` (REQ-SYS-010, the storage
-unlock/lock probe — gated because the fw-1.2.2 handlers read an uninitialised
-pointer, so a hard fault would self-reset the device; 1.3.1 fixed it, and
-STEP-M14-180 revisits it), `test_notify_register_live` (REQ-AUTH-008, a broker
-registration that stays dangling), `test_keygen_matrix_live` (REQ-TEST-004,
-quarantined here because it reproducibly stalled the fw-1.2.2 unit —
-KNOWN-ISSUES; it stays disruptive on 1.3.x, STEP-M14-100) and
-`test_defrag_start_live` (REQ-SYS-017, the key-storage reclaim request: when
-the module has something to reclaim it reboots and rewrites its key storage;
-the test waits for the restart and checks that its `EHEMTEST` key keeps its
-KID and label). To run one of them alone, call its binary with
-`EHEM_ALLOW_DISRUPTIVE=1` (`./dev test it -d` runs all four). hem-tool's
+The four disruptive tests and why each is gated (firmware 1.3.x):
+
+| Test | REQ | Why disruptive |
+|---|---|---|
+| `test_storage_live` | REQ-SYS-010 | a successful unlock exposes the disk to whatever host the device's USB port is attached to (a virtual HEM has none). The 1.2.2 reason — the handlers read an uninitialised pointer — is fixed in 1.3.1 (KNOWN-ISSUES history) |
+| `test_notify_register_live` | REQ-AUTH-008 | a broker pairing registration that stays dangling in the cloud |
+| `test_keygen_matrix_live` | REQ-TEST-004 | 24 key types created and deleted in one run — long (ML-KEM / ML-DSA key generation is slow) and every delete adds a deleted record to the append-only key store (KNOWN-ISSUES); kept here until the physical 1.3.1 device has run it (STEP-M14-310), because it reproducibly stalled the fw-1.2.2 unit |
+| `test_defrag_start_live` | REQ-SYS-017 | the key-storage reclaim request: when the module has something to reclaim it **reboots** and rewrites its key storage — every token of every user ends; the test waits for the restart and checks that its `EHEMTEST` key keeps its KID and label |
+
+To run one of them alone, call its binary with `EHEM_ALLOW_DISRUPTIVE=1`
+(`./dev test it -d` runs all four). Device wipe and initialisation have no
+live test at all (attended-only, REQ-TEST-007), not even here. hem-tool's
 `cert-install` live test moved to encedo-hem-tool with the tool.
 
 > Disposable-device policy (ARCHITECTURE.md §9): from M3, tests that create

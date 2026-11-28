@@ -70,10 +70,22 @@ are re-proven for 2.0.0 (STEP-M14-270).
       `docs_coverage`, runs in `./dev test`/`./dev ci`) passes and
       fails on a missing symbol (negative-tested: empty docs → exit 1,
       2026-08-06).
-- [ ] 2.0.0 (STEP-M14-270): `docs_coverage` green on the release-candidate
+- [x] 2.0.0 (STEP-M14-270): `docs_coverage` green on the release-candidate
       tree — every symbol added or changed in M14 indexed, no removed one
       left in the index (grep of the 1.x names REQ-API-012 lists).
-- [ ] 2.0.0: docs/API-GUIDE.md "Conventions" rewritten for 2.0 — the
+      — 2026-11-28 (STEP-M14-270, on the tree after every M14 code step; the
+      RC gate STEP-M14-300 re-runs it on the candidate): `docs_coverage`
+      Passed on `./dev ci` gcc / clang and `./dev ci --openssl` gcc / clang
+      (51 / 51 unit tests each leg) and `./dev test asan`; the 116 names the
+      header diff v1.2.1 → tree lists as added (functions, macros, structs,
+      enums, enum values) are all in the guide's "Module index" (scratchpad
+      step-m14-270/new_in_index.out); the REQ-API-012 removed names
+      (`devid`, `sig_der`, `has_iv`, `has_tag`, `sig_max_len`, `csr_pem`,
+      `EHEM_CIPHER_IV_LEN`, `EHEM_CIPHER_HKDF_CTX_MAX`, the three
+      `EHEM_CIPHER_ALG_AES*_ECB`, `map_406_not_found`): 0 lines outside
+      "Migrating from 1.x" (removed_names.py; the `ehem_system_config` index
+      row that named `devid` reworded).
+- [x] 2.0.0: docs/API-GUIDE.md "Conventions" rewritten for 2.0 — the
       error model with `EHEM_ERR_STATE` / `EHEM_ERR_VERIFY_FAILED` and the
       "HTTP mapping" table (REQ-API-013), the request pre-checks
       (REQ-NET-007), the scope model with scope sets, the any-token rule
@@ -83,14 +95,65 @@ are re-proven for 2.0.0 (STEP-M14-270).
       examples follow the 2.0 signatures (the 1.x sign / verify snippet's
       argument order and its `sig->len` — the field is `sig_len` — are
       fixed with the new `flags` argument).
-- [ ] 2.0.0: README updated to the 2.0 surface — Status, firmware 1.3.x
+      — 2026-11-28 (STEP-M14-270): the title reads "(2.0)"; the intro names
+      firmware 1.3.x and the three companion documents (COVERAGE against the
+      OAS, KNOWN-ISSUES current / history, the difference log); "Error model"
+      (the two 2.0 values, the device table of REQ-API-013, the cloud rule,
+      the binding remaps, the verify contract, the request pre-checks of
+      REQ-NET-007, the ML-DSA lock), "Memory and ownership" (REQ-API-014),
+      "Options and the ABI" (the 2.x promise, REQ-API-012; the review fix
+      of 2026-11-28 added `ehem_hpke_params` to its two lists of the
+      `abi_size` input structs, as in ehem.h), "Authentication"
+      and "Scopes" (exact match, scope sets, `ehem_auth_prefetch`, the
+      any-token rule, the grammar), "TLS trust" (+ TLS 1.3 only),
+      "Automatic recoveries" (the newcrt-aware certificate recovery of
+      REQ-NET-005; the RTC text re-worded to the 1.2.2 measurement and the
+      1.3.x login clock rule) and "Firmware compatibility" (now opening
+      with "Supported firmware") re-read against the headers — written by
+      the code steps, completed here; both worked examples (the
+      getting-started program with `ehem_system_check_firmware` and the
+      `flags` / `sig_len` sign / verify snippet) compiled from the guide's
+      text in a scratch file with gcc and clang `-std=c99 -Wall -Wextra
+      -Wpedantic -Werror` and MinGW `-fsyntax-only` (scratchpad
+      step-m14-270/guide_examples.c).
+- [x] 2.0.0: README updated to the 2.0 surface — Status, firmware 1.3.x
       only (1.2.2 devices stay on SDK ≤ 1.2.1), the docs section with the
       migration pointer, the virtual HEM / physical device note.
+      — 2026-11-28 (STEP-M14-270): the Status block (2.0.0 in development,
+      no rc yet — STEP-M14-300 / -320 set the rc and release lines; the ABI
+      break and SONAME 2; the new APIs; COVERAGE against the OAS 1.3.1, 56 of
+      89 paths bound; the virtual HEM during development, the physical
+      validation before the release; the earlier releases in one
+      paragraph), a new "Supported firmware" section (2.x → 1.3.x, 1.0.0 …
+      1.2.1 → 1.2.2, the upgrade warning) with the "Migrating from 1.x"
+      pointer, the Documentation list (the 2.0 guide, COVERAGE against the
+      OAS, KNOWN-ISSUES current / history, the difference log), the test
+      labels (a 1.3.x target; the disruptive reasons of 1.3.x), the
+      `hem.env` virtual / physical selection with placeholders, the
+      examples line, `find_package(encedo-hem 2 …)` and the Layout.
 - [ ] 2.0.0: `examples/status.c` and `examples/sign.c` build against the
       2.0 API on every ci.yml leg (`EHEM_BUILD_EXAMPLES`) and run on the
       virtual HEM — `status` under system trust, `sign` with a temporary
       `EHEMTEST` key deleted afterwards (re-prove on fw 1.3.1, virtual
       HEM); the guide's "Examples and hem-tool" matches them.
+      — 2026-11-28 (STEP-M14-270), partly: `examples/sign.c` gains the 2.x
+      connect step (`ehem_system_check_firmware` before the login; its header
+      comment and the guide's / README's example text say so). Both build in
+      `./dev ci` gcc / clang and `./dev ci --openssl` gcc / clang
+      (`ehem-example-status`, `ehem-example-sign`, linked to
+      `libencedo-hem.so.2`) and pass MinGW `-fsyntax-only`. Run on the
+      hosted virtual HEM (`v1.3.1-sim`, the VIRTUAL_* values of hem.env
+      mapped in a subshell, the physical device's variables unset, under the
+      session's hem.lock, 01:44:21-01:44:36Z): `status <url>` under system
+      trust (default options) exit 0 with the device's fields (fls_state 0,
+      the two storage entries); a temporary `EHEMTEST-270-sign` ED25519 key
+      (scratch public-API helper) → `sign EHEMTEST-270-sign "hello from
+      STEP-M14-270"` exit 0, type `ATT,PKEY,ExDSA,ED25519`, alg `Ed25519`, a
+      64-byte signature; `sign` with an unknown label → exit 1 "no key
+      labelled …" as documented; the key deleted; a read-only list before and
+      after: 0 `EHEMTEST` keys (scratchpad step-m14-270/live_examples.log).
+      Open: the every-ci.yml-leg build proof — with the CI run of the push
+      (D27), at the latest STEP-M14-300.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] The conventions that span symbols are documented in one place

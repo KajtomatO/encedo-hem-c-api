@@ -78,13 +78,20 @@ caches 1–2 and 2–3.
 
 ## Version number
 
-Semantic versioning per REQ-API-008: a bug fix — or a change that touches
-nothing under `include/`, such as 1.2.1's removal of hem-tool — is a patch,
-new API is a minor, and an ABI break is a major (with a SONAME bump). Bump
-`VERSION` in `CMakeLists.txt` on `development` before the first rc of the
-new version. The SONAME follows the major only (1.x stays
-`libencedo-hem.so.1`). hem-tool's version is encedo-hem-tool's own and
-need not match.
+Semantic versioning per REQ-API-012 (the 2.x ABI promise, stated in
+`include/ehem/ehem.h` and docs/API-GUIDE.md "Options and the ABI"): a bug fix — or a change that touches nothing under
+`include/`, such as 1.2.1's removal of hem-tool — is a patch, new API that
+keeps the promise is a minor, and an ABI break is a major, with a SONAME
+bump. The SONAME follows the major only: every 2.x release is
+`libencedo-hem.so.2` (`.so.2.<minor>.<patch>`); the Windows DLL keeps the
+name `libencedo-hem.dll`. Bump `VERSION` in `CMakeLists.txt` on
+`development` before the first rc of the new version — for a major before
+its first ABI-breaking commit, as M14 did for 2.0.0 (STEP-M14-020), so no
+build carries an old SONAME with a broken ABI. A major also starts a new
+exported-symbol baseline (`tests/unit/exports_baseline_<major>.0.txt`,
+frozen at its RC gate) and needs the "Migrating from <previous major>"
+section of docs/API-GUIDE.md. hem-tool's version is encedo-hem-tool's own
+and need not match.
 
 ## Where to tag
 
@@ -105,8 +112,8 @@ technically either works.
 ```sh
 git switch development && git pull
 git status                      # clean: nothing the workflow needs is untracked
-git tag -a v1.2.1-rc1 -m "1.2.1-rc1 - <what this candidate is for>"
-git push origin v1.2.1-rc1
+git tag -a v2.0.0-rc1 -m "2.0.0-rc1 - <what this candidate is for>"
+git push origin v2.0.0-rc1
 ```
 
 Then on GitHub (Actions → Release): wait for the run to finish green, and
@@ -135,8 +142,8 @@ number. Delete the bad pre-release in the GitHub UI (Releases → the
 release → Delete) and its tag if you want:
 
 ```sh
-git push --delete origin v1.2.1-rc1
-git tag -d v1.2.1-rc1
+git push --delete origin v2.0.0-rc1
+git tag -d v2.0.0-rc1
 ```
 
 ### 2. Final release
@@ -149,13 +156,29 @@ Before tagging:
 - **the user-facing docs describe this version** — they are what the
   repository page shows once `main` moves, and the tag freezes them:
   - `README.md`: the Status block (version, date, scope, the next
-    milestone), new APIs in their sections, the Documentation list and the
-    Layout;
-  - `docs/COVERAGE.md`: every endpoint the release binds marked BOUND
-    with its symbols (`docs/API-GUIDE.md` is kept complete by a CTest
-    gate, the other two are not);
-  - `KNOWN-ISSUES.md`: anything users of the packages will hit;
-- CI is green on `development`.
+    milestone), the supported-firmware statement ("Supported firmware":
+    which HEM firmware the release speaks, and which SDK release a device
+    on older firmware stays on), new APIs in their sections, the
+    Documentation list and the Layout;
+  - `docs/COVERAGE.md`: built against the OpenAPI file of the supported
+    firmware (`requirements/start_point/hem-api-<fw>/`): every path and
+    method with a disposition, every one the release binds marked BOUND
+    with its symbols and REQ (`docs/API-GUIDE.md` is kept complete by a
+    CTest gate, COVERAGE and KNOWN-ISSUES are not — for 2.0.0 the one-off
+    path check of STEP-M14-270, re-run at the RC gate);
+  - `docs/API-GUIDE.md`: for a major, the "Migrating from <previous
+    major>" section covers the scripted header diff against the previous
+    release's tag (every removed or changed function, struct member, macro
+    and enum value) and the changed outcomes (REQ-API-012);
+  - `KNOWN-ISSUES.md`: anything users of the packages will hit, current
+    firmware apart from history;
+  - `docs/FW-1.3.1-DIFFERENCES.md` (2.x): the physical-device column
+    filled for the rows the release relies on;
+- the physical validation is done (2.0.0: STEP-M14-310 — the rc carries
+  the virtual-HEM proof, the physical 1.3.1 device validates before the
+  final tag);
+- CI is green on `development` — including the live job against a
+  virtual HEM if STEP-M14-290 adds one to `ci.yml`.
 
 The release text (the tag message) is written last, from the README
 Status block and the milestone's ARCHITECTURE.md §11 entry.
@@ -169,15 +192,15 @@ Then:
 
    ```sh
    git switch main && git pull
-   git tag -a v1.2.1 --cleanup=whitespace -F release-notes-1.2.1.md   # or: -m "..."
-   git push origin v1.2.1
+   git tag -a v2.0.0 --cleanup=whitespace -F release-notes-2.0.0.md   # or: -m "..."
+   git push origin v2.0.0
    ```
 
    The file is Markdown: GitHub renders it, and the workflow appends the
    checksums. Keep `--cleanup=whitespace`. Without it, git treats every
    line that starts with `#` as a comment and drops it, so Markdown
    headings silently disappear from the release text. The first line is
-   the tag's subject and opens the release text. `git cat-file -p v1.2.1`
+   the tag's subject and opens the release text. `git cat-file -p v2.0.0`
    shows exactly what was stored.
 3. Check the run and the release as in step 1.
 
@@ -186,7 +209,12 @@ fix it and publish the next patch version.
 
 After an SDK release, encedo-hem-tool bumps its pin (`cmake/sdk-version.cmake`
 + the `c/sdk` submodule) and releases its own `c-v<version>` against the new
-plain package — its procedure, in its `c/docs/RELEASING.md`.
+plain package — its procedure, in its `c/docs/RELEASING.md`. An SDK major
+(2.0.0) is a source and ABI break for the tool too: its pin bump is code
+work against "Migrating from 1.x" (the changed signatures, the new error
+codes in its exit-code map, the firmware 1.3.x behaviour) and a major of
+its own; it pins `find_package(encedo-hem <pin> EXACT)`, which a 2.x
+package does not satisfy for a 1.x pin.
 
 ## Changing the pinned dependencies
 

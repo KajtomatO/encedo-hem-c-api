@@ -964,7 +964,7 @@ ehem_rc ehem_key_import(ehem_ctx *ctx, const ehem_key_import_params *params,
         /* The device table (REQ-API-013), no remap: 400 (body, type, length,
          * a key the library or the public-key check rejects, the refused
          * HPKE / ECDH_RAW modes) → ARG; 409 (the key is already stored — the
-         * same KID, OAS 1.3.1 5114-5118; 406 on fw 1.2.2 — or the storage
+         * same KID, OAS 1.3.1 5114-5118; fw 1.2.2 answered 406, history — or the storage
          * full / not ready, busy) → STATE; 406 (flash write / repository
          * read) → DEVICE; 500 → DEVICE.
          * implements: REQ-KEY-008 (the 1.3.1 import statuses) */
@@ -1175,7 +1175,7 @@ ehem_rc ehem_key_derive(ehem_ctx *ctx, const ehem_key_derive_params *params,
          * unknown target or a misplaced HPKE mode) → ARG; 406 (the IKM
          * failed — unusable parent or peer —, or an HKDF / storage / memory
          * failure) → DEVICE; 409 (the derived key is already stored — the
-         * same KID, OAS 1.3.1 5170-5171, 5273-5277; 406 on fw 1.2.2 — or the
+         * same KID, OAS 1.3.1 5170-5171, 5273-5277; fw 1.2.2 answered 406, history — or the
          * user storage full, FLS, busy, not initialised) → STATE; 500 (the
          * reply could not be built; the key is stored) → DEVICE.
          * implements: REQ-KEY-009 (the 1.3.1 derive statuses) */

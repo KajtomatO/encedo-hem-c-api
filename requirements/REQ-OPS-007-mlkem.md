@@ -153,8 +153,17 @@ history).
       and "X-Wing""; a grep of the section finds no 1.2.2 / mismatch /
       uninitialised / unreliable text (406 appears only as the 1.3.1 "the
       KEM call failed").
-- [ ] Rev 3 (docs sweep, STEP-M14-270): KNOWN-ISSUES.md entry 1 of "PQC
+- [x] Rev 3 (docs sweep, STEP-M14-270): KNOWN-ISSUES.md entry 1 of "PQC
       endpoint response bugs" is closed as fixed in 1.3.1.
+      — 2026-11-28 (STEP-M14-270): KNOWN-ISSUES.md is split into "Firmware
+      1.3.x (current)" and "History: firmware 1.2.2 / SDK ≤ 1.2.1"; the entry
+      is "FIXED in fw 1.3.1 — PQC endpoint response bugs" under History, item
+      1 closed with its 1.3.1 outcome (firmware Firmware/src/api_crypto.c:3884,
+      DEV-481, passes `alg_used`; the reply's `alg` a required enum, OAS
+      12486-12491; the live test asserts the decaps `alg`). docs/COVERAGE.md
+      lists `POST /api/crypto/pqc/mlkem/encaps` (OAS 7007) and `…/decaps`
+      (OAS 7094) as BOUND with `ehem_mlkem_encaps` / `ehem_mlkem_decaps` and
+      REQ-OPS-007 (the path check: 89 / 89 OAS paths present).
 - [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM): an
       `EHEMTEST` MLKEM768 key: encaps → `alg` "MLKEM768", 32-byte `ss`,
       1088-byte `ct`; decaps(`ct`) → the identical `ss` and `alg`
