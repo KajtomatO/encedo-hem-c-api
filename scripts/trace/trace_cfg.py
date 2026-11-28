@@ -8,18 +8,17 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-28 (STEP-M14-090 DONE — selftest and check-in on firmware 1.3.1: ehem_system_selftest "
-    "exposes cc_mode, fls_raw and the four self-test booleans, the one-at-a-time 409 → EHEM_ERR_STATE; "
-    "ehem_checkin_info.cert_updated is true only for newcrt 'OK'; an ehem_system_checkin failure names its leg "
-    "(device challenge / cloud relay / device apply), a cloud-side expiry no longer sets tls_expired; the "
-    "REQ-NET-005 automatic recovery reports what its check-in delivered (accepted — reboot required to apply, "
-    "refused, or no certificate) and never reboots (D18). Proof: ./dev ci gcc + clang 48/48 on both backends, "
-    "ASan 48/48, the gates, MinGW -fsyntax-only; the virtual HEM: test_config_live and test_checkin_live on both "
-    "backends, the full suite 26/26. Status changes: REQ-SYS-003, REQ-SYS-007 and REQ-NET-005 → implemented "
-    "(physical criteria carried by STEP-M14-310). BACKLOG: tls_expired on other cloud requests (candidate). "
-    "STEP-M14-260 is in doing (its own worktree). Same day, earlier: STEP-M14-240; on 2026-11-27: STEP-M14-285, "
-    "280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, "
-    "030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-28 (STEP-M14-260 DONE — attestation and the logger-key challenge on firmware 1.3.1: "
+    "ehem_attestation_info.csr_pem renamed csr_b64 (standard base64 DER), the route on every build, 409 → "
+    "EHEM_ERR_STATE; ehem_system_attestation_nonce binds GET attestation to a 32..64-byte caller challenge and "
+    "checks its echo; ehem_system_attest returns the POST attestation JWT verbatim with its decoded header and "
+    "payload (PoP methods none / signature / ECDH / KEM / HPKE; no local verification — BACKLOG item 13); "
+    "ehem_logger_key_challenge. Proof: ./dev ci gcc + clang 49/49 on both backends, ASan 49/49, the gates, MinGW "
+    "-fsyntax-only on the merged tree; the virtual HEM: the full suite 28/28 on both backends, test_attest_live, "
+    "test_config_live and test_logger_live alone. Status changes: REQ-SYS-011, 018, 019 and 020 → implemented "
+    "(physical criteria carried by STEP-M14-310). STEP-M14-230 is in doing (its own worktree). Same day, earlier: "
+    "STEP-M14-090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, "
+    "220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

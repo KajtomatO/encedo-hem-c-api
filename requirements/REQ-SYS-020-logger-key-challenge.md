@@ -1,9 +1,9 @@
 ---
 id: REQ-SYS-020
 title: Logger key challenge-response (GET /api/logger/key/{nonce})
-status: approved
+status: implemented
 priority: should
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-260 done): approved → implemented — every criterion but the physical one ticked (9ed8346: ehem_logger_key_challenge, the challenge echo checked, 4 refusals in test_arg_refusal; test_logger_live on the virtual HEM, both backends); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D17 — new `ehem_logger_key_challenge` with a 32..64-byte challenge, base64url in the path, the echoed nonce checked; ehem_logger_key_info nonce becomes nonce[EHEM_LOGGER_NONCE_MAX=64] + nonce_len; decision D8 — challenge lengths pre-validated; decision D2 — device status mapping, REQ-API-013); ARCHITECTURE.md §11 M14 phase 4 ("`logger/key/<nonce>`"); OAS 1.3.1 401 (new route), 7994-7998 (the plain route's device nonce is replayable — use the challenge form for a proof of possession), 8047-8085 (`GET /api/logger/key/{nonce}`: the caller's 32..64-byte challenge signed instead of the device nonce, echoed as standard base64, both builds, check order 409 → 401 → 403 → 400, signature over "encedo-logger-key:v1:" ‖ challenge, 400 rules, 409), 9050-9062 (`LoggerKeyNonce`: unpadded canonical base64url, 43..86 chars, 32..64 bytes), 12779-12807 (`LoggerKeyReply`: `nonce` = the caller's challenge when given) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_logger.c:335-460 (`api_get_logger_key`: 409 not initialised → 409 busy → 401 → 403 exact `logger:get` at :352-381; the `/<nonce>` path decoded and bounded to 32..64 bytes at :392-401 — DEV-501 G7 D11; the nonce echoed with standard base64; label ‖ nonce signed at :441-443) at tag 1.3.1; the M14 system study 2026-11-26 (item logger-key-challenge: the 1.x struct holds only a 32-byte nonce, include/ehem/logger.h:43-47)
 depends_on: ["REQ-SYS-009", "REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-005", "REQ-API-013"]
 supersedes: null
