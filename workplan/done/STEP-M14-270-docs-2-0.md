@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#4-public-api--conventions", "ARCHITECTURE.md#12-risks--open-questions"]
 depends_on: ["STEP-M14-040", "STEP-M14-050", "STEP-M14-060", "STEP-M14-070", "STEP-M14-080", "STEP-M14-090", "STEP-M14-100", "STEP-M14-110", "STEP-M14-120", "STEP-M14-130", "STEP-M14-140", "STEP-M14-150", "STEP-M14-160", "STEP-M14-170", "STEP-M14-180", "STEP-M14-190", "STEP-M14-200", "STEP-M14-210", "STEP-M14-220", "STEP-M14-230", "STEP-M14-240", "STEP-M14-250", "STEP-M14-260"]
 evidence:
-  commits: []
+  commits: ["28c70bd", "f771f21"]   # start; the docs sweep (COVERAGE, KNOWN-ISSUES, API-GUIDE 2.0, README, BACKLOG, RELEASING, ARCHITECTURE, tests/README, examples/sign.c, comment fixes in system.h / ehem.h / proto_keymgmt.c); the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-28, OAS path check (one-off, no gate — scratchpad step-m14-270/oas_paths_check.py, output oas_paths_check.out): every `paths:` key and method of requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml (OAS 626-8948) is a row of docs/COVERAGE.md with the same OAS line — 89 / 89 paths, 94 / 94 operations, 0 problems; dispositions per path: BOUND 56, UNBOUND-DELIBERATE 4, DEFERRED-BACKLOG 29 (per operation: BOUND 61, UNBOUND-DELIBERATE 4, DEFERRED-BACKLOG 29); every BOUND row names an ehem_ symbol and a REQ, every BACKLOG row its item, every UNBOUND row a reason; no row outside the OAS paths (the MFW `DELETE /api/logger/{file}` row carries no OAS line). Cross-check sdk_paths.py: every `/api/` path literal of src/*.c maps to a BOUND row and every BOUND row to a literal (attestation/{nonce} is built from its prefix literal)."
     - "2026-11-28, header diff v1.2.1 → tree (scratchpad step-m14-270/header_diff.py, output header_diff.out; tag v1.2.1 present locally, bed5ad2): 110 → 133 functions, 38 → 51 structs, 5 → 9 enums, 58 → 129 macros; must-name items 83 (17 changed prototypes, 6 removed + 2 resized + 41 added members of 1.2.1 structs, 7 layout moves, 1 member reorder, 3 appended enum values, 5 removed macros, 1 changed macro value; no function removed, no enum value removed or renumbered) — before the sweep 4 missing (EHEM_CIPHER_ALG_AES192_ECB / _AES256_ECB, ehem_key_create_params.return_pubkey, the ehem_version_info reorder), after it 83 / 83 named in 'Migrating from 1.x' (exit 0); behaviour_rows.out: the 13 changed-outcome / platform rows present (90 rows in the section); new_in_index.out: the 116 added names all in 'Module index'."
@@ -206,7 +206,7 @@ KNOWN-ISSUES, and its rows are re-read for anything a document should say.
 - [x] `examples/status.c` and `examples/sign.c` run on the virtual HEM
       (`status` under system trust; `sign` with a temporary `EHEMTEST` key,
       deleted afterwards). — 2026-11-28, 01:44Z, `v1.3.1-sim` (evidence.tests 7).
-- [ ] REQ-API-007 criteria ticked with evidence (the every-ci.yml-leg part
+- [x] REQ-API-007 criteria ticked with evidence (the every-ci.yml-leg part
       of the examples criterion with the CI run, at the latest at
       STEP-M14-300); the docs criteria other M14 REQs assign to this step
       ticked with evidence too — REQ-API-012 migration notes (re-checked at

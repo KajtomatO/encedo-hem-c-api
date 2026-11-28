@@ -8,18 +8,18 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-28 (STEP-M14-230 DONE — HPKE on firmware 1.3.1: ehem_hpke_seal (RFC 9180 Base mode to a "
-    "stored kid, an X-Wing kid + ext_kid pair, or an external public key with any valid token) and ehem_hpke_open "
-    "(the plaintext on the secret wire path), one ehem_hpke_params struct with abi_size, suite names as device "
-    "strings with the IANA ids returned; a backend-free RFC 9180 key schedule in tests/support proven on the "
-    "RFC's Appendix A vectors. Proof: ./dev ci gcc + clang 51/51 on both backends, ASan 51/51, the gates, MinGW "
-    "-fsyntax-only on the merged tree; the virtual HEM: test_hpke_live 8/8 on four builds, the full suite 28/28 "
-    "on both backends in the step's worktree, and the full suite on the merged development tree (STEP-M14-260 + "
-    "230) 29/29 on both backends. Status changes: REQ-OPS-015, REQ-OPS-016 and REQ-API-014 → implemented "
-    "(COVERAGE rows carried by STEP-M14-270, physical criteria by STEP-M14-310); REQ-OPS-015 rev 2 (rationale, "
-    "lead reading L18). Every M14 feature step is done. Same day, earlier: STEP-M14-260, 090, 240; on 2026-11-27: "
-    "STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, "
-    "040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-28 (STEP-M14-270 DONE — the 2.0.0 docs: docs/COVERAGE.md rebuilt per OAS tag against the "
+    "vendored OAS 1.3.1 — 89 / 89 paths, 94 / 94 operations, 56 paths BOUND (the bare GET /api/crypto/random is "
+    "UNBOUND-DELIBERATE: ehem_random always sends /<n>), 4 UNBOUND-DELIBERATE, 29 DEFERRED-BACKLOG; "
+    "KNOWN-ISSUES.md split into firmware 1.3.x (current) and the 1.2.2 history, with the new 1.3.1 entries; "
+    "docs/API-GUIDE.md (2.0) with 'Migrating from 1.x' covering all 83 items of the v1.2.1 → HEAD header diff; "
+    "README, BACKLOG, RELEASING, tests/README, ARCHITECTURE (TLDR, §1, §2, §4-§7, §9, §10, §11 MFW re-swept at "
+    "1.3.1, §12 risks 8-12) current. Proof: ./dev ci gcc + clang 51/51 on both backends with the examples built, "
+    "ASan 51/51, the gates, MinGW -fsyntax-only on the touched C files; the examples on the virtual HEM. Status "
+    "changes: REQ-API-007 → implemented (the every-ci.yml-leg example build carried by STEP-M14-300). Same day, "
+    "earlier: STEP-M14-230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, "
+    "110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition "
+    "(below).)"
 )
 
 TOTALS_NOTE = (
