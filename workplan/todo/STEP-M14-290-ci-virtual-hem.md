@@ -62,6 +62,27 @@ its Goal, Notes, `implements` and Definition of done:
   web UI's Run button); `gh workflow run … --ref <branch>` reportedly works
   from another branch.
 
+- **User decisions 2026-11-29** (the four STEP-M14-290 questions, asked after
+  STEP-M14-270 closed, i.e. "just before RC1" as the user asked on
+  2026-11-26):
+  - *Shape:* a self-hosted hem-playground module per CI job (Linux; matrix
+    policy 0x0 / 0x7; an in-job init with a loopback guard; Windows stays
+    `unit` only). The hosted module stays the developers' target; no pool.
+  - *api.encedo.com:* all of it — the init's check-in and every
+    cloud-contacting test, the `disruptive` ones included.
+  - *REQ-TEST-007:* option (b) — a new class: live init / wipe tests are
+    allowed only against a disposable module the run itself created (a
+    parsed loopback host plus an explicit opt-in variable); attended-only
+    stays for hosted and physical modules.
+  - *Trigger:* `workflow_dispatch` and release-candidate / release tags;
+    ordinary pushes stay `unit` only.
+  - Before the question, the local replay of the prototype job ran on
+    development d40cb3d (2026-11-28/29, a fresh local module per policy):
+    policy 0x0 integration 29 / 29 + disruptive 4 / 4, policy 0x7 29 / 29 +
+    4 / 4, about 12.5 min per policy job, no passphrase in the ctest logs.
+  - Next: the §6.2 impact analysis of the REQ / ARCHITECTURE changes these
+    decisions need, the user's approval of it, then this step's detail.
+
 *Size:* ? (decided with the detail).
 
 **Definition of done**
