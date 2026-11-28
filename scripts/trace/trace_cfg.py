@@ -8,17 +8,18 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-28 (STEP-M14-260 DONE — attestation and the logger-key challenge on firmware 1.3.1: "
-    "ehem_attestation_info.csr_pem renamed csr_b64 (standard base64 DER), the route on every build, 409 → "
-    "EHEM_ERR_STATE; ehem_system_attestation_nonce binds GET attestation to a 32..64-byte caller challenge and "
-    "checks its echo; ehem_system_attest returns the POST attestation JWT verbatim with its decoded header and "
-    "payload (PoP methods none / signature / ECDH / KEM / HPKE; no local verification — BACKLOG item 13); "
-    "ehem_logger_key_challenge. Proof: ./dev ci gcc + clang 49/49 on both backends, ASan 49/49, the gates, MinGW "
-    "-fsyntax-only on the merged tree; the virtual HEM: the full suite 28/28 on both backends, test_attest_live, "
-    "test_config_live and test_logger_live alone. Status changes: REQ-SYS-011, 018, 019 and 020 → implemented "
-    "(physical criteria carried by STEP-M14-310). STEP-M14-230 is in doing (its own worktree). Same day, earlier: "
-    "STEP-M14-090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, "
-    "220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-28 (STEP-M14-230 DONE — HPKE on firmware 1.3.1: ehem_hpke_seal (RFC 9180 Base mode to a "
+    "stored kid, an X-Wing kid + ext_kid pair, or an external public key with any valid token) and ehem_hpke_open "
+    "(the plaintext on the secret wire path), one ehem_hpke_params struct with abi_size, suite names as device "
+    "strings with the IANA ids returned; a backend-free RFC 9180 key schedule in tests/support proven on the "
+    "RFC's Appendix A vectors. Proof: ./dev ci gcc + clang 51/51 on both backends, ASan 51/51, the gates, MinGW "
+    "-fsyntax-only on the merged tree; the virtual HEM: test_hpke_live 8/8 on four builds, the full suite 28/28 "
+    "on both backends in the step's worktree, and the full suite on the merged development tree (STEP-M14-260 + "
+    "230) 29/29 on both backends. Status changes: REQ-OPS-015, REQ-OPS-016 and REQ-API-014 → implemented "
+    "(COVERAGE rows carried by STEP-M14-270, physical criteria by STEP-M14-310); REQ-OPS-015 rev 2 (rationale, "
+    "lead reading L18). Every M14 feature step is done. Same day, earlier: STEP-M14-260, 090, 240; on 2026-11-27: "
+    "STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, "
+    "040, 080, 030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (

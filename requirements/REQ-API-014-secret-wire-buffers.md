@@ -1,9 +1,9 @@
 ---
 id: REQ-API-014
 title: Secret-bearing request and response buffers wiped before release
-status: approved
+status: implemented
 priority: must
-revision: 1
+revision: 2   # 2026-11-27 (STEP-M14-230 done): approved → implemented — every criterion ticked: the last per-binding case (hpke open / seal, d47a1f5: three test_secret_wire cases) joins the STEP-M14-190 / 200 / 210 / 170 bindings. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D19 — request / response bodies and parsed JSON trees that carry secret material (plaintext, shared secrets, private outputs) are zeroized before release); ARCHITECTURE.md §4 (Memory: "Secret material … is zeroized on free"); ARCHITECTURE.md §11 M14 (the decomposition's transport-hygiene step STEP-M14-190); the M14 PQC study 2026-11-26 design question DQ12 (request bodies holding plaintext and response bodies / cJSON trees holding shared secrets or plaintext are freed without wiping — src/proto_common.c:294, src/json.c:40-43); SDK src/transport_curl.c:122-133 (the response buffer grows by realloc); OAS 1.3.1 327 (error bodies are empty, with listed exceptions) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml)
 depends_on: ["REQ-API-004", "REQ-API-005", "REQ-NET-001"]
 supersedes: null
