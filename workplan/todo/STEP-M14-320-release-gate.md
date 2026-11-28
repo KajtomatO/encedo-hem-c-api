@@ -55,6 +55,15 @@ done here.
 - [ ] STEP-M14-310 and every inserted fix step in `done/`; the last candidate
       green on the virtual HEM and on the physical device (run and release ids
       in the evidence).
+- [ ] The virtual HEM pinned (user note 2026-11-29: "Before a final release,
+      we will have to tie specific virtual hem commit or tag"): the
+      hem-playground commit or tag the release candidate was verified
+      against is fixed in the CI live job (REQ-BUILD-012) and recorded in the
+      release notes, docs/RELEASING.md and docs/FW-1.3.1-DIFFERENCES.md,
+      together with the firmware string it reports (`v1.3.1-sim`); the
+      hosted module's version is recorded too, or the record says why it
+      cannot be (the hosted server does not report its commit). A floating
+      ref (a branch) is not acceptable at the final tag.
 - [ ] Docs checklist: README Status (2.0.0, date, supported firmware, ABI /
       migration pointer, next milestone), new APIs, Documentation list, Layout;
       COVERAGE.md re-checked; KNOWN-ISSUES.md current for 1.3.x hardware;
