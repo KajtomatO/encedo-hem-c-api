@@ -1,3 +1,5 @@
+ehem_attest_params_init
+ehem_attest_token_free
 ehem_attestation_free
 ehem_auth_prefetch
 ehem_build_info_get
@@ -57,6 +59,7 @@ ehem_last_error
 ehem_logger_file_free
 ehem_logger_get
 ehem_logger_key
+ehem_logger_key_challenge
 ehem_logger_key_free
 ehem_logger_key_verify
 ehem_logger_list
@@ -96,7 +99,9 @@ ehem_sign
 ehem_signature_free
 ehem_storage_lock
 ehem_storage_unlock
+ehem_system_attest
 ehem_system_attestation
+ehem_system_attestation_nonce
 ehem_system_check_firmware
 ehem_system_checkin
 ehem_system_config

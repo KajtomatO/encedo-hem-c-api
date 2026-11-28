@@ -19,7 +19,20 @@
  *           fixtures: label proofs over a 32- and a 64-byte nonce OK; the
  *           raw-nonce proof, flipped key / nonce / signature bits and a
  *           short nonce_len VERIFY_FAILED with the detail; NULL / length
- *           guards ARG; the label macro; zero transport calls)
+ *           guards ARG; the label macro; zero transport calls),
+ *           REQ-SYS-020 (ehem_logger_key_challenge: 32- and 64-byte
+ *           challenges → GET /api/logger/key/<43 / 86 chars>, unpadded
+ *           base64url byte-exact against reference encodings made offline,
+ *           scope logger:get; the echo → OK, nonce = the challenge, nonce_len
+ *           = len; len 0 / 31 / 65, NULL challenge / out / ctx → ARG with
+ *           zero transport calls; an echo one bit off, 31 / 33 / 64 bytes,
+ *           in base64url, not base64 or missing → PROTOCOL "echoed nonce
+ *           differs from the challenge", *out NULL; a 31-byte key or a
+ *           63-byte nonce_signed → PROTOCOL; 409 → STATE, 403 →
+ *           SCOPE_DENIED, 400 → ARG, 500 → DEVICE; the 64-byte challenge
+ *           0x00..0x3f answered with the TEST 1 label proof → OK and
+ *           ehem_logger_key_verify OK, the same reply for another challenge
+ *           refused)
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -460,6 +473,302 @@ static void test_logger_key_then_verify(void **state)
     assert_int_equal((int)fake_transport_request_count(fake), 3);
 
     ehem_logger_key_free(info);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* -------------------------------------------------------------------------- */
+/* logger key challenge (ehem_logger_key_challenge, REQ-SYS-020)              */
+/* -------------------------------------------------------------------------- */
+
+/* The challenge pattern c[i] = 0xA2 + i and its encodings, made offline with
+ * python (base64.urlsafe_b64encode(...).rstrip(b'='), base64.b64encode): the
+ * path form has '-' and '_', the echo is standard base64. */
+#define CHAL32_URL "oqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wME"
+#define CHAL64_URL \
+    "oqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU" \
+    "1dbX2Nna29zd3t_g4Q"
+#define CHAL32_STD "oqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wME="
+#define CHAL64_STD \
+    "oqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU" \
+    "1dbX2Nna29zd3t/g4Q=="
+#define CHAL31_STD "oqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wA=="
+#define CHAL33_STD "oqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHC"
+/* The 32-byte challenge with bit 0 of byte 17 flipped. */
+#define CHAL32_FLIP_STD "oqOkpaanqKmqq6ytrq+wsbKytLW2t7i5uru8vb6/wME="
+/* 31 bytes of 0x01 (a short key). */
+#define B64_31_ONES "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=="
+
+static void chal_pattern(uint8_t *p, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        p[i] = (uint8_t)(0xA2u + i);
+    }
+}
+
+/* {"key":…,"nonce":<echo>,"nonce_signed":…} with the 0x01 / 0x03 fillers. */
+#define CHAL_REPLY(echo) \
+    "{\"key\":\"" B64_32_ONES "\",\"nonce\":\"" echo "\"," \
+    "\"nonce_signed\":\"" B64_64_THREES "\"}"
+
+/* 32 and 64 bytes → GET /api/logger/key/<43 / 86 chars> byte-exact, no body,
+ * scope logger:get (one login for both); the echo → OK with nonce = the
+ * challenge, nonce_len = len, key / nonce_signed decoded. */
+static void test_logger_key_challenge_paths(void **state)
+{
+    ehem_transport *fake = fake_transport_new();
+    ehem_ctx *ctx;
+    ehem_logger_key_info *info = NULL;
+    uint8_t chal[64];
+    const fake_captured_request *r;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    assert_non_null(fake);
+    chal_pattern(chal, sizeof chal);
+    push_login(fake, "lc");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHAL_REPLY(CHAL32_STD)), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  CHAL_REPLY(CHAL64_STD)), 0);
+    ctx = logged_in_ctx(fake);
+
+    assert_int_equal(ehem_logger_key_challenge(ctx, chal, 32, &info), EHEM_OK);
+    assert_non_null(info);
+    assert_int_equal((int)info->nonce_len, 32);
+    assert_memory_equal(info->nonce, chal, 32);
+    assert_int_equal(info->key[0], 0x01);
+    assert_int_equal(info->key[31], 0x01);
+    assert_int_equal(info->nonce_signed[0], 0x03);
+    assert_int_equal(info->nonce_signed[63], 0x03);
+    ehem_logger_key_free(info);
+    r = fake_transport_request(fake, 2);
+    assert_int_equal(r->method, EHEM_HTTP_GET);
+    assert_string_equal(r->path, "/api/logger/key/" CHAL32_URL);
+    assert_int_equal((int)strlen(r->path), 16 + 43);
+    assert_null(strpbrk(r->path + 16, "+/="));
+    assert_null(r->body);
+    assert_token_scope(fake, 1, "logger:get");
+
+    info = NULL;
+    assert_int_equal(ehem_logger_key_challenge(ctx, chal, 64, &info), EHEM_OK);
+    assert_int_equal((int)info->nonce_len, 64);
+    assert_memory_equal(info->nonce, chal, 64);
+    ehem_logger_key_free(info);
+    r = fake_transport_request(fake, 3);
+    assert_string_equal(r->path, "/api/logger/key/" CHAL64_URL);
+    assert_int_equal((int)strlen(r->path), 16 + 86);
+    assert_null(strpbrk(r->path + 16, "+/="));
+    assert_int_equal((int)fake_transport_request_count(fake), 4);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* len 0 / 31 / 65, NULL challenge / out / ctx → ARG with zero transport
+ * calls (no login either), *out NULL. */
+static void test_logger_key_challenge_guards(void **state)
+{
+    static const size_t bad_len[] = { 0, 31, 65 };
+    ehem_transport *fake = fake_transport_new();
+    ehem_ctx *ctx;
+    ehem_logger_key_info *info;
+    uint8_t chal[65];
+    size_t i;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    assert_non_null(fake);
+    memset(chal, 0x42, sizeof chal);
+    ctx = logged_in_ctx(fake);
+
+    assert_int_equal(ehem_logger_key_challenge(NULL, chal, 32, &info),
+                     EHEM_ERR_ARG);
+    for (i = 0; i < sizeof bad_len / sizeof bad_len[0]; i++) {
+        info = (ehem_logger_key_info *)0x1;
+        assert_int_equal(ehem_logger_key_challenge(ctx, chal, bad_len[i],
+                                                   &info), EHEM_ERR_ARG);
+        assert_null(info);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_non_null(strstr(ehem_last_error(ctx)->message, "32..64"));
+    }
+    info = (ehem_logger_key_info *)0x1;
+    assert_int_equal(ehem_logger_key_challenge(ctx, NULL, 32, &info),
+                     EHEM_ERR_ARG);
+    assert_null(info);
+    assert_int_equal(ehem_logger_key_challenge(ctx, chal, 32, NULL),
+                     EHEM_ERR_ARG);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "logger/key"));
+    assert_int_equal((int)fake_transport_request_count(fake), 0);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* An echo that is not exactly the challenge — one bit flipped, 31 or 33 or
+ * 64 bytes, the base64url form (not standard base64), not base64, missing —
+ * → PROTOCOL "echoed nonce differs" and *out NULL; a 31-byte key or a
+ * 63-byte nonce_signed → PROTOCOL as for ehem_logger_key. */
+static void test_logger_key_challenge_bad_reply(void **state)
+{
+    static const struct {
+        const char *what;
+        const char *body;
+        const char *in_message;
+    } rows[] = {
+        { "one bit flipped", CHAL_REPLY(CHAL32_FLIP_STD), "echoed nonce" },
+        { "31 bytes", CHAL_REPLY(CHAL31_STD), "echoed nonce" },
+        { "33 bytes", CHAL_REPLY(CHAL33_STD), "echoed nonce" },
+        { "64 bytes", CHAL_REPLY(CHAL64_STD), "echoed nonce" },
+        { "the base64url form", CHAL_REPLY(CHAL32_URL), "echoed nonce" },
+        { "not base64", CHAL_REPLY("not base64!"), "echoed nonce" },
+        { "no nonce",
+          "{\"key\":\"" B64_32_ONES "\","
+          "\"nonce_signed\":\"" B64_64_THREES "\"}", "echoed nonce" },
+        { "a 31-byte key",
+          "{\"key\":\"" B64_31_ONES "\",\"nonce\":\"" CHAL32_STD "\","
+          "\"nonce_signed\":\"" B64_64_THREES "\"}", "32/64 bytes" },
+        { "a 63-byte nonce_signed",
+          "{\"key\":\"" B64_32_ONES "\",\"nonce\":\"" CHAL32_STD "\","
+          "\"nonce_signed\":\"" B64_63_THREES "\"}", "32/64 bytes" },
+    };
+    ehem_transport *fake = fake_transport_new();
+    ehem_ctx *ctx;
+    uint8_t chal[32];
+    size_t i;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    assert_non_null(fake);
+    chal_pattern(chal, sizeof chal);
+    push_login(fake, "lcb");
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                      rows[i].body), 0);
+    }
+    ctx = logged_in_ctx(fake);
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        ehem_logger_key_info *info = (ehem_logger_key_info *)0x1;
+        print_message("logger/key challenge reply: %s\n", rows[i].what);
+        assert_int_equal(ehem_logger_key_challenge(ctx, chal, 32, &info),
+                         EHEM_ERR_PROTOCOL);
+        assert_null(info);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 200);
+        assert_non_null(strstr(ehem_last_error(ctx)->message,
+                               rows[i].in_message));
+    }
+    assert_string_equal(ehem_last_error(ctx)->message,
+                        "logger/key: key/nonce_signed must base64-decode to "
+                        "32/64 bytes");
+    {
+        /* The detail of the echo check, verbatim. */
+        ehem_logger_key_info *info = NULL;
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                             CHAL_REPLY(CHAL31_STD)), 0);
+        assert_int_equal(ehem_logger_key_challenge(ctx, chal, 32, &info),
+                         EHEM_ERR_PROTOCOL);
+        assert_string_equal(ehem_last_error(ctx)->message,
+                            "logger/key: echoed nonce differs from the "
+                            "challenge");
+    }
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The challenge route's statuses through the device table: 409 → STATE,
+ * 403 → SCOPE_DENIED, 400 → ARG, 500 → DEVICE; *out NULL each time. */
+static void test_logger_key_challenge_statuses(void **state)
+{
+    static const struct { long st; ehem_rc rc; } rows[] = {
+        { 409, EHEM_ERR_STATE }, { 403, EHEM_ERR_SCOPE_DENIED },
+        { 400, EHEM_ERR_ARG }, { 500, EHEM_ERR_DEVICE },
+    };
+    ehem_transport *fake = fake_transport_new();
+    ehem_ctx *ctx;
+    uint8_t chal[40];
+    size_t i;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    assert_non_null(fake);
+    chal_pattern(chal, sizeof chal);
+    push_login(fake, "lcs");
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+                                                      rows[i].st, NULL), 0);
+    }
+    ctx = logged_in_ctx(fake);
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        ehem_logger_key_info *info = (ehem_logger_key_info *)0x1;
+        assert_int_equal(ehem_logger_key_challenge(ctx, chal, sizeof chal,
+                                                   &info), rows[i].rc);
+        assert_null(info);
+        assert_int_equal(ehem_last_error(ctx)->http_status, rows[i].st);
+    }
+    /* 40 bytes → 54 characters. */
+    assert_int_equal((int)strlen(fake_transport_request(fake, 2)->path),
+                     16 + 54);
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* The challenge-then-verify sequence on a fake device: the RFC 8032 TEST 1
+ * key's proof over label ‖ bytes 0x00..0x3f (PROOF_SIG_LABEL64) arrives for
+ * the 64-byte challenge 0x00..0x3f; the echo check passes and
+ * ehem_logger_key_verify accepts it with no further request — and the same
+ * reply for another challenge fails the echo check. */
+#define SEQ64_URL \
+    "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEy" \
+    "MzQ1Njc4OTo7PD0-Pw"
+#define SEQ64_STD \
+    "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEy" \
+    "MzQ1Njc4OTo7PD0+Pw=="
+#define PROOF_SIG_LABEL64_B64 \
+    "rQ0p4OdKFm13+5rsvxGttQTelS6LiXPmHUKebTA8AYF3uKYquXX4VziaXwczpMcyfY0x" \
+    "c6LXYfpB30UiWSwjBg=="
+#define SEQ64_REPLY \
+    "{\"key\":\"" PROOF_PUB_B64 "\",\"nonce\":\"" SEQ64_STD "\"," \
+    "\"nonce_signed\":\"" PROOF_SIG_LABEL64_B64 "\"}"
+
+static void test_logger_key_challenge_then_verify(void **state)
+{
+    ehem_transport *fake = fake_transport_new();
+    ehem_ctx *ctx;
+    ehem_logger_key_info *info = NULL;
+    uint8_t chal[64];
+    size_t i;
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    assert_non_null(fake);
+    for (i = 0; i < sizeof chal; i++) {
+        chal[i] = (uint8_t)i;
+    }
+    push_login(fake, "lcv");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SEQ64_REPLY), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  SEQ64_REPLY), 0);
+    ctx = logged_in_ctx(fake);
+
+    assert_int_equal(ehem_logger_key_challenge(ctx, chal, 64, &info), EHEM_OK);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/logger/key/" SEQ64_URL);
+    assert_int_equal((int)info->nonce_len, 64);
+    assert_int_equal(ehem_logger_key_verify(ctx, info), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    ehem_logger_key_free(info);
+
+    /* The same (replayed) reply to a different challenge: refused. */
+    chal[63] ^= 0x01;
+    info = (ehem_logger_key_info *)0x1;
+    assert_int_equal(ehem_logger_key_challenge(ctx, chal, 64, &info),
+                     EHEM_ERR_PROTOCOL);
+    assert_null(info);
+
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
@@ -985,6 +1294,11 @@ int main(void)
         cmocka_unit_test(test_logger_key_bad_size),
         cmocka_unit_test(test_logger_key_verify_label),
         cmocka_unit_test(test_logger_key_then_verify),
+        cmocka_unit_test(test_logger_key_challenge_paths),
+        cmocka_unit_test(test_logger_key_challenge_guards),
+        cmocka_unit_test(test_logger_key_challenge_bad_reply),
+        cmocka_unit_test(test_logger_key_challenge_statuses),
+        cmocka_unit_test(test_logger_key_challenge_then_verify),
         cmocka_unit_test(test_logger_list_page_and_empty),
         cmocka_unit_test(test_logger_list_bad_file_ids),
         cmocka_unit_test(test_logger_list_404),

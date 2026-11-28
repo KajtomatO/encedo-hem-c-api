@@ -84,11 +84,12 @@ bool ehem_proto_is_kid_hex(const char *s);
  * whose endpoint checks no scope, only that a sent bearer is valid (OAS
  * 252-257), passes EHEM_PROTO_SCOPE_ANY as the `scope` of
  * ehem_proto_request_raw / _json / _json_flags / _any_2xx. The endpoints:
- * GET /api/crypto/random[/<n>] and, later, POST system/config/attestation
- * without kid — no token at all while the device is uninitialised, any
- * valid bearer of every role once it is initialised — and hpke/seal to a
- * pubkey, which always needs a token (409 while uninitialised, OAS 7390)
- * and refuses role M (403, OAS 256-257, 7384); proto_auth.h has the detail.
+ * GET /api/crypto/random[/<n>] and POST system/config/attestation without
+ * kid (ehem_system_attest) — no token at all while the device is
+ * uninitialised, any valid bearer of every role once it is initialised — and
+ * hpke/seal to a pubkey, which always needs a token (409 while
+ * uninitialised, OAS 7390) and refuses role M (403, OAS 256-257, 7384);
+ * proto_auth.h has the detail.
  * The header follows the any-token rule of proto_auth.h: the newest
  * unexpired cached bearer of any scope set (no login, no push); else, with a
  * session, one "keymgmt:search" bearer (EHEM_AUTH_ANY_SCOPE: one login, or

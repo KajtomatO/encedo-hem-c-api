@@ -128,42 +128,166 @@ SDK refuses the `http://` case locally instead of sending a bearer over
 cleartext first.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-260): a device-only request sends
+- [x] Unit (fake transport, STEP-M14-260): a device-only request sends
       exactly `{"nonce":<std b64>,"aud":<aud>}` (byte-exact; 32- and
       64-byte nonces); with `kid`, `include_metadata` and each PoP method
       the body carries `kid`, `include_metadata:true` and `pop_args`
       `{}` / `{"verifier_eph_pub":…}` / `{"ciphertext":…}` / `{"enc":…}`.
-- [ ] Unit: every pre-validation case above → `EHEM_ERR_ARG` with zero
+      — 2026-11-27 (STEP-M14-260): tests/unit/test_attest.c on every build
+      (`./dev ci` gcc / clang, `./dev ci --openssl` gcc / clang, `./dev
+      test asan`): `test_attest_device_only` — POST to
+      `/api/system/config/attestation`, `Content-Type: application/json`,
+      the bodies `{"nonce":"oqOk…wME=","aud":"ehemtest"}` (32 bytes) and
+      `{"nonce":"oqOk…g4Q==","aud":"encedo-cctest-t13"}` (64 bytes)
+      byte-exact against standard-base64 references made offline, and
+      the 32-byte body again for `EHEM_ATTEST_POP_NONE` with a stray
+      `pop_arg_len` (no kid: nothing sent for it);
+      `test_attest_kid_bodies` — kid alone, kid + `include_metadata`,
+      kid + NONE with a 33-byte `pop_arg` (no `pop_args`), `{}`
+      with and without metadata, `verifier_eph_pub`, `ciphertext` (+
+      metadata) and `enc` of a 33-byte argument, each body byte-exact in
+      the order nonce, aud, kid, include_metadata, pop_args; the 70-byte
+      ECDH and 1568-byte KEM / HPKE arguments sent (96 / 2092 base64
+      characters); `test_attest_abi_and_bounds` — a 64-character
+      printable aud (62 distinct characters, `"`, `\` and `/` among them)
+      sent byte-exact with only `"` and `\` escaped (the JSON text made
+      offline with python `json.dumps`), and `aud` "x" with a 64-byte
+      nonce sent. Mutations (2026-11-28 fixer, scratchpad
+      step-m14-260/fix/mut/): NONE refusing a `pop_arg` again, NONE
+      sending `pop_args` for a `pop_arg` — each killed.
+- [x] Unit: every pre-validation case above → `EHEM_ERR_ARG` with zero
       transport calls (no token request either), including `kid` on an
-      `http://` context and `pop` SIGNATURE without `kid`.
-- [ ] Unit: token selection — with `kid` the request declares scope
+      `http://` context and `pop` SIGNATURE without `kid`. — 2026-11-27
+      (STEP-M14-260): `test_attest_guards` on a logged-in session (each
+      case after a stale device 500: http_status 0, no payload, `*out`
+      NULL, no request, zero acquisitions) — NULL ctx / params / out;
+      `abi_size` 0 and 1; NULL nonce, `nonce_len` 0 / 31 / 65; aud NULL,
+      "", 65 characters, a tab, 0x1f, DEL, a UTF-8 é; kid of 31 / 33
+      characters and one with a `g`; pop 5 and -1; SIGNATURE with a
+      pop_arg or only a pop_arg_len (NONE with either is no refusal —
+      nothing is sent for it, the criterion above); ECDH without a
+      pop_arg, with a NULL pop_arg behind a length, an empty one, 71
+      bytes; KEM 1569 / none; HPKE 1569 / none; SIGNATURE, ECDH and
+      include_metadata without kid; kid (and kid + PoP) on an `http://`
+      session ("TLS required"), while a kid-less request there is sent.
+      `test_attest_abi_and_bounds`: fields beyond a short `abi_size` (kid,
+      include_metadata, an invalid pop) read as zero — a device-only body.
+      Mutations (scratchpad step-m14-260/mut/, re-run on the fixed tree in
+      step-m14-260/fix/mut/): the http kid check, DEL accepted in aud, a
+      pop_arg with SIGNATURE, a pop_arg_len with SIGNATURE, ECDH max 71, a
+      pop method without kid, the whole struct copied regardless of
+      `abi_size` — each killed.
+- [x] Unit: token selection — with `kid` the request declares scope
       `keymgmt:use:<kid>` in the caller's hex case and reuses a cached
       per-KID bearer from `ehem_sign`; without `kid` a cached bearer of
       another scope is reused, a session without a cached bearer acquires
       `keymgmt:search`, a context that never logged in sends no
       Authorization header and a 401 then yields `EHEM_ERR_AUTH_FAILED`
-      with the hint.
-- [ ] Unit: a reply with a known JWT → `jwt` verbatim, `header_json` and
+      with the hint. — 2026-11-27 (STEP-M14-260): `test_attest_kid_scope`
+      — `ehem_sign` with an UPPERCASE kid logs in for
+      `keymgmt:use:<UPPERCASE>`, the attest with that kid sends the same
+      bearer with no new login and the kid as given; the lowercase
+      spelling → one more login whose eJWT scope is
+      `keymgmt:use:<lowercase>`; `test_attest_kid_bodies` — one
+      `keymgmt:use:<kid>` login for ten requests; `test_attest_any_token`
+      — a never-logged-in context: no Authorization header, the 401 →
+      `EHEM_ERR_AUTH_FAILED` / 401 with exactly
+      "/api/system/config/attestation: HTTP 401 (device is initialised: log
+      in first (ehem_login or ehem_login_mobile))", one request; the
+      `keymgmt:use:<other kid>` bearer of an `ehem_key_get` reused, no
+      acquisition; a session with an empty cache → one login whose scope
+      claim is `"keymgmt:search"`, its bearer reused by the next call.
+      Mutation: the kid request sent with the any-token posture — killed.
+- [x] Unit: a reply with a known JWT → `jwt` verbatim, `header_json` and
       `payload_json` equal to the decoded segments; a reply without
       `attestation`, with two segments, with a segment that is not
       base64url or not a JSON object → `EHEM_ERR_PROTOCOL` and `*out`
       NULL; 400 / 403 / 409 / 418 / 500 `atecc_6` map as stated;
-      `ehem_attest_token_free(NULL)` is a no-op; ASan / LSan clean.
-- [ ] include/ehem/system.h and docs/API-GUIDE.md document the enum, the
+      `ehem_attest_token_free(NULL)` is a no-op; ASan / LSan clean. —
+      2026-11-27 (STEP-M14-260): `test_attest_device_only` — the OAS 1.3.1
+      header / payload examples (10871-10877, 10914-10945) as a JWT made
+      offline (python) → `jwt` verbatim, `header_json` / `payload_json`
+      equal to the example texts; `test_attest_bad_replies` (18 rows) —
+      no `attestation`, a number, two / four segments, an empty signature
+      / header segment, `=` padding, a `+`, a header of one character, a
+      signature of one and of five characters (1 mod 4: no base64url
+      length; the signature segment is never decoded), a
+      header that is an array / not JSON / has trailing bytes / ends in a
+      NUL / holds a NUL inside a string, a payload that is a string or
+      blank → `EHEM_ERR_PROTOCOL` / 200 naming `system/attest`, `*out`
+      NULL; `test_attest_statuses` (kid + SIGNATURE, one login) — 400 →
+      ARG / 400, 403 → SCOPE_DENIED / 403 with exactly the detail above,
+      409 → STATE, 418 → ARG / 418, 500 `atecc_6` → DEVICE with the tag in
+      `device_payload`, an empty 500 → DEVICE; `test_attest_init_and_free`
+      — init stamps `abi_size` = sizeof and zeroes every field,
+      `ehem_attest_params_init(NULL)` / `ehem_attest_token_free(NULL)` /
+      `ehem_attestation_free(NULL)` no-ops; `./dev test asan` 49/49 (ASan /
+      LSan). Mutations: the 403 detail, the JSON-object check, the NUL
+      check, `=` allowed in a segment, a segment of 1 mod 4 characters
+      accepted — each killed (the NUL check only by the NUL-inside-a-string
+      row, added for it: cJSON accepts that NUL; the length rule only by
+      the signature rows).
+- [x] include/ehem/system.h and docs/API-GUIDE.md document the enum, the
       params struct and init, the token struct and free, the function,
       the PoP method table, the token rules and the "not verified" warning
-      (docs_coverage gate).
-- [ ] Live on the virtual HEM (`./dev test it --virtual`;
+      (docs_coverage gate). — 2026-11-27 (STEP-M14-260): system.h
+      `ehem_attest_pop` (the method / pop_args / key / payload table, the
+      argument forms and the canonical PoP inputs of OAS 2762-2775),
+      `ehem_attest_params` + `ehem_attest_params_init` (the abi_size rule),
+      `ehem_attest_token` + `ehem_attest_token_free`, `ehem_system_attest`
+      (body, the two token rules, every local refusal, the reply rule, the
+      statuses, and NOT VERIFIED with the list a verifier checks); ehem.h
+      and the API-GUIDE ABI paragraphs name `ehem_attest_params` beside
+      `ehem_init_params`; API-GUIDE `<ehem/system.h>` row for the six
+      symbols, the any-token paragraph of "Scopes" names
+      `ehem_system_attest`, the "Migrating from 1.x" row of the new calls;
+      docs_coverage and export_symbols (`ehem_system_attest`,
+      `ehem_attest_params_init`, `ehem_attest_token_free` added to
+      exports_baseline_2.0.txt) green.
+- [x] Live on the virtual HEM (`./dev test it --virtual`;
       tests/integration/test_attest_live.c): a device-only token with a
       random 32-byte nonce and `aud` "ehemtest" → `EHEM_OK`; the header
       names `ES256` and `encedo-attest+jwt`; the payload's `aud` and
       `nonce` equal what was sent and it has a `device` member; the
       header's `kid` and the payload's `device.assurance` are recorded in
-      docs/FW-1.3.1-DIFFERENCES.md.
-- [ ] Live: an `EHEMTEST` SECP256R1 key with mode `ExDSA`, `kid` +
+      docs/FW-1.3.1-DIFFERENCES.md. — 2026-11-27 (STEP-M14-260): new
+      tests/integration/test_attest_live.c `test_attest_device_only_live`
+      on `Encedo nGINE FW v1.3.1-sim`, under the hem.lock — alone on
+      wolfSSL 5.6.6 (22:57:08-22:57:25Z) and OpenSSL 3.0.13
+      (22:58:32-22:58:48Z), and in both full suites (wolfSSL
+      23:00:19-23:15:37Z, OpenSSL 23:15:37-23:29:44Z, 28 / 28 each). The
+      nonce from `ehem_random`, the passphrase session's cached bearer
+      (any-token rule): `EHEM_OK`; header `alg` ES256, `typ`
+      `encedo-attest+jwt`, `kid` 40 hex; payload `iss`
+      `https://attest.encedo.com`, `aud` "ehemtest" and `nonce` (standard
+      base64) as sent, `jti`, a `device` object, no `key` / `pop`,
+      `exp` − `iat` = 300 (asserted); `auth` `mth` `pwd`. Test-side checks
+      beyond the SDK (which verifies nothing): the ES256 signature verifies
+      with the header `jwk` through the shim's raw r‖s ECDSA verify, the
+      header `kid` equals SHA-1 of the `jwk` point and the SKID of the GET
+      attestation's `genuine`. Recorded in docs/FW-1.3.1-DIFFERENCES.md
+      (the device-only POST row): `device.assurance` `hard` (on a sim
+      without a secure element), the policy, the `auth` block; the header
+      `kid` by its relations (40-hex SHA-1 of the `jwk`, = the GET SKID),
+      not by value — the file's rule keeps key ids out. Re-run after the
+      2026-11-28 review fixes (the reply-segment length rule): the binary
+      alone under the hem.lock, wolfSSL 5.6.6 (00:18:02-00:18:20Z) and
+      OpenSSL 3.0.13 (00:18:20-00:18:36Z), 2 / 2 each.
+- [x] Live: an `EHEMTEST` SECP256R1 key with mode `ExDSA`, `kid` +
       `include_metadata` + `EHEM_ATTEST_POP_SIGNATURE` → `EHEM_OK`, the
       payload's `key.kid` equals the kid, `key.label` the label, and a
       `pop` member is present; `EHEM_ATTEST_POP_SIGNATURE` with an unknown
-      kid → `EHEM_ERR_ARG`, http_status 400; cleanup per REQ-TEST-003.
+      kid → `EHEM_ERR_ARG`, http_status 400; cleanup per REQ-TEST-003. —
+      2026-11-27 (STEP-M14-260): `test_attest_key_pop_live`, the same runs
+      — `EHEM_OK`; `key.kid` / `key.label` / `key.type` as created,
+      `key.pubkey.primary` = the 33-byte point of `ehem_key_get`; a `pop`
+      object whose `signature` decodes to 64 bytes and verifies (P-256 /
+      SHA-256, raw r‖s, through the shim) over the canonical input of OAS
+      2762-2775 with the key, and fails with one nonce byte flipped; the
+      same kid without PoP / metadata → `key`, no `label`, no `pop`; an
+      unknown kid with the signature PoP → `EHEM_ERR_ARG`, http_status 400;
+      without a PoP → `EHEM_OK`, no `key` block. Teardown deletes the key
+      (`ehem_test_cleanup`, a sweep at setup); a read-only list after the
+      runs (23:31Z) held no `EHEMTEST` record.
 - [ ] Physical validation (STEP-M14-310): the device-only token on the
       physical PPA after its 1.3.1 upgrade (`device.assurance` "hard").

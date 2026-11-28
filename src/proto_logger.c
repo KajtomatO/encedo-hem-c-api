@@ -1,11 +1,11 @@
 /*
  * proto_logger.c — bindings for the `logger` API group: the device log key
- * and its proof (key, key_verify), the log-file listing (list), and raw
- * log-file download (get). Listing and download are PPA-only routes; on EPA
- * builds they 404 → EHEM_ERR_NOT_FOUND, which callers treat as "not available
- * on this device".
+ * and its proof (key, key_challenge, key_verify), the log-file listing
+ * (list), and raw log-file download (get). Listing and download are PPA-only
+ * routes; on EPA builds they 404 → EHEM_ERR_NOT_FOUND, which callers treat as
+ * "not available on this device".
  *
- * implements: REQ-SYS-009, REQ-SYS-021, REQ-API-005
+ * implements: REQ-SYS-009, REQ-SYS-020, REQ-SYS-021, REQ-API-005
  *
  * Follows the proto_system.c template: build the request → shared request
  * path (scope-based bearer, recovery, the device status table) → tolerant
@@ -124,6 +124,92 @@ ehem_rc ehem_logger_key(ehem_ctx *ctx, ehem_logger_key_info **out)
                              "decode to 32/32/64 bytes");
     }
     info->nonce_len = EHEM_LOGGER_NONCE_SIZE;
+    ehem_json_free(root);
+    *out = info;
+    return EHEM_OK;
+}
+
+/* The caller challenge of GET /api/logger/key/{nonce}: 32..64 bytes (OAS
+ * 1.3.1 LoggerKeyNonce, 9050-9062; api_logger.c:392-401). */
+#define LOGGER_CHALLENGE_MIN 32u
+
+/*
+ * implements: REQ-SYS-020 — GET /api/logger/key/<challenge>: the 32..64-byte
+ * challenge as unpadded base64url (checked locally, D8), key / nonce_signed
+ * decoded as for ehem_logger_key, and the echoed `nonce` (standard base64)
+ * required to be exactly the challenge (D17); the signature is
+ * ehem_logger_key_verify's (REQ-SYS-021).
+ */
+ehem_rc ehem_logger_key_challenge(ehem_ctx *ctx, const uint8_t *challenge,
+                                  size_t len, ehem_logger_key_info **out)
+{
+    /* "/api/logger/key/" + at most 86 characters + NUL. */
+    char path[sizeof "/api/logger/key/" + 88];
+    char enc[88];
+    uint8_t echo[128];
+    ehem_json *root = NULL;
+    ehem_logger_key_info *info;
+    const char *s;
+    size_t n;
+    ehem_rc rc;
+
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "logger/key: out is NULL");
+    }
+    *out = NULL;
+    if (challenge == NULL || len < LOGGER_CHALLENGE_MIN ||
+        len > EHEM_LOGGER_NONCE_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "logger/key: the challenge must be %u..%d bytes",
+                             LOGGER_CHALLENGE_MIN, EHEM_LOGGER_NONCE_MAX);
+    }
+    if (ehem_b64url_encode(challenge, len, enc, sizeof enc) == (size_t)-1) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, NULL,
+                             "logger/key: challenge encoding failed");
+    }
+    snprintf(path, sizeof path, "/api/logger/key/%s", enc);
+
+    /* 409 → STATE, 403 → SCOPE_DENIED, 400 → ARG, 500 → DEVICE: the device
+     * table (REQ-API-013). */
+    rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, path, NULL, LOGGER_SCOPE,
+                                 EHEM_TLS_REQ_DEFAULT, &root);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+
+    info = calloc(1, sizeof *info);
+    if (info == NULL) {
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    if (!decode_fixed_b64(root, "key", info->key, EHEM_LOGGER_KEY_SIZE) ||
+        !decode_fixed_b64(root, "nonce_signed", info->nonce_signed,
+                          EHEM_LOGGER_SIG_SIZE)) {
+        free(info);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "logger/key: key/nonce_signed must base64-decode "
+                             "to 32/64 bytes");
+    }
+    /* The echo (standard base64, OAS 8057) must be the challenge itself: a
+     * proof over any other nonce would say nothing about this challenge. */
+    n = ehem_json_get_string(root, "nonce", &s)
+            ? ehem_b64_std_decode(s, strlen(s), echo, sizeof echo)
+            : (size_t)-1;
+    if (n != len || memcmp(echo, challenge, len) != 0) {
+        free(info);
+        ehem_json_free(root);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "logger/key: echoed nonce differs from the "
+                             "challenge");
+    }
+    memcpy(info->nonce, challenge, len);
+    info->nonce_len = len;
     ehem_json_free(root);
     *out = info;
     return EHEM_OK;

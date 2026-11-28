@@ -8,7 +8,9 @@
  * with the DEVICE LOG KEY. ehem_logger_key() returns the device log key — the
  * same key as ehem_config_info.eid_sign, distinct from the auth `eid` X25519
  * key — together with a device nonce signed under the logger-key label;
- * ehem_logger_key_verify() checks that proof locally. The key route works on
+ * ehem_logger_key_challenge() has the device sign a challenge of the caller's
+ * instead, and ehem_logger_key_verify() checks either proof locally. The key
+ * route works on
  * both build variants; listing and download are PPA-only routes: an EPA build
  * answers 404 → EHEM_ERR_NOT_FOUND (EPA publishes its log lines over MQTT
  * instead).
@@ -23,7 +25,7 @@
  * power-up (from 10 000 files, or under 64 MB free). See REQ-SYS-009
  * (re-swept on firmware upgrades).
  *
- * implements: REQ-SYS-009, REQ-SYS-021
+ * implements: REQ-SYS-009, REQ-SYS-020, REQ-SYS-021
  */
 #ifndef EHEM_LOGGER_H
 #define EHEM_LOGGER_H
@@ -63,7 +65,8 @@ extern "C" {
  * EHEM_LOGGER_NONCE_SIZE (32). The device chooses that nonce, so a proof over
  * it can be replayed: it shows that the key is in use, not that the device
  * holds it now. A fresh proof needs a challenge of the caller's own (32..64
- * bytes — hence the EHEM_LOGGER_NONCE_MAX capacity).
+ * bytes — hence the EHEM_LOGGER_NONCE_MAX capacity): ehem_logger_key_challenge()
+ * fills `nonce` with it and nonce_len with its length.
  *
  * `key` is derived from the device key (HKDF-SHA256, label
  * "EncedoLogSignKey") and stays the same across reboots; log files written by
@@ -94,6 +97,44 @@ typedef struct ehem_logger_key_info {
  * initialised / busy) → EHEM_ERR_STATE; 403 → EHEM_ERR_SCOPE_DENIED.
  */
 EHEM_API ehem_rc ehem_logger_key(ehem_ctx *ctx, ehem_logger_key_info **out);
+
+/*
+ * Fetch the device log key with a signature over a caller challenge:
+ * GET /api/logger/key/<nonce> (scope "logger:get"; both build variants; TLS
+ * not required), where <nonce> is the RFC 4648 section 5 base64url encoding of
+ * the `len` challenge bytes without padding (43..86 characters). The device
+ * signs EHEM_LOGGER_KEY_PROOF_LABEL followed by the challenge instead of its
+ * own nonce and echoes the challenge in standard base64 — a challenge-response
+ * proof that the device holds the log key now, which the plain
+ * ehem_logger_key() cannot give (its device nonce is replayable).
+ *
+ * On success writes *out (free with ehem_logger_key_free) with `key`, `nonce`
+ * = the challenge, nonce_len = len, and `nonce_signed`, and returns EHEM_OK —
+ * the signature is NOT checked here. The proof is the two calls in sequence:
+ *
+ *     uint8_t chal[32];                         (fresh, unpredictable bytes)
+ *     ehem_logger_key_info *k = NULL;
+ *     rc = ehem_logger_key_challenge(ctx, chal, sizeof chal, &k);
+ *     if (rc == EHEM_OK)
+ *         rc = ehem_logger_key_verify(ctx, k);  (EHEM_OK: the proof holds)
+ *     ehem_logger_key_free(k);
+ *
+ * The SDK checks the echo: a reply `nonce` that does not decode to exactly
+ * the `len` challenge bytes is EHEM_ERR_PROTOCOL "logger/key: echoed nonce
+ * differs from the challenge", *out NULL; a key or signature that does not
+ * base64-decode to 32 / 64 bytes is EHEM_ERR_PROTOCOL as for
+ * ehem_logger_key(). NULL ctx, challenge or out, or a len outside
+ * 32..EHEM_LOGGER_NONCE_MAX → EHEM_ERR_ARG with no network I/O. Device
+ * statuses: 409 (not initialised, software install or disk format busy) →
+ * EHEM_ERR_STATE; 403 (no logger:get) → EHEM_ERR_SCOPE_DENIED; 400 (a
+ * challenge segment the device rejects; the SDK's encoding cannot produce
+ * one) → EHEM_ERR_ARG; 500 → EHEM_ERR_DEVICE.
+ * implements: REQ-SYS-020
+ */
+EHEM_API ehem_rc ehem_logger_key_challenge(ehem_ctx *ctx,
+                                           const uint8_t *challenge,
+                                           size_t len,
+                                           ehem_logger_key_info **out);
 
 /* Release a key info. NULL is a no-op. */
 EHEM_API void ehem_logger_key_free(ehem_logger_key_info *info);

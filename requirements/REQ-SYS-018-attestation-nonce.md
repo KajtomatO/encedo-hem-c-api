@@ -70,28 +70,84 @@ lengths and alphabet are the device's (OAS 8993-9006; api_system.c
 device would refuse with 400.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-260): a 32-byte and a 64-byte
+- [x] Unit (fake transport, STEP-M14-260): a 32-byte and a 64-byte
       challenge produce `/api/system/config/attestation/<43 chars>` and
       `…/<86 chars>` — unpadded base64url, no `+`, `/` or `=`, byte-exact
       against a reference encoding; the request declares scope
-      `system:config`.
-- [ ] Unit: `nonce_len` 31 and 65, a NULL `nonce`, NULL `out` and NULL
-      `ctx` → `EHEM_ERR_ARG` with zero transport calls.
-- [ ] Unit: a reply whose `genuine` begins with the encoded challenge and
+      `system:config`. — 2026-11-27 (STEP-M14-260): tests/unit/test_attest.c
+      `test_nonce_paths` on every build (`./dev ci` gcc / clang, `./dev ci
+      --openssl` gcc / clang, `./dev test asan`) — the pattern 0xA2 + i of
+      32 and 64 bytes → the exact paths against base64url references made
+      offline with python (`-` and `_` in both, no `+` / `/` / `=`, 43 / 86
+      characters), GET with no body, a bearer; the login's eJWT `scope`
+      claim is `"system:config"`, one login for both calls;
+      `test_nonce_oas_example` — the 32 bytes of the OAS 1.3.1 example
+      (9005) → its segment `0_Q1mVz…`, the example reply (2928-2931)
+      verbatim; `test_nonce_statuses` — 48 bytes → 64 characters;
+      `test_nonce_needs_session` (2026-11-28 fixer) — a never-logged-in
+      context: this call and the nonce-less GET → `EHEM_ERR_AUTH_EXPIRED`
+      naming `system:config`, http_status 0, `*out` NULL, nothing sent, no
+      login — the SDK has no tokenless GET, also where the device would
+      answer one (before its initialisation). Mutation (scratchpad
+      step-m14-260/fix/mut/): the GET sent with the any-token posture —
+      killed.
+- [x] Unit: `nonce_len` 31 and 65, a NULL `nonce`, NULL `out` and NULL
+      `ctx` → `EHEM_ERR_ARG` with zero transport calls. — 2026-11-27
+      (STEP-M14-260): `test_nonce_guards` — `nonce_len` 0, 31 and 65 (the
+      detail "32..64"), NULL `nonce`, NULL `out` ("system/config/
+      attestation"), NULL `ctx` (bare ARG) → `EHEM_ERR_ARG`; each refusal
+      replaces a stale device 500 (http_status 0, no payload), `*out` NULL,
+      no request and no login. Mutations (scratchpad step-m14-260/mut/,
+      re-run on the fixed tree in step-m14-260/fix/mut/): `nonce_len` 31
+      accepted; a NULL `nonce` refused before `*out` is cleared (killed
+      since the 2026-11-28 fix re-seeds `*out` before that call) — each
+      killed.
+- [x] Unit: a reply whose `genuine` begins with the encoded challenge and
       a `.` and has four segments → `EHEM_OK` with the REQ-SYS-011 members
       filled; a `genuine` without the prefix, with another nonce, or with
-      three segments → `EHEM_ERR_PROTOCOL` and `*out` NULL.
-- [ ] Unit: 409 → `EHEM_ERR_STATE`; 400 → `EHEM_ERR_ARG` (http_status
+      three segments → `EHEM_ERR_PROTOCOL` and `*out` NULL. — 2026-11-27
+      (STEP-M14-260): `test_nonce_paths` (crt / csr / key / genuine filled
+      for both shapes) and `test_nonce_unbound` — the nonce-less token,
+      another challenge (the OAS one), the challenge followed by one more
+      character, three and five segments, an empty middle segment, an
+      empty last segment and the bare challenge → `EHEM_ERR_PROTOCOL` / 200
+      "genuine token is not bound to the sent nonce", `*out` NULL; a reply
+      without `genuine` → PROTOCOL naming it. Mutations: the prefix check
+      dropped, the four-segment rule dropped, the binding check not called
+      — each killed.
+- [x] Unit: 409 → `EHEM_ERR_STATE`; 400 → `EHEM_ERR_ARG` (http_status
       400); 500 `atecc_5` → `EHEM_ERR_DEVICE` with the tag in
-      `device_payload`.
-- [ ] include/ehem/system.h and docs/API-GUIDE.md document the function,
+      `device_payload`. — 2026-11-27 (STEP-M14-260): `test_nonce_statuses`
+      — each with its http_status, `atecc_5` exactly in `device_payload`,
+      `*out` NULL.
+- [x] include/ehem/system.h and docs/API-GUIDE.md document the function,
       the two constants, the token format and how a verifier checks SIG
-      (docs_coverage gate).
-- [ ] Live on the virtual HEM (`./dev test it --virtual`;
+      (docs_coverage gate). — 2026-11-27 (STEP-M14-260): system.h
+      `EHEM_ATTEST_NONCE_MIN` / `_MAX` and `ehem_system_attestation_nonce`
+      (the path encoding, the binding check and its detail, the statuses,
+      the 166-character note for provisioning), the `ehem_attestation_info`
+      comment (the bound token `<nonce>.<SKID>.<TS>.<SIG>`, SIG over
+      SHA-256 of `<nonce>.<SKID>.<TS>`, checked with the P-256 key of
+      `crt_b64` / `csr_b64`); the API-GUIDE `<ehem/system.h>` row for the
+      three symbols; docs_coverage and export_symbols
+      (`ehem_system_attestation_nonce` in exports_baseline_2.0.txt) green.
+- [x] Live on the virtual HEM (`./dev test it --virtual`;
       tests/integration/test_config_live.c): random 32- and 64-byte
       challenges → `EHEM_OK`, `genuine` begins with the encoded challenge,
       its last segment decodes to 64 bytes; the shape (crt / csr / key)
       matches the nonce-less call's; differences are logged in
-      docs/FW-1.3.1-DIFFERENCES.md.
+      docs/FW-1.3.1-DIFFERENCES.md. — 2026-11-27 (STEP-M14-260): new
+      `test_attestation_nonce_live` on `Encedo nGINE FW v1.3.1-sim`, under
+      the hem.lock — alone on wolfSSL 5.6.6 (22:56:48-22:57:00Z) and
+      OpenSSL 3.0.13 (22:58:22-22:58:32Z), and in both full suites
+      (`EHEM_TEST_REPEAT=1 ./dev test it --virtual` 23:00:19-23:15:37Z and
+      `--openssl` 23:15:37-23:29:44Z, 28 / 28 each). Challenges from
+      `ehem_random` (32 / 64 bytes) encoded by a local reference encoder
+      (43 / 86 characters): `EHEM_OK`; `genuine` begins with that segment
+      and a dot, 4 segments, 178 / 221 characters, SIG 64 bytes; the SKID
+      segment equal to the nonce-less call's, the shape `crt` only as
+      there and the `crt` string identical. The rows: the 2026-11-27
+      `GET /api/system/config/attestation/{nonce}` row (matches the OAS)
+      and the STEP-M14-260 run.
 - [ ] Physical validation (STEP-M14-310): the same live test on the
       physical PPA after its 1.3.1 upgrade (ATECC signer).

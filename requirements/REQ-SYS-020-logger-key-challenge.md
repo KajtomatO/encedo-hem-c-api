@@ -61,25 +61,71 @@ proof meaningless without failing visibly. The 1.x struct held a fixed
 it.
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, tests/unit/test_logger_storage.c,
+- [x] Unit (fake transport, tests/unit/test_logger_storage.c,
       STEP-M14-260): a 32-byte and a 64-byte challenge produce
       `/api/logger/key/<43 chars>` and `…/<86 chars>` (unpadded
       base64url, byte-exact against a reference encoding) with scope
       `logger:get`; a reply echoing the challenge → `EHEM_OK`,
-      `nonce_len` equal to `len`, `nonce` equal to the challenge.
-- [ ] Unit: `len` 31 and 65, NULL `challenge`, NULL `out`, NULL `ctx` →
-      `EHEM_ERR_ARG` with zero transport calls.
-- [ ] Unit: an echoed `nonce` that differs in one byte, is shorter, is
+      `nonce_len` equal to `len`, `nonce` equal to the challenge. —
+      2026-11-27 (STEP-M14-260): `test_logger_key_challenge_paths` on every
+      build (`./dev ci` gcc / clang, `./dev ci --openssl` gcc / clang,
+      `./dev test asan`) — the pattern 0xA2 + i of 32 / 64 bytes → the
+      exact paths against base64url references made offline with python
+      (`-` and `_` present, no `+` / `/` / `=`), GET with no body, the
+      login's eJWT scope `logger:get`, one login for both; the standard
+      base64 echo → OK, `nonce` = the challenge, `nonce_len` 32 / 64, key /
+      nonce_signed decoded; `test_logger_key_challenge_statuses` — 40
+      bytes → 54 characters; `test_logger_key_challenge_then_verify` — the
+      challenge 0x00..0x3f → `…PD0-Pw`.
+- [x] Unit: `len` 31 and 65, NULL `challenge`, NULL `out`, NULL `ctx` →
+      `EHEM_ERR_ARG` with zero transport calls. — 2026-11-27
+      (STEP-M14-260): `test_logger_key_challenge_guards` — `len` 0 / 31 /
+      65 (the detail "32..64"), NULL challenge, NULL out, NULL ctx →
+      `EHEM_ERR_ARG`, http_status 0, `*out` NULL, no request (no login);
+      tests/unit/test_arg_refusal.c `test_logger_refusals` — the NULL out,
+      NULL challenge, 31 and 65 refusals each replace a stale device 500,
+      nothing sent. Mutation (scratchpad step-m14-260/mut/): a minimum of
+      31 — killed.
+- [x] Unit: an echoed `nonce` that differs in one byte, is shorter, is
       longer or is not base64 → `EHEM_ERR_PROTOCOL` and `*out` NULL; a
       `key` of 31 bytes or a `nonce_signed` of 63 → `EHEM_ERR_PROTOCOL`;
-      409 → `EHEM_ERR_STATE`; 403 → `EHEM_ERR_SCOPE_DENIED`.
-- [ ] include/ehem/logger.h and docs/API-GUIDE.md document the function
-      and the challenge-then-verify sequence (docs_coverage gate).
-- [ ] Live on the virtual HEM (`./dev test it --virtual`;
+      409 → `EHEM_ERR_STATE`; 403 → `EHEM_ERR_SCOPE_DENIED`. — 2026-11-27
+      (STEP-M14-260): `test_logger_key_challenge_bad_reply` — an echo one
+      bit off (byte 17), of 31, 33 and 64 bytes, in base64url instead of
+      standard base64, "not base64!" and none → `EHEM_ERR_PROTOCOL` / 200
+      "logger/key: echoed nonce differs from the challenge" (verbatim),
+      `*out` NULL; a 31-byte key and a 63-byte nonce_signed → PROTOCOL
+      "logger/key: key/nonce_signed must base64-decode to 32/64 bytes";
+      `test_logger_key_challenge_statuses` — 409 → STATE, 403 →
+      SCOPE_DENIED, 400 → ARG, 500 → DEVICE, each with its http_status;
+      `test_logger_key_challenge_then_verify` — the RFC 8032 TEST 1 proof
+      over label ‖ 0x00..0x3f (STEP-M14-180's fixture) for that challenge →
+      OK and `ehem_logger_key_verify` OK with no further request; the
+      same reply for a challenge one bit off → PROTOCOL. Mutations: the
+      echo byte compare dropped, the echo length check dropped, standard
+      base64 in the path — each killed.
+- [x] include/ehem/logger.h and docs/API-GUIDE.md document the function
+      and the challenge-then-verify sequence (docs_coverage gate). —
+      2026-11-27 (STEP-M14-260): logger.h `ehem_logger_key_challenge` (the
+      path encoding, the echo check and its detail, the statuses, and the
+      challenge → `ehem_logger_key_verify` sequence as code), the file
+      comment and the `ehem_logger_key_info` comment pointing at it; the
+      API-GUIDE `<ehem/logger.h>` row; docs_coverage and export_symbols
+      (`ehem_logger_key_challenge` in exports_baseline_2.0.txt) green.
+- [x] Live on the virtual HEM (`./dev test it --virtual`;
       tests/integration/test_logger_live.c): random 32- and 64-byte
       challenges → `EHEM_OK` with the challenge echoed, and
       `ehem_logger_key_verify` on each result → `EHEM_OK`; the `key`
       equals the one `ehem_logger_key` returns; differences are logged in
-      docs/FW-1.3.1-DIFFERENCES.md.
+      docs/FW-1.3.1-DIFFERENCES.md. — 2026-11-27 (STEP-M14-260): new
+      `test_logger_key_challenge_live` on `Encedo nGINE FW v1.3.1-sim`,
+      under the hem.lock — alone on wolfSSL 5.6.6 (22:57:58-22:58:11Z) and
+      OpenSSL 3.0.13 (22:58:48-22:59:00Z), and in both full suites
+      (wolfSSL 23:00:19-23:15:37Z, OpenSSL 23:15:37-23:29:44Z, 28 / 28
+      each). Challenges from `ehem_random`: `EHEM_OK`, `nonce` = the
+      challenge and `nonce_len` = 32 / 64, `key` byte-equal to
+      `ehem_logger_key`'s, `ehem_logger_key_verify` → `EHEM_OK` for both
+      (the proof over label ‖ challenge). The row: the 2026-11-27
+      `GET /api/logger/key/{nonce}` row (matches the OAS).
 - [ ] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade.

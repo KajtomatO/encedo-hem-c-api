@@ -344,6 +344,8 @@ static void test_logger_refusals(void **state)
     ehem_ctx *ctx;
     ehem_logger_page *page = NULL;
     ehem_logger_key_info info;
+    ehem_logger_key_info *chal_out = NULL;
+    uint8_t chal[EHEM_LOGGER_NONCE_MAX + 1];
     uint8_t *data = NULL;
     size_t len = 7;
 
@@ -351,8 +353,15 @@ static void test_logger_refusals(void **state)
     assert_non_null(fake);
     ctx = ctx_with(fake);
     memset(&info, 0, sizeof info);
+    memset(chal, 0x42, sizeof chal);
 
     REFUSED(ehem_logger_key(ctx, NULL), "logger/key");
+    REFUSED(ehem_logger_key_challenge(ctx, chal, 32, NULL), "logger/key");
+    REFUSED(ehem_logger_key_challenge(ctx, NULL, 32, &chal_out), "logger/key");
+    REFUSED(ehem_logger_key_challenge(ctx, chal, 31, &chal_out), "logger/key");
+    REFUSED(ehem_logger_key_challenge(ctx, chal, EHEM_LOGGER_NONCE_MAX + 1,
+                                      &chal_out), "logger/key");
+    assert_null(chal_out);
     REFUSED(ehem_logger_key_verify(ctx, NULL), "logger/key_verify");
     info.nonce_len = 0;
     REFUSED(ehem_logger_key_verify(ctx, &info), "logger/key_verify");

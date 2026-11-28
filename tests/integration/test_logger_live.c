@@ -17,7 +17,11 @@
  *           x-build PPA)),
  *           REQ-SYS-021 (live: the triple verifies with
  *           ehem_logger_key_verify — the labelled proof of firmware 1.3.1 —
- *           and a copy with one nonce bit flipped is EHEM_ERR_VERIFY_FAILED)
+ *           and a copy with one nonce bit flipped is EHEM_ERR_VERIFY_FAILED),
+ *           REQ-SYS-020 (live: random 32- and 64-byte challenges from
+ *           ehem_random → ehem_logger_key_challenge EHEM_OK with the
+ *           challenge echoed (nonce, nonce_len), ehem_logger_key_verify OK on
+ *           each, the key equal to ehem_logger_key's)
  *
  * Public API only. The module's log holds whatever its sessions wrote: no
  * assumption about older files (a short log after a wipe / re-init is fine).
@@ -25,6 +29,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <setjmp.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +37,7 @@
 
 #include "ehem/ehem.h"
 #include "ehem/auth.h"
+#include "ehem/crypto.h"     /* ehem_random — the live challenges */
 #include "ehem/logger.h"
 #include "integration_env.h"
 
@@ -73,6 +79,62 @@ static void test_logger_key_signature(void **state)
            ehem_rc_str(rc), ehem_last_error(ctx)->message);
 
     ehem_logger_key_free(info);
+    ehem_logout(ctx);
+    ehem_ctx_destroy(ctx);
+}
+
+/* The challenge form (REQ-SYS-020): random 32- and 64-byte challenges — the
+ * reply echoes each (nonce == the challenge, nonce_len == len), the proof
+ * over label ‖ challenge verifies with ehem_logger_key_verify, and the key
+ * is the one ehem_logger_key returns. */
+static void test_logger_key_challenge_live(void **state)
+{
+    static const size_t lens[] = { 32, EHEM_LOGGER_NONCE_MAX };
+    (void)state;
+    ehem_ctx *ctx = NULL;
+    ehem_logger_key_info *plain = NULL;
+    size_t i;
+    ehem_rc rc;
+
+    assert_int_equal(ehem_test_ctx(&ctx), EHEM_OK);
+    assert_int_equal(ehem_login(ctx, ehem_test_passphrase()), EHEM_OK);
+    rc = ehem_logger_key(ctx, &plain);
+    if (rc != EHEM_OK) {
+        fail_msg("ehem_logger_key failed: %s (%s)", ehem_rc_str(rc),
+                 ehem_last_error(ctx)->message);
+    }
+
+    for (i = 0; i < sizeof lens / sizeof lens[0]; i++) {
+        uint8_t chal[EHEM_LOGGER_NONCE_MAX];
+        ehem_logger_key_info *info = NULL;
+
+        rc = ehem_random(ctx, chal, lens[i]);
+        if (rc != EHEM_OK) {
+            fail_msg("ehem_random(%u) failed: %s (%s)", (unsigned)lens[i],
+                     ehem_rc_str(rc), ehem_last_error(ctx)->message);
+        }
+        rc = ehem_logger_key_challenge(ctx, chal, lens[i], &info);
+        if (rc != EHEM_OK) {
+            fail_msg("ehem_logger_key_challenge(%u) failed: %s (%s)",
+                     (unsigned)lens[i], ehem_rc_str(rc),
+                     ehem_last_error(ctx)->message);
+        }
+        assert_int_equal((int)info->nonce_len, (int)lens[i]);
+        assert_memory_equal(info->nonce, chal, lens[i]);
+        assert_memory_equal(info->key, plain->key, EHEM_LOGGER_KEY_SIZE);
+        rc = ehem_logger_key_verify(ctx, info);
+        if (rc != EHEM_OK) {
+            fail_msg("ehem_logger_key_verify(challenge %u) failed: %s (%s)",
+                     (unsigned)lens[i], ehem_rc_str(rc),
+                     ehem_last_error(ctx)->message);
+        }
+        printf("[test_logger_live] challenge %u B: echoed, the same log key "
+               "as logger/key, proof over label + challenge VERIFIED\n",
+               (unsigned)lens[i]);
+        ehem_logger_key_free(info);
+    }
+
+    ehem_logger_key_free(plain);
     ehem_logout(ctx);
     ehem_ctx_destroy(ctx);
 }
@@ -234,6 +296,7 @@ int main(void)
     }
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(test_logger_key_signature),
+        cmocka_unit_test(test_logger_key_challenge_live),
         cmocka_unit_test(test_logger_list_and_get),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);

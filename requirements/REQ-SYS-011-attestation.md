@@ -85,26 +85,70 @@ signed attestation JWT (REQ-SYS-019). The 1.2.2 live records stay below
 (fw 1.2.2, history).
 
 **Acceptance criteria:**
-- [ ] Rev 5 (unit, tests/unit/test_config.c): the OAS `ppaDiag` example
+- [x] Rev 5 (unit, tests/unit/test_config.c): the OAS `ppaDiag` example
       (crt + csr + key + genuine) parses with `csr_b64` and `key_b64` set;
       a `{crt, genuine}` fixture → `csr_b64` / `key_b64` NULL; the OAS
       `epaDiag` example (crt + csr, no key) parses; absent `genuine` →
       `EHEM_ERR_PROTOCOL`; the request declares scope `system:config`.
-- [ ] Rev 5 (unit): 409 → `EHEM_ERR_STATE`; 500 body `atecc_1` →
+      — 2026-11-27 (STEP-M14-260): `test_attestation_both_shapes` on every
+      build (`./dev ci` gcc / clang, `./dev ci --openssl` gcc / clang,
+      `./dev test asan`) — the OAS 1.3.1 `ppaDiag` (2636-2639) and `epaDiag`
+      (2643-2645) examples verbatim (checked byte for byte against the OAS
+      lines): `crt_b64` / `csr_b64` / `key_b64` / `genuine` equal to the
+      members, `epaDiag` `key_b64` NULL; a `{crt, genuine}` reply → both
+      NULL; a fresh-chip `{csr, key, genuine}` → `crt_b64` NULL; GET with no
+      body to the exact route, a bearer sent, one login for all; a device
+      403 names "declared scope 'system:config'". `test_attestation_errors`:
+      a reply without `genuine` → `EHEM_ERR_PROTOCOL` naming it, `*out`
+      NULL. No code, header or test names `csr_pem` any more (`git grep`,
+      and grep over the two new test files: the API-GUIDE migration row,
+      the 2026-11-27 GET attestation row of docs/FW-1.3.1-DIFFERENCES.md,
+      one source comment and the requirement / step records only).
+- [x] Rev 5 (unit): 409 → `EHEM_ERR_STATE`; 500 body `atecc_1` →
       `EHEM_ERR_DEVICE` with the tag in `device_payload`; 500 empty →
-      `EHEM_ERR_DEVICE`.
-- [ ] Rev 5: include/ehem/system.h names `csr_b64` (base64 DER PKCS#10)
+      `EHEM_ERR_DEVICE`. — 2026-11-27 (STEP-M14-260):
+      `test_attestation_errors` — an empty 409 → `EHEM_ERR_STATE` / 409;
+      the bare `atecc_1` 500 → `EHEM_ERR_DEVICE` / 500 with
+      `device_payload` exactly `atecc_1`; an empty 500 → `EHEM_ERR_DEVICE`
+      / 500; `*out` NULL each time (a pre-set pointer cleared). Mutation
+      (scratchpad step-m14-260/mut/): dropping the `csr` member parse —
+      killed.
+- [x] Rev 5: include/ehem/system.h names `csr_b64` (base64 DER PKCS#10)
       and documents both builds, the `genuine` format with raw `r ‖ s`,
       the 409 causes and the `atecc_N` tags; no "PEM", "PPA-only" or
       "EPA 404" text is left; docs/API-GUIDE.md "Migrating from 1.x"
-      lists the rename.
-- [ ] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
+      lists the rename. — 2026-11-27 (STEP-M14-260): the attestation
+      section of system.h — the per-build table (PPA provisioned / not /
+      DIAG, EPA certificate known / not / DIAG: crt / csr / key and the
+      signer), `csr_b64` "standard base64 DER PKCS#10 (version 0) … no
+      armour lines", `genuine` with and without the nonce (SKID, TS, SIG raw
+      r||s 64 bytes, what a verifier checks), 409 = busy / FLS / EPA without
+      its attestation key, the `atecc_1` … `atecc_5` tags, plain HTTP
+      allowed; `grep -i 'pem\|PPA-only\|404'` on system.h finds nothing.
+      API-GUIDE: the `ehem_system_attestation` row (every build), the
+      "Migrating from 1.x" row `ehem_attestation_info.csr_pem` → `csr_b64`
+      with the EPA / 409 / raw-SIG outcomes; docs_coverage green.
+- [x] Live on the virtual HEM (re-prove on fw 1.3.1, virtual HEM):
       tests/integration/test_config_live.c `test_attestation_live` →
       `EHEM_OK`; the shape (crt / csr / key) is printed and recorded in
       docs/FW-1.3.1-DIFFERENCES.md; `genuine` has three dot-separated
       segments whose last decodes to exactly 64 bytes (raw `r ‖ s`); with
       `crt` present `ehem_cert_inspect` parses it; the 1.x "404 → EPA skip"
-      branch becomes a note for a 409.
+      branch becomes a note for a 409. — 2026-11-27 (STEP-M14-260):
+      `Encedo nGINE FW v1.3.1-sim` (`PPA rev 2.2`, after the lead's 17:19Z
+      re-initialisation), under the hem.lock: the binary alone on the
+      wolfSSL 5.6.6 build (22:56:48-22:57:00Z) and the OpenSSL 3.0.13 build
+      (22:58:22-22:58:32Z), and in `EHEM_TEST_REPEAT=1 ./dev test it
+      --virtual` (wolfSSL 23:00:19-23:15:37Z, 28 / 28) and `--openssl`
+      (23:15:37-23:29:44Z, 28 / 28). Each time `EHEM_OK`, shape printed
+      `crt` present, `csr_b64` / `key_b64` absent (the provisioned shape);
+      the `crt` parsed by `ehem_cert_inspect` (serial `02`, a `#<serial
+      hex>` subject CN, valid 2026-11-08 .. 2029-11-07; the issuer, read
+      offline, still `Encedo EPA Custody CA`); `genuine` 134 characters, 3
+      segments, SIG 64 bytes (a local decoder). A 409 is now a printed note
+      and a skip (`attestation_or_skip`); the 404 branch is gone. Recorded in
+      docs/FW-1.3.1-DIFFERENCES.md (the 2026-11-27 GET row, the
+      STEP-M14-260 run).
 - [ ] Physical validation (STEP-M14-310): on the physical PPA after its
       1.3.1 upgrade, the `crt` shape with the ATECC device identity; the
       `genuine` SIG is 64 bytes.

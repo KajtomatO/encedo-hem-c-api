@@ -1631,36 +1631,42 @@ void ehem_selftest_free(ehem_selftest_info *info)
 }
 
 /* -------------------------------------------------------------------------- */
-/* attestation (REQ-SYS-011)                                                  */
+/* attestation (REQ-SYS-011, REQ-SYS-018, REQ-SYS-019)                        */
 /* -------------------------------------------------------------------------- */
 
-ehem_rc ehem_system_attestation(ehem_ctx *ctx, ehem_attestation_info **out)
+#define ATTEST_PATH "/api/system/config/attestation"
+
+/* The verifier `aud` of POST attestation: 1..64 printable ASCII (OAS 1.3.1
+ * 10760-10767). */
+#define ATTEST_AUD_MAX 64u
+
+/* The largest pop_args value the device decodes (OAS 1.3.1 10790-10819;
+ * Firmware/src/api_system.c b64_validate(66 + 4) / ML-KEM ciphertext max). */
+#define ATTEST_ECDH_ARG_MAX 70u
+#define ATTEST_KEM_ARG_MAX  1568u
+
+/*
+ * The shared GET attestation exchange (both forms hit the same handler, OAS
+ * 1.3.1 2891-2896): GET `path` with scope system:config (decision D11 — the
+ * device checks none), then the SystemAttestationGetReply (OAS 10707-10744)
+ * into a fresh struct — `genuine` required, crt / csr / key optional. 409 →
+ * STATE, 400 → ARG, 500 → DEVICE with a bare "atecc_N" tag kept in
+ * device_payload: the device table (REQ-API-013).
+ * implements: REQ-SYS-011 (the reply parse and the 1.3.1 statuses),
+ *             REQ-SYS-018 (the same parse for the nonce form)
+ */
+static ehem_rc attestation_get(ehem_ctx *ctx, const char *path,
+                               ehem_attestation_info **out)
 {
     ehem_json *root = NULL;
     ehem_attestation_info *info;
     const char *s;
     ehem_rc rc;
 
-    if (ctx == NULL) {
-        return EHEM_ERR_ARG;
-    }
-    /* Cleared before the argument check (REQ-API-004). */
-    ehem_ctx_clear_error(ctx);
-    if (out == NULL) {
-        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
-                             "system/config/attestation: out is NULL");
-    }
-    *out = NULL;
-
-    /* No firmware scope check (limits tracking, not capability) — same
-     * system:config token choice and rationale as selftest. PPA-only route:
-     * an EPA build 404s → EHEM_ERR_NOT_FOUND via the shared mapping. */
-    rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET,
-                                 "/api/system/config/attestation",
-                                 NULL, "system:config", EHEM_TLS_REQ_DEFAULT,
-                                 &root);
+    rc = ehem_proto_request_json(ctx, EHEM_HTTP_GET, path, NULL,
+                                 "system:config", EHEM_TLS_REQ_DEFAULT, &root);
     if (rc != EHEM_OK) {
-        return rc;   /* 404 EPA / 409 busy / 500 "atecc_N" — mapped w/ payload */
+        return rc;
     }
 
     info = calloc(1, sizeof *info);
@@ -1676,9 +1682,11 @@ ehem_rc ehem_system_attestation(ehem_ctx *ctx, ehem_attestation_info **out)
                              "system/config/attestation: response missing "
                              "'genuine'");
     }
+    /* `csr` is standard base64 DER PKCS#10 (OAS 10719-10728) — csr_b64
+     * (D17; the 1.x name csr_pem was wrong on 1.2.2 too). */
     if (!opt_str(root, "genuine", &info->genuine) ||
         !opt_str(root, "crt", &info->crt_b64) ||
-        !opt_str(root, "csr", &info->csr_pem) ||
+        !opt_str(root, "csr", &info->csr_b64) ||
         !opt_str(root, "key", &info->key_b64)) {
         ehem_attestation_free(info);
         ehem_json_free(root);
@@ -1689,16 +1697,477 @@ ehem_rc ehem_system_attestation(ehem_ctx *ctx, ehem_attestation_info **out)
     return EHEM_OK;
 }
 
+/* implements: REQ-SYS-011 — GET /api/system/config/attestation on every
+ * build (PPA, EPA since DEV-505), csr_b64, the 1.3.1 statuses. */
+ehem_rc ehem_system_attestation(ehem_ctx *ctx, ehem_attestation_info **out)
+{
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    /* Cleared before the argument check (REQ-API-004). */
+    ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/config/attestation: out is NULL");
+    }
+    *out = NULL;
+    return attestation_get(ctx, ATTEST_PATH, out);
+}
+
+/*
+ * True when `genuine` is bound to the challenge sent as `enc` (enc_len
+ * characters): it begins with enc followed by '.', and it is exactly four
+ * non-empty dot-separated segments <nonce>.<SKID>.<TS>.<SIG> (OAS 1.3.1
+ * 2897-2903).
+ */
+static bool genuine_is_bound(const char *genuine, const char *enc,
+                             size_t enc_len)
+{
+    const char *p;
+    size_t seg_len = 0;
+    unsigned segs = 1;
+
+    if (strncmp(genuine, enc, enc_len) != 0 || genuine[enc_len] != '.') {
+        return false;
+    }
+    for (p = genuine; *p != '\0'; p++) {
+        if (*p == '.') {
+            if (seg_len == 0) {
+                return false;          /* an empty segment */
+            }
+            segs++;
+            seg_len = 0;
+        } else {
+            seg_len++;
+        }
+    }
+    return segs == 4 && seg_len > 0;
+}
+
+/*
+ * implements: REQ-SYS-018 — GET /api/system/config/attestation/<nonce>: the
+ * 32..64-byte challenge as unpadded base64url (OAS 1.3.1 8993-9006), checked
+ * locally (D8); the reply parsed as the nonce-less GET; `genuine` must be
+ * bound to the sent challenge (D17), else PROTOCOL and *out NULL.
+ */
+ehem_rc ehem_system_attestation_nonce(ehem_ctx *ctx, const uint8_t *nonce,
+                                      size_t nonce_len,
+                                      ehem_attestation_info **out)
+{
+    /* "/api/system/config/attestation/" + at most 86 characters + NUL. */
+    char path[sizeof ATTEST_PATH + 1 + 88];
+    char enc[88];
+    ehem_attestation_info *info = NULL;
+    size_t enc_len;
+    ehem_rc rc;
+
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/config/attestation: out is NULL");
+    }
+    *out = NULL;
+    if (nonce == NULL || nonce_len < EHEM_ATTEST_NONCE_MIN ||
+        nonce_len > EHEM_ATTEST_NONCE_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/config/attestation: the nonce must be "
+                             "%d..%d bytes", EHEM_ATTEST_NONCE_MIN,
+                             EHEM_ATTEST_NONCE_MAX);
+    }
+
+    enc_len = ehem_b64url_encode(nonce, nonce_len, enc, sizeof enc);
+    if (enc_len == (size_t)-1) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 0, NULL,
+                             "system/config/attestation: nonce encoding "
+                             "failed");
+    }
+    snprintf(path, sizeof path, ATTEST_PATH "/%s", enc);
+
+    rc = attestation_get(ctx, path, &info);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+    if (!genuine_is_bound(info->genuine, enc, enc_len)) {
+        ehem_attestation_free(info);
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "system/config/attestation: genuine token is "
+                             "not bound to the sent nonce");
+    }
+    *out = info;
+    return EHEM_OK;
+}
+
 void ehem_attestation_free(ehem_attestation_info *info)
 {
     if (info == NULL) {
         return;
     }
     free(info->crt_b64);
-    free(info->csr_pem);
+    free(info->csr_b64);
     free(info->key_b64);
     free(info->genuine);
     free(info);
+}
+
+void ehem_attest_params_init(ehem_attest_params *params)
+{
+    if (params == NULL) {
+        return;
+    }
+    memset(params, 0, sizeof *params);
+    params->abi_size = sizeof *params;
+}
+
+void ehem_attest_token_free(ehem_attest_token *token)
+{
+    if (token == NULL) {
+        return;
+    }
+    free(token->jwt);
+    free(token->header_json);
+    free(token->payload_json);
+    free(token);
+}
+
+/* True when every one of the `n` bytes at `s` is printable ASCII 0x20..0x7E
+ * (OAS 1.3.1 SystemAttestationPostBody.aud; firmware isvalid_label). */
+static bool attest_aud_ok(const char *s, size_t n)
+{
+    size_t i;
+
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20u || c > 0x7Eu) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/*
+ * The local refusals of ehem_system_attest (decision D8; REQ-SYS-019's list),
+ * run on the caller's params copy `p` before any token or I/O. EHEM_OK or the
+ * recorded EHEM_ERR_ARG.
+ */
+static ehem_rc attest_check(ehem_ctx *ctx, const ehem_attest_params *p)
+{
+    size_t aud_len;
+
+    if (p->nonce == NULL || p->nonce_len < EHEM_ATTEST_NONCE_MIN ||
+        p->nonce_len > EHEM_ATTEST_NONCE_MAX) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: the nonce must be %d..%d bytes",
+                             EHEM_ATTEST_NONCE_MIN, EHEM_ATTEST_NONCE_MAX);
+    }
+    aud_len = (p->aud != NULL) ? strlen(p->aud) : 0;
+    if (aud_len == 0 || aud_len > ATTEST_AUD_MAX ||
+        !attest_aud_ok(p->aud, aud_len)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: aud must be 1..64 printable "
+                             "ASCII characters (0x20..0x7E)");
+    }
+    if (p->kid != NULL && !ehem_proto_is_kid_hex(p->kid)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: kid must be exactly 32 hex "
+                             "characters");
+    }
+    switch (p->pop) {
+    case EHEM_ATTEST_POP_NONE:
+        /* No pop_args are sent and pop_arg / pop_arg_len are not read
+         * (REQ-SYS-019 refuses a pop_arg only with SIGNATURE). */
+        break;
+    case EHEM_ATTEST_POP_SIGNATURE:
+        if (p->pop_arg != NULL || p->pop_arg_len != 0) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "system/attest: pop SIGNATURE takes no "
+                                 "pop_arg");
+        }
+        break;
+    case EHEM_ATTEST_POP_ECDH:
+    case EHEM_ATTEST_POP_KEM:
+    case EHEM_ATTEST_POP_HPKE: {
+        size_t max = (p->pop == EHEM_ATTEST_POP_ECDH) ? ATTEST_ECDH_ARG_MAX
+                                                      : ATTEST_KEM_ARG_MAX;
+        if (p->pop_arg == NULL || p->pop_arg_len == 0 ||
+            p->pop_arg_len > max) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                                 "system/attest: pop %s needs a pop_arg of "
+                                 "1..%u bytes",
+                                 p->pop == EHEM_ATTEST_POP_ECDH ? "ECDH"
+                                 : p->pop == EHEM_ATTEST_POP_KEM ? "KEM"
+                                                                 : "HPKE",
+                                 (unsigned)max);
+        }
+        break;
+    }
+    default:
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: unknown pop method %d",
+                             (int)p->pop);
+    }
+    if (p->kid == NULL &&
+        (p->pop != EHEM_ATTEST_POP_NONE || p->include_metadata)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: a pop method and "
+                             "include_metadata need a kid");
+    }
+    /* The device answers 418 to a kid over plain HTTP (OAS 1.3.1 289-296),
+     * after it has seen the bearer — refused here before one is acquired
+     * (REQ-NET-007 leaves this route to the binding). */
+    if (p->kid != NULL && ctx->url != NULL &&
+        strncmp(ctx->url, "http://", 7) == 0) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: TLS required: the device serves "
+                             "attestation with a kid only over https://");
+    }
+    return EHEM_OK;
+}
+
+/* Add `name`: standard base64 of `len` bytes at `bytes` to `obj`. */
+static bool attest_add_b64(ehem_json *obj, const char *name,
+                           const uint8_t *bytes, size_t len)
+{
+    size_t cap = ehem_b64_std_encoded_len(len) + 1;
+    char *b64 = malloc(cap);
+    bool ok;
+
+    if (b64 == NULL) {
+        return false;
+    }
+    ok = ehem_b64_std_encode(bytes, len, b64, cap) != (size_t)-1 &&
+         ehem_json_add_string(obj, name, b64);
+    free(b64);
+    return ok;
+}
+
+/* The request body (OAS 1.3.1 10745-10819), members in the documented order:
+ * nonce, aud, kid?, include_metadata?, pop_args?. NULL on allocation failure;
+ * free with ehem_json_string_free. */
+static char *attest_body(const ehem_attest_params *p)
+{
+    ehem_json *obj = ehem_json_new_object();
+    ehem_json *pop;
+    char *body = NULL;
+    bool ok;
+
+    if (obj == NULL) {
+        return NULL;
+    }
+    ok = attest_add_b64(obj, "nonce", p->nonce, p->nonce_len) &&
+         ehem_json_add_string(obj, "aud", p->aud);
+    if (ok && p->kid != NULL) {
+        ok = ehem_json_add_string(obj, "kid", p->kid);
+    }
+    if (ok && p->include_metadata) {
+        ok = ehem_json_add_bool(obj, "include_metadata", true);
+    }
+    if (ok && p->pop != EHEM_ATTEST_POP_NONE) {
+        pop = ehem_json_add_object(obj, "pop_args");
+        ok = (pop != NULL);
+        if (ok && p->pop != EHEM_ATTEST_POP_SIGNATURE) {
+            ok = attest_add_b64(pop,
+                                p->pop == EHEM_ATTEST_POP_ECDH
+                                    ? "verifier_eph_pub"
+                                : p->pop == EHEM_ATTEST_POP_KEM ? "ciphertext"
+                                                                : "enc",
+                                p->pop_arg, p->pop_arg_len);
+        }
+    }
+    if (ok) {
+        body = ehem_json_print(obj);
+    }
+    ehem_json_free(obj);
+    return body;
+}
+
+/* True when the `n` chars at `s` are a non-empty run of the base64url
+ * alphabet (no padding) of a length base64url can have — one JWS compact
+ * segment (OAS 1.3.1 10821-10832). A length of 1 mod 4 encodes no whole
+ * byte, so no encoder produces it (this also covers the signature segment,
+ * which is never decoded). */
+static bool is_b64url_segment(const char *s, size_t n)
+{
+    size_t i;
+
+    if (n == 0 || n % 4 == 1) {
+        return false;
+    }
+    for (i = 0; i < n; i++) {
+        char c = s[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Decode one JWT segment to NUL-terminated text that must parse as exactly
+ * one JSON object. NULL when it does not (or on allocation failure, which
+ * *nomem reports). */
+static char *attest_segment_json(const char *seg, size_t n, bool *nomem)
+{
+    char *text = malloc(n + 1);
+    size_t got;
+    ehem_json *probe;
+
+    if (text == NULL) {
+        *nomem = true;
+        return NULL;
+    }
+    got = ehem_b64url_decode(seg, n, (uint8_t *)text, n);
+    if (got == (size_t)-1 || memchr(text, '\0', got) != NULL) {
+        free(text);
+        return NULL;
+    }
+    text[got] = '\0';
+    probe = ehem_json_parse_strict(text, got);
+    if (probe == NULL || !ehem_json_is_object(probe)) {
+        ehem_json_free(probe);
+        free(text);
+        return NULL;
+    }
+    ehem_json_free(probe);
+    return text;
+}
+
+/*
+ * The reply {"attestation":"<h>.<p>.<s>"} (OAS 1.3.1 10821-10877) into a
+ * token: the JWS verbatim, its header and payload decoded and required to be
+ * JSON objects; the signature is not decoded (no verification, D17).
+ */
+static ehem_rc attest_parse(ehem_ctx *ctx, const ehem_json *root,
+                            ehem_attest_token **out)
+{
+    const char *jws;
+    const char *d1;
+    const char *d2;
+    size_t n;
+    bool nomem = false;
+    ehem_attest_token *t;
+
+    if (!ehem_json_get_string(root, "attestation", &jws)) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "system/attest: reply 'attestation' missing or "
+                             "not a string");
+    }
+    n = strlen(jws);
+    d1 = strchr(jws, '.');
+    d2 = (d1 != NULL) ? strchr(d1 + 1, '.') : NULL;
+    if (d1 == NULL || d2 == NULL || strchr(d2 + 1, '.') != NULL ||
+        !is_b64url_segment(jws, (size_t)(d1 - jws)) ||
+        !is_b64url_segment(d1 + 1, (size_t)(d2 - (d1 + 1))) ||
+        !is_b64url_segment(d2 + 1, (size_t)(jws + n - (d2 + 1)))) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "system/attest: 'attestation' is not three "
+                             "base64url segments");
+    }
+
+    t = calloc(1, sizeof *t);
+    if (t == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    t->header_json = attest_segment_json(jws, (size_t)(d1 - jws), &nomem);
+    if (t->header_json != NULL) {
+        t->payload_json = attest_segment_json(d1 + 1, (size_t)(d2 - (d1 + 1)),
+                                              &nomem);
+    }
+    if (t->header_json == NULL || t->payload_json == NULL) {
+        bool header = (t->header_json == NULL);
+        ehem_attest_token_free(t);
+        if (nomem) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL,
+                                 "out of memory");
+        }
+        return ehem_ctx_fail(ctx, EHEM_ERR_PROTOCOL, 200, NULL,
+                             "system/attest: the JWT %s is not a base64url "
+                             "JSON object", header ? "header" : "payload");
+    }
+    t->jwt = dup_str(jws);
+    if (t->jwt == NULL) {
+        ehem_attest_token_free(t);
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    *out = t;
+    return EHEM_OK;
+}
+
+/*
+ * implements: REQ-SYS-019 — POST /api/system/config/attestation: the D8
+ * pre-validation (no token, no I/O), the body per the params, the token rule
+ * of D11 (any token without kid, keymgmt:use:<kid> as sent with it), the JWT
+ * verbatim with its decoded header / payload (D17, no verification), the
+ * statuses of REQ-API-013 with the 403 kid detail. The reply is not secret
+ * (no EHEM_PROTO_SECRET): a PoP is computed on the device from the key's
+ * private part and only its result is sent.
+ */
+ehem_rc ehem_system_attest(ehem_ctx *ctx, const ehem_attest_params *params,
+                           ehem_attest_token **out)
+{
+    ehem_attest_params p;
+    char scope[sizeof "keymgmt:use:" + EHEM_PROTO_KID_HEX_LEN];
+    ehem_json *root = NULL;
+    char *body;
+    long status = 0;
+    ehem_rc rc;
+
+    if (out != NULL) {
+        *out = NULL;
+    }
+    if (ctx == NULL) {
+        return EHEM_ERR_ARG;
+    }
+    ehem_ctx_clear_error(ctx);
+    if (out == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: out is NULL");
+    }
+    if (params == NULL || params->abi_size < sizeof params->abi_size) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_ARG, 0, NULL,
+                             "system/attest: params must be stamped by "
+                             "ehem_attest_params_init()");
+    }
+    /* Read what the caller's ABI covers; fields it predates stay zero. */
+    memset(&p, 0, sizeof p);
+    memcpy(&p, params,
+           params->abi_size < sizeof p ? params->abi_size : sizeof p);
+    rc = attest_check(ctx, &p);
+    if (rc != EHEM_OK) {
+        return rc;
+    }
+
+    body = attest_body(&p);
+    if (body == NULL) {
+        return ehem_ctx_fail(ctx, EHEM_ERR_NOMEM, 0, NULL, "out of memory");
+    }
+    if (p.kid != NULL) {
+        snprintf(scope, sizeof scope, "keymgmt:use:%s", p.kid);
+    }
+    rc = ehem_proto_request_json_status(ctx, EHEM_HTTP_POST, ATTEST_PATH, body,
+                                        p.kid != NULL ? scope
+                                                      : EHEM_PROTO_SCOPE_ANY,
+                                        EHEM_TLS_REQ_DEFAULT, 0, &root,
+                                        &status);
+    ehem_json_string_free(body);
+    if (rc != EHEM_OK) {
+        /* The route's own 403 (only with a kid, OAS 2851-2856; an empty
+         * body) is the scope / role / initialisation rule — named; the rc
+         * stays the table's. */
+        if (rc == EHEM_ERR_SCOPE_DENIED && status == 403 && p.kid != NULL) {
+            return ehem_ctx_fail(ctx, EHEM_ERR_SCOPE_DENIED, 403, NULL,
+                                 ATTEST_PATH ": HTTP 403 (attestation with "
+                                 "kid needs a bearer scoped exactly "
+                                 "keymgmt:use:<kid> from a non-master "
+                                 "session on an initialised device)");
+        }
+        return rc;   /* 400 / 418 → ARG, 409 → STATE, 500 → DEVICE */
+    }
+    rc = attest_parse(ctx, root, out);
+    ehem_json_free(root);
+    return rc;
 }
 
 /* -------------------------------------------------------------------------- */

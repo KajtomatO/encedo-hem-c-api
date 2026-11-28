@@ -67,6 +67,11 @@ ehem_add_unit_test(test_mobile SOURCES test_mobile.c)
 # REQ-SYS-014 / REQ-SYS-022: the classic and factory wipe.
 ehem_add_unit_test(test_config SOURCES test_config.c)
 
+# REQ-SYS-018, REQ-SYS-019: the nonce-bound GET attestation (path encoding,
+# the genuine prefix check) and the attestation POST (bodies per PoP method,
+# the token choice, the guards with zero I/O, the JWT decode, the statuses).
+ehem_add_unit_test(test_attest SOURCES test_attest.c)
+
 # REQ-SYS-016, REQ-SYS-017: the key-storage reclaim — defrag/check report,
 # defrag/start outcomes (202 / 200 / 409 with the report), the internal
 # empty-2xx request variant.

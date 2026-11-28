@@ -846,40 +846,303 @@ EHEM_API ehem_rc ehem_system_selftest(ehem_ctx *ctx, ehem_selftest_info **out);
 EHEM_API void ehem_selftest_free(ehem_selftest_info *info);
 
 /* ==========================================================================
- * Device attestation material (authenticated; no firmware scope check — the
- * SDK requests "system:config").
- * implements: REQ-SYS-011
+ * Device attestation (firmware 1.3.x, every build: PPA, and EPA since
+ * DEV-505). For the GET forms the device wants any valid bearer on an
+ * initialised device and none on one that is not, and checks no scope; the
+ * SDK requests "system:config" and shares that token with
+ * ehem_system_config(). So the SDK's GET calls need a session (or a cached
+ * bearer of that scope): without one they return EHEM_ERR_AUTH_EXPIRED and
+ * send nothing — on an uninitialised device too, where no session exists.
+ * Only ehem_system_attest() without a kid sends a request with no token. Plain
+ * HTTP works (TLS is required only for ehem_system_attest() with a kid).
+ * Replies are not secret. The SDK verifies no attestation signature:
+ * verification helpers are a backlog item — the comments below say what a
+ * verifier checks.
+ * implements: REQ-SYS-011, REQ-SYS-018, REQ-SYS-019
  * ========================================================================== */
 
 /*
- * Result of ehem_system_attestation(). Two shapes, by ATECC608 state:
- *   - provisioned device (the normal case): `crt_b64` set (base64 DER device
- *     certificate — inspect with ehem_cert_inspect), csr_pem/key_b64 NULL;
- *   - fresh chip: `csr_pem` (PEM CSR) + `key_b64` (base64 DER attestation
- *     public key) set, crt_b64 NULL.
- * `genuine` is always present: a freshly-timestamped attestation token
- * proving a real ATECC608 holds the private key.
+ * Result of ehem_system_attestation() and ehem_system_attestation_nonce().
+ * The material depends on the build and on the signer's state (OAS 1.3.1
+ * 2571-2597):
+ *
+ *   build, state                        crt_b64  csr_b64  key_b64  signer
+ *   PPA, chip provisioned (release)     set      NULL     NULL     ATECC608 slot 0
+ *   PPA, chip not provisioned           NULL     set      set      ATECC608 slot 0
+ *   PPA, DIAG build                     if prov. set      set      ATECC608 slot 0
+ *   EPA, HEM attestation cert known     set      NULL     NULL     EPA attestation key
+ *   EPA, no certificate                 NULL     set      NULL     EPA attestation key
+ *   EPA, DIAG build                     if known set      NULL     EPA attestation key
+ *
+ * (The EPA attestation key is derived from the bootstrap `att` configuration;
+ * an EPA without it answers 409.)
+ *
+ *   - crt_b64: standard base64 DER X.509 certificate of the signing key — the
+ *     PPA device certificate written at provisioning, or the EPA HEM
+ *     attestation certificate. Read it with ehem_cert_inspect(). It is a
+ *     different identity from the device's TLS certificate.
+ *   - csr_b64: standard base64 DER PKCS#10 (version 0) CSR of the signing
+ *     key — the base64 of the DER bytes, no armour lines (base64-decode it
+ *     to DER; add the armour yourself where a text format needs it).
+ *   - key_b64: PPA only, with csr_b64: base64 DER SubjectPublicKeyInfo of the
+ *     ATECC608 slot 1 attestation key.
+ *   - genuine: always present (a reply without it is EHEM_ERR_PROTOCOL), the
+ *     genuine token, freshly signed:
+ *         ehem_system_attestation():       <SKID>.<TS>.<SIG>
+ *         ehem_system_attestation_nonce(): <nonce>.<SKID>.<TS>.<SIG>
+ *     SKID = standard base64 of SHA-1 over the signing public key 04||X||Y;
+ *     TS = standard base64 of the decimal string "device time + 60" (unix
+ *     s); SIG = standard base64 of the raw ECDSA P-256 signature r||s (64
+ *     bytes; firmware 1.2.x sent DER) over SHA-256 of the decimal TS string
+ *     — with a nonce, over SHA-256 of the text "<nonce>.<SKID>.<TS>" (the
+ *     nonce segment exactly as sent, no final dot). A verifier checks SIG
+ *     with the P-256 public key of crt_b64 (or csr_b64) and compares SKID
+ *     with SHA-1 of that key; the SDK checks neither.
  */
 typedef struct ehem_attestation_info {
-    char *crt_b64;   /* base64 DER device certificate, or NULL */
-    char *csr_pem;   /* PEM CSR (fresh chip), or NULL */
-    char *key_b64;   /* base64 DER attestation public key (fresh chip), or NULL */
-    char *genuine;   /* attestation token (always present) */
+    char *crt_b64;   /* base64 DER certificate of the signing key, or NULL */
+    char *csr_b64;   /* base64 DER PKCS#10 CSR of the signing key, or NULL */
+    char *key_b64;   /* PPA: base64 DER slot 1 attestation public key, or NULL */
+    char *genuine;   /* the genuine token (always present) */
 } ehem_attestation_info;
 
 /*
- * Fetch ATECC608 attestation material: GET /api/system/config/attestation.
- * PPA-only — on an EPA build the route is absent and the device 404s →
- * EHEM_ERR_NOT_FOUND. A response without `genuine` is EHEM_ERR_PROTOCOL; a
- * secure-element I/O failure is HTTP 500 with an "atecc_N" body →
- * EHEM_ERR_DEVICE (body in ehem_last_error()->device_payload); 409 (install
- * in progress / fls_state) → EHEM_ERR_DEVICE.
+ * Fetch the attestation material and a nonce-less genuine token:
+ * GET /api/system/config/attestation (scope "system:config" requested; see
+ * the section comment). On success writes *out (free with
+ * ehem_attestation_free) and returns EHEM_OK; otherwise returns an ehem_rc,
+ * leaves *out NULL and records detail on the context. NULL ctx / out →
+ * EHEM_ERR_ARG with no network I/O.
+ *
+ * Device refusals (REQ-API-013): 409 → EHEM_ERR_STATE — a software install
+ * or (PPA) a disk format in progress, an FLS state (ehem_status_info
+ * fls_state), or an EPA without its attestation key; 500 → EHEM_ERR_DEVICE
+ * — on a PPA a failed secure-element step sends a bare text tag (not JSON),
+ * kept in ehem_last_error()->device_payload: "atecc_1" certificate read,
+ * "atecc_2" CSR generation, "atecc_3" slot 1 key read, "atecc_4" JSON
+ * printing, "atecc_5" token signing; an allocation / encoding failure (and
+ * any EPA failure) answers an empty 500.
+ *
+ * The nonce-less token is signed over the device time only, so whoever saw
+ * one can replay it while it is valid; for a fresh proof use
+ * ehem_system_attestation_nonce(). This form is the one
+ * POST /api/system/config/provisioning and the Encedo provisioning cloud
+ * accept (ehem_tls_recover() uses it).
  */
 EHEM_API ehem_rc ehem_system_attestation(ehem_ctx *ctx,
                                          ehem_attestation_info **out);
 
 /* Release an attestation result. NULL is a no-op. */
 EHEM_API void ehem_attestation_free(ehem_attestation_info *info);
+
+/* The caller challenge of ehem_system_attestation_nonce() and the verifier
+ * nonce of ehem_system_attest(): 32..64 bytes (the device's bounds). */
+#define EHEM_ATTEST_NONCE_MIN 32
+#define EHEM_ATTEST_NONCE_MAX 64
+
+/*
+ * Fetch the attestation material with a genuine token bound to a caller
+ * challenge: GET /api/system/config/attestation/<nonce>, where <nonce> is the
+ * RFC 4648 section 5 base64url encoding of the `nonce_len` bytes at `nonce`,
+ * without padding (43..86 characters). Same access, scope, reply members and
+ * device refusals as ehem_system_attestation() (the 500 tag of a failed
+ * bound-token signing is "atecc_5"); `genuine` is
+ * <nonce>.<SKID>.<TS>.<SIG> with the nonce segment exactly as sent and SIG
+ * over SHA-256 of "<nonce>.<SKID>.<TS>" (the struct comment above).
+ *
+ * The SDK checks the binding, not the signature: a `genuine` that does not
+ * begin with the encoded challenge followed by '.', or that is not four
+ * non-empty dot-separated segments, is EHEM_ERR_PROTOCOL "genuine token is
+ * not bound to the sent nonce" with *out NULL. A verifier then checks SIG
+ * with the key of crt_b64 / csr_b64 as described above. Use a fresh,
+ * unpredictable challenge per verification (the verifier's own RNG, or
+ * ehem_random()).
+ *
+ * NULL ctx, nonce or out, or a nonce_len outside
+ * EHEM_ATTEST_NONCE_MIN..EHEM_ATTEST_NONCE_MAX → EHEM_ERR_ARG with no network
+ * I/O. A device 400 (a nonce segment it rejects; the SDK's encoding cannot
+ * produce one) → EHEM_ERR_ARG, http_status 400. A bound token is at least 166
+ * characters, more than provisioning takes: ehem_tls_recover() keeps using
+ * the nonce-less form.
+ * implements: REQ-SYS-018
+ */
+EHEM_API ehem_rc ehem_system_attestation_nonce(ehem_ctx *ctx,
+                                               const uint8_t *nonce,
+                                               size_t nonce_len,
+                                               ehem_attestation_info **out);
+
+/*
+ * The proof-of-possession (PoP) method of ehem_system_attest() — what it puts
+ * in the request's `pop_args` and what the token's payload then carries in
+ * `pop`. The method must fit the key named by `kid` (the device answers 400
+ * otherwise, OAS 1.3.1 2734-2748):
+ *
+ *   method                     pop_args sent                 keys                               payload pop
+ *   EHEM_ATTEST_POP_NONE       (none)                        any key, or no kid                 (none)
+ *   EHEM_ATTEST_POP_SIGNATURE  {}                            SECP* with mode ExDSA, ED25519,    signature
+ *                                                            ED448, MLDSA44/65/87
+ *   EHEM_ATTEST_POP_ECDH       {"verifier_eph_pub":<arg>}    SECP* with ECDH / ECDH_RAW,        mac
+ *                                                            CURVE25519, CURVE448
+ *   EHEM_ATTEST_POP_KEM        {"ciphertext":<arg>}          MLKEM512/768/1024                  mac
+ *   EHEM_ATTEST_POP_HPKE       {"enc":<arg>}                 keys with the HPKE mode            export
+ *
+ * <arg> is the caller's `pop_arg` in standard base64: the verifier's
+ * ephemeral public key on the key's curve (SEC1 compressed 33 / 49 / 67 B for
+ * P-256 and secp256k1 / P-384 / P-521, raw 32 / 56 B for X25519 / X448), an
+ * ML-KEM ciphertext encapsulated to the key (768 / 1088 / 1568 B), or the
+ * `enc` of an export-only HPKE context (AEAD 0xFFFF) the verifier set up to
+ * the key.
+ *
+ * What the device proves, over its canonical input — each field a 2-byte
+ * big-endian length followed by the bytes, `nonce` the decoded nonce,
+ * `pubkey` the key's public key in the payload's key.pubkey.primary form
+ * (OAS 1.3.1 2762-2775):
+ *   - signature: the key signs "encedo-attest-pop:v1:sig" || aud || pubkey ||
+ *     nonce (ECDSA raw r||s with SHA-256 for P-256 / secp256k1, SHA-384,
+ *     SHA-512; pure EdDSA; pure ML-DSA, empty context);
+ *   - ECDH / KEM: mac = HMAC-SHA256(HKDF-SHA256(IKM ss, salt nonce, info, 32
+ *     bytes), msg) with info = "encedo-attest-pop:v1:ecdh" (":kem") || aud ||
+ *     pubkey and msg = info || nonce || verifier_eph_pub (KEM:
+ *     SHA-256(ciphertext)); ss = ECDH(key, verifier_eph_pub) or the ML-KEM
+ *     decapsulation;
+ *   - HPKE: export = the HPKE Export("pop", 32) of the context whose info is
+ *     "encedo-attest-pop:v1:hpke" || aud || pk || nonce (pk the HPKE
+ *     serialized public key, 04||X||Y for the NIST curves).
+ * The verifier recomputes it; the SDK does not.
+ */
+typedef enum ehem_attest_pop {
+    EHEM_ATTEST_POP_NONE = 0,   /* no pop_args: no proof of possession */
+    EHEM_ATTEST_POP_SIGNATURE,  /* "pop_args":{} — no pop_arg */
+    EHEM_ATTEST_POP_ECDH,       /* "pop_args":{"verifier_eph_pub":<b64 pop_arg>},
+                                 * pop_arg 1..70 bytes */
+    EHEM_ATTEST_POP_KEM,        /* "pop_args":{"ciphertext":<b64 pop_arg>},
+                                 * pop_arg 1..1568 bytes */
+    EHEM_ATTEST_POP_HPKE        /* "pop_args":{"enc":<b64 pop_arg>},
+                                 * pop_arg 1..1568 bytes */
+} ehem_attest_pop;
+
+/*
+ * The request of ehem_system_attest(). Prepare it with
+ * ehem_attest_params_init() (the only supported way: it zeroes the struct
+ * and stamps abi_size — the size/version rule of ehem_options, so the struct
+ * can grow append-only in a 2.x minor; fields beyond the caller's abi_size
+ * read as zero), then set the fields. Read only during the call.
+ */
+typedef struct ehem_attest_params {
+    size_t          abi_size;          /* set by ehem_attest_params_init() */
+    const uint8_t  *nonce;             /* the verifier's challenge,
+                                        * EHEM_ATTEST_NONCE_MIN..MAX bytes,
+                                        * sent as standard base64 */
+    size_t          nonce_len;
+    const char     *aud;               /* the verifier's identifier, 1..64
+                                        * printable ASCII characters
+                                        * (0x20..0x7E) */
+    const char     *kid;               /* NULL = a device-only token; else
+                                        * the 32 hex characters of a stored
+                                        * key, sent as given */
+    bool            include_metadata;  /* adds key.label / key.descr (needs
+                                        * kid) */
+    ehem_attest_pop pop;               /* EHEM_ATTEST_POP_* (needs kid unless
+                                        * NONE) */
+    const uint8_t  *pop_arg;           /* the verifier bytes of ECDH / KEM /
+                                        * HPKE; NULL for SIGNATURE, not read
+                                        * for NONE */
+    size_t          pop_arg_len;
+} ehem_attest_params;
+
+/* Zero the params and stamp abi_size. Call before setting fields. NULL is a
+ * no-op. */
+EHEM_API void ehem_attest_params_init(ehem_attest_params *params);
+
+/*
+ * The attestation token of ehem_system_attest(), library-allocated (free with
+ * ehem_attest_token_free; it may grow in a 2.x minor — never size it). The
+ * header and payload are the device's claims, NOT verified by the SDK.
+ */
+typedef struct ehem_attest_token {
+    char *jwt;           /* the reply's "attestation" string verbatim: the
+                          * compact JWS b64url(header).b64url(payload).
+                          * b64url(r||s), base64url without padding */
+    char *header_json;   /* the decoded JOSE header, NUL-terminated JSON
+                          * object text */
+    char *payload_json;  /* the decoded payload, NUL-terminated JSON object
+                          * text */
+} ehem_attest_token;
+
+/*
+ * Request a signed attestation token: POST /api/system/config/attestation
+ * with the body {"nonce":<standard base64 of nonce>,"aud":<aud>} followed by
+ * "kid":<kid as given> when kid is set, "include_metadata":true when that is
+ * set, and "pop_args" per the PoP method (absent for EHEM_ATTEST_POP_NONE;
+ * the table at ehem_attest_pop). The token describes the device, the login
+ * context of the bearer the request carried and, with kid, that key —
+ * optionally with a proof that the device holds its private part — all over
+ * the verifier's nonce and aud.
+ *
+ * Token (decision D11):
+ *   - without kid, the any-token rule of ehem_random(): the newest unexpired
+ *     cached bearer of any scope; else, with a session, one bearer for
+ *     "keymgmt:search"; else no Authorization header — an uninitialised
+ *     device answers without one, an initialised one answers 401 →
+ *     EHEM_ERR_AUTH_FAILED "log in first". The device accepts any valid
+ *     token of any role;
+ *   - with kid, scope exactly "keymgmt:use:<kid>" with kid byte for byte as
+ *     given (the device compares the hex case too) — the token ehem_sign()
+ *     and the other per-key calls on that kid use; the device refuses role M
+ *     (a master session), an uninitialised device and plain HTTP.
+ *
+ * Pre-validation (EHEM_ERR_ARG, http_status 0, no network I/O and no token
+ * request): NULL ctx, params, out, nonce or aud; an abi_size smaller than the
+ * abi_size field (params not prepared by ehem_attest_params_init); nonce_len
+ * outside EHEM_ATTEST_NONCE_MIN..MAX; aud empty, longer than 64 characters or
+ * holding a byte outside 0x20..0x7E; a kid that is not exactly 32 hex
+ * characters; include_metadata, or a pop other than EHEM_ATTEST_POP_NONE,
+ * without kid; a pop value outside the enum; a pop_arg (or a nonzero
+ * pop_arg_len) with EHEM_ATTEST_POP_SIGNATURE (with EHEM_ATTEST_POP_NONE
+ * pop_arg / pop_arg_len are not read and nothing is sent for them);
+ * EHEM_ATTEST_POP_ECDH / _KEM / _HPKE without a pop_arg, or with more than
+ * 70 (ECDH) / 1568 (KEM, HPKE) bytes; a kid on a context whose base URL is
+ * http:// (the device's 418; refused before any bearer is put on the
+ * cleartext link). The exact argument length per curve or level is the
+ * device's to check.
+ *
+ * On success writes *out (free with ehem_attest_token_free) and returns
+ * EHEM_OK. The reply must be {"attestation":"<h>.<p>.<s>"}: three non-empty
+ * base64url segments, the first two decoding to JSON objects (their text in
+ * header_json / payload_json); the signature segment is kept in jwt only.
+ * Anything else → EHEM_ERR_PROTOCOL with *out NULL.
+ *
+ * Device refusals (REQ-API-013): 400 → EHEM_ERR_ARG, http_status 400 — PoP
+ * arguments that do not fit the key (method, length, an invalid point or
+ * enc), pop_args on an unknown, symmetric, public-only or GENERIC_DER key;
+ * 403 → EHEM_ERR_SCOPE_DENIED "attestation with kid needs a bearer scoped
+ * exactly keymgmt:use:<kid> from a non-master session on an initialised
+ * device"; 409 → EHEM_ERR_STATE — busy (software install, PPA disk format),
+ * an FLS state, an EPA without its attestation key; 418 → EHEM_ERR_ARG; 500
+ * → EHEM_ERR_DEVICE — the bare tag "atecc_6" (JWT signing failed, also on
+ * EPA) in ehem_last_error()->device_payload, or an empty body (a failed PoP
+ * computation, allocation). An unknown kid WITHOUT pop_args is no error: the
+ * token simply has no `key` block.
+ *
+ * NOT VERIFIED (a backlog item): the SDK checks neither the ES256 signature
+ * nor the claims. A verifier checks, at least: the header's alg "ES256", typ
+ * "encedo-attest+jwt", the signature (raw r||s over
+ * "<header segment>.<payload segment>") with the header's jwk, that the jwk
+ * belongs to the device's attestation certificate (header kid = lowercase hex
+ * SHA-1 of its 04||X||Y, the SKID of crt_b64), iss
+ * "https://attest.encedo.com", its own aud and nonce (the payload nonce is
+ * the standard base64 sent), exp = iat + 300 against its clock (auth.tts says
+ * whether the device clock is trusted), device.assurance ("hard" PPA secure
+ * element, "soft" EPA), and the pop member as ehem_attest_pop describes.
+ * Until then header_json / payload_json are unverified device output.
+ * implements: REQ-SYS-019
+ */
+EHEM_API ehem_rc ehem_system_attest(ehem_ctx *ctx,
+                                    const ehem_attest_params *params,
+                                    ehem_attest_token **out);
+
+/* Release an attestation token. NULL is a no-op. */
+EHEM_API void ehem_attest_token_free(ehem_attest_token *token);
 
 /* ==========================================================================
  * TLS recovery (attestation-authenticated cloud ceremony + config install).

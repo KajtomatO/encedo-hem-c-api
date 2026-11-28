@@ -38,8 +38,12 @@
  *           always acquired first — no login → AUTH_EXPIRED with no
  *           request, the login challenge's 409 → STATE with no self-test
  *           sent),
- *           REQ-SYS-011 (attestation: crt vs csr+key shapes, missing genuine
- *           → PROTOCOL, 500 atecc_N payload preserved),
+ *           REQ-SYS-011 (attestation, firmware 1.3.1: the OAS ppaDiag example
+ *           with csr_b64 / key_b64 set, a {crt, genuine} reply with both
+ *           NULL, the OAS epaDiag example (crt + csr, no key), a fresh-chip
+ *           {csr, key}; scope system:config; missing genuine → PROTOCOL;
+ *           409 → STATE, 500 atecc_1 → DEVICE with the tag in
+ *           device_payload, an empty 500 → DEVICE),
  *           REQ-SYS-008 (shutdown: empty-200 success + full cache drop, 409
  *           → STATE with cache intact; the same route-2xx rule as reboot,
  *           scope system:shutdown),
@@ -1424,6 +1428,71 @@ static void test_selftest_needs_initialised_device(void **state)
 /* attestation (REQ-SYS-011)                                                  */
 /* -------------------------------------------------------------------------- */
 
+/* The GET attestation examples of OAS 1.3.1 2633-2646 (`ppaDiag`: crt + csr
+ * + key, `epaDiag`: crt + csr, never key) — standard base64 DER, the csr a
+ * PKCS#10 v1 CSR (no PEM armour). */
+/* OAS 1.3.1 2636 */
+#define PPA_DIAG_CRT \
+    "MIICBTCCAaugAwIBAgICAK8wCgYIKoZIzj0EAwIwQTELMAkGA1UEBhMCVUsxEzARBgNV" \
+    "BAoMCkVuY2VkbyBMdGQxHTAbBgNVBAMMFEVuY2VkbyBQUEEgRGV2aWNlIENBMCAXDTI2" \
+    "MDMwMjAwMDAwMFoYDzIwNTEwMzAyMDAwMDAwWjBAMQswCQYDVQQGEwJVSzETMBEGA1UE" \
+    "CgwKRW5jZWRvIEx0ZDEcMBoGA1UEAwwTIzAxMjNhNWY2MWM5ZTJkNGJlZTBZMBMGByqG" \
+    "SM49AgEGCCqGSM49AwEHA0IABPEun7kkLNMTgPS5OhOhVyF0ZtLg/st4jIdY+pbcJeMY" \
+    "aV0KWJmOFDkpVB2Q5mv3C8B4v/BrPqiT+nWVPjpas9ejgZEwgY4wDAYDVR0TAQH/BAIw" \
+    "ADAdBgNVHQ4EFgQU3Osd456KNpsy49XnydzOCL+KWr0wHwYDVR0jBBgwFoAU91TkFGP4" \
+    "b5BTMfw9MUbwkR99DGwwDgYDVR0PAQH/BAQDAgeAMC4GA1UdEQQnMCWgIwYJKwYBBAGD" \
+    "tycBoBYEFKUkvJfX3EHnOB6bd6TrpNWAIdl6MAoGCCqGSM49BAMCA0gAMEUCIQD0NsEn" \
+    "Yx0itdSMpkrvpVav/oZGX3cTsFR53J88pa/5PAIgJRkcJMV8/C/zdKCgKHaTFYlU2cpu" \
+    "9dRzCXx7g44BiWw="
+/* OAS 1.3.1 2637 */
+#define PPA_DIAG_CSR \
+    "MIIBWzCCAQICAQAwQDELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHDAa" \
+    "BgNVBAMMEyMwMTIzYTVmNjFjOWUyZDRiZWUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC" \
+    "AATxLp+5JCzTE4D0uToToVchdGbS4P7LeIyHWPqW3CXjGGldCliZjhQ5KVQdkOZr9wvA" \
+    "eL/waz6ok/p1lT46WrPXoGAwXgYJKoZIhvcNAQkOMVEwTzAuBgNVHREEJzAloCMGCSsG" \
+    "AQQBg7cnAaAWBBSlJLyX19xB5zgem3ek66TVgCHZejAdBgNVHQ4EFgQU3Osd456KNpsy" \
+    "49XnydzOCL+KWr0wCgYIKoZIzj0EAwIDRwAwRAIgA/2FS5hcWZXQotQPfjQw0qIr6ycW" \
+    "fJ3U6Rvkyct8FBQCID8WX6H3MlrXef82mNiMAaOTQlPrnqbx3VZLiGjFguDl"
+/* OAS 1.3.1 2638 */
+#define PPA_DIAG_KEY \
+    "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEk88ufkdTjl2dzo7OIKri77YgoVAYverM" \
+    "haGFc4NcBl9bILBvxZ5E/eoBr8DebvCsqNTzf6d/meZCdU9BWMyeow=="
+/* OAS 1.3.1 2639 */
+#define PPA_DIAG_GENUINE \
+    "FgGbp8ddkg5JjxKlt36pUNHKKQQ=.MTc5NDU3NjI0MA==.ISxOI2KHwAzn8dhpKIgbE4" \
+    "WQwtbSG6VyxKd7qlP73skw0ebIgEl+NNOnfZbYyAJNfWIn0UioaJPvYjIhw0gmdQ=="
+/* OAS 1.3.1 2643 */
+#define EPA_DIAG_CRT \
+    "MIIB8DCCAZegAwIBAgIQRZwZzrRO71z8JFwL8VATBTAKBggqhkjOPQQDAjBKMQswCQYD" \
+    "VQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxIjAgBgNVBAMMGUVuY2VkbyBI" \
+    "RU0gQXR0ZXN0YXRpb24gQ0EwHhcNMjYxMTAxMDAwMDAwWhcNMzYxMTAxMDAwMDAwWjBJ" \
+    "MRcwFQYDVQQKDA5FbmNlZG8gTGltaXRlZDEeMBwGA1UECwwVRW5jZWRvRVBBIGF0dGVz" \
+    "dGF0aW9uMQ4wDAYDVQQDDAVFUEFAMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDbx" \
+    "g0iUeDWLeD9krcsdnKuvIUf8SMdYmEpKTU5HI7AakL84f2l2r9O+yuNW39uwwAU+3xGH" \
+    "0JlVdmlMOJzGGXyjYDBeMAwGA1UdEwEB/wQCMAAwHQYDVR0OBBYEFNOe7AQ29uqNV9/Q" \
+    "GAv22+mXusQDMB8GA1UdIwQYMBaAFFH83XDGuXu6y4WCgbOdXGZtD/gkMA4GA1UdDwEB" \
+    "/wQEAwIHgDAKBggqhkjOPQQDAgNHADBEAiAawtRZ3OVvsOK3pZkVWXI4zhaPvdIKWNov" \
+    "Yhrpd+ZU6gIgcCUDkFFwLPjWhlpzspQlGdS1gJengGuiQCxq6+saZa0="
+/* OAS 1.3.1 2644 */
+#define EPA_DIAG_CSR \
+    "MIIBNDCB2wIBADBJMRcwFQYDVQQKDA5FbmNlZG8gTGltaXRlZDEeMBwGA1UECwwVRW5j" \
+    "ZWRvRVBBIGF0dGVzdGF0aW9uMQ4wDAYDVQQDDAVFUEFAMzBZMBMGByqGSM49AgEGCCqG" \
+    "SM49AwEHA0IABDbxg0iUeDWLeD9krcsdnKuvIUf8SMdYmEpKTU5HI7AakL84f2l2r9O+" \
+    "yuNW39uwwAU+3xGH0JlVdmlMOJzGGXygMDAuBgkqhkiG9w0BCQ4xITAfMB0GA1UdDgQW" \
+    "BBTTnuwENvbqjVff0BgL9tvpl7rEAzAKBggqhkjOPQQDAgNIADBFAiEA2nsqTNHrWifu" \
+    "04JrEet84YZ19QocWriQkDhkABsXy1cCIEt/PNwvpTaWf6Q74mJakhoahxm+rHztyyWT" \
+    "+BS/bdz+"
+/* OAS 1.3.1 2645 */
+#define EPA_DIAG_GENUINE \
+    "udUqydh+D6Ev05pl3TaVcT53Uig=.MTc5NDU4NjQ1OQ==.XgMKbax7cifkMWC8ZFypcB" \
+    "ghcj/akwbI6E3CCMieAnoUjWdrvw4IO4RHfqfisvxGfBbFyHJniTVRorjfw7cWtg=="
+
+/* verifies: REQ-SYS-011 — the 1.3.1 shapes: the OAS `ppaDiag` example
+ * (crt + csr + key) with csr_b64 / key_b64 set, a provisioned {crt,
+ * genuine} reply with both NULL, the OAS `epaDiag` example (crt + csr, no
+ * key — the EPA build answers since DEV-505), a fresh PPA chip {csr, key,
+ * genuine}; every member verbatim; GET with no body to the exact route, a
+ * bearer sent, the declared scope system:config (named by a device 403). */
 static void test_attestation_both_shapes(void **state)
 {
     (void)state;
@@ -1433,38 +1502,82 @@ static void test_attestation_both_shapes(void **state)
     assert_non_null(fake);
     push_login(fake, "at");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"crt\":\"REVSQ0VSVA==\",\"genuine\":\"tok1\"}"), 0);
+        "{\"crt\":\"" PPA_DIAG_CRT "\",\"csr\":\"" PPA_DIAG_CSR "\","
+        "\"key\":\"" PPA_DIAG_KEY "\",\"genuine\":\"" PPA_DIAG_GENUINE "\"}"),
+        0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"csr\":\"-----BEGIN CERTIFICATE REQUEST-----\","
-        "\"key\":\"REVSS0VZ\",\"genuine\":\"tok2\"}"), 0);
+        "{\"crt\":\"" PPA_DIAG_CRT "\",\"genuine\":\"" PPA_DIAG_GENUINE "\"}"),
+        0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"crt\":\"" EPA_DIAG_CRT "\",\"csr\":\"" EPA_DIAG_CSR "\","
+        "\"genuine\":\"" EPA_DIAG_GENUINE "\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"csr\":\"" PPA_DIAG_CSR "\",\"key\":\"" PPA_DIAG_KEY "\","
+        "\"genuine\":\"" PPA_DIAG_GENUINE "\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 403, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
     ehem_attestation_info *a = NULL;
 
-    /* Provisioned shape. */
+    /* PPA DIAG: everything. */
     assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_OK);
-    assert_string_equal(a->crt_b64, "REVSQ0VSVA==");
-    assert_string_equal(a->genuine, "tok1");
-    assert_null(a->csr_pem);
-    assert_null(a->key_b64);
+    assert_string_equal(a->crt_b64, PPA_DIAG_CRT);
+    assert_string_equal(a->csr_b64, PPA_DIAG_CSR);
+    assert_string_equal(a->key_b64, PPA_DIAG_KEY);
+    assert_string_equal(a->genuine, PPA_DIAG_GENUINE);
     ehem_attestation_free(a);
-    assert_string_equal(fake_transport_request(fake, 2)->path,
-                        "/api/system/config/attestation");
+    {
+        const fake_captured_request *r = fake_transport_request(fake, 2);
+        assert_int_equal(r->method, EHEM_HTTP_GET);
+        assert_string_equal(r->path, "/api/system/config/attestation");
+        assert_null(r->body);
+        assert_non_null(fake_transport_request_header(fake, 2,
+                                                      "Authorization"));
+    }
 
-    /* Fresh-chip shape. */
+    /* Provisioned (release): crt only. */
+    a = NULL;
+    assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_OK);
+    assert_string_equal(a->crt_b64, PPA_DIAG_CRT);
+    assert_null(a->csr_b64);
+    assert_null(a->key_b64);
+    assert_string_equal(a->genuine, PPA_DIAG_GENUINE);
+    ehem_attestation_free(a);
+
+    /* EPA DIAG: crt + csr, never key. */
+    a = NULL;
+    assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_OK);
+    assert_string_equal(a->crt_b64, EPA_DIAG_CRT);
+    assert_string_equal(a->csr_b64, EPA_DIAG_CSR);
+    assert_null(a->key_b64);
+    assert_string_equal(a->genuine, EPA_DIAG_GENUINE);
+    ehem_attestation_free(a);
+
+    /* A fresh PPA chip: csr + key, no crt. */
     a = NULL;
     assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_OK);
     assert_null(a->crt_b64);
-    assert_non_null(a->csr_pem);
-    assert_string_equal(a->key_b64, "REVSS0VZ");
-    assert_string_equal(a->genuine, "tok2");
+    assert_string_equal(a->csr_b64, PPA_DIAG_CSR);
+    assert_string_equal(a->key_b64, PPA_DIAG_KEY);
     ehem_attestation_free(a);
+
+    /* The declared scope: one login served all five GETs, and a device 403
+     * names system:config (D11). */
+    a = NULL;
+    assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_ERR_SCOPE_DENIED);
+    assert_null(a);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "declared scope 'system:config'"));
+    assert_int_equal((int)fake_transport_request_count(fake), 7);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);
 }
 
-/* Missing genuine → PROTOCOL; 500 "atecc_1" → DEVICE with the body kept. */
+/* verifies: REQ-SYS-011 — a reply without genuine → PROTOCOL; the 1.3.1
+ * statuses through the device table (REQ-API-013): 409 (busy / FLS / EPA
+ * without its attestation key) → STATE, 500 "atecc_1" → DEVICE with the bare
+ * tag in device_payload, an empty 500 → DEVICE; *out NULL on each. */
 static void test_attestation_errors(void **state)
 {
     (void)state;
@@ -1474,17 +1587,33 @@ static void test_attestation_errors(void **state)
     assert_non_null(fake);
     push_login(fake, "ate");
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
-        "{\"crt\":\"REVS\"}"), 0);
+        "{\"crt\":\"" PPA_DIAG_CRT "\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
     assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500,
         "atecc_1"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500, NULL), 0);
 
     ehem_ctx *ctx = logged_in_ctx(fake);
-    ehem_attestation_info *a = NULL;
+    ehem_attestation_info *a = (ehem_attestation_info *)0x1;
     assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_ERR_PROTOCOL);
     assert_null(a);
+    assert_non_null(strstr(ehem_last_error(ctx)->message, "'genuine'"));
+
+    a = (ehem_attestation_info *)0x1;
+    assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_ERR_STATE);
+    assert_null(a);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+
     assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_ERR_DEVICE);
+    assert_null(a);
     assert_int_equal(ehem_last_error(ctx)->http_status, 500);
-    assert_non_null(strstr(ehem_last_error(ctx)->device_payload, "atecc_1"));
+    assert_non_null(ehem_last_error(ctx)->device_payload);
+    assert_string_equal(ehem_last_error(ctx)->device_payload, "atecc_1");
+
+    assert_int_equal(ehem_system_attestation(ctx, &a), EHEM_ERR_DEVICE);
+    assert_null(a);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 500);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);

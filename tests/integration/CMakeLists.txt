@@ -6,8 +6,22 @@ ehem_add_integration_test(test_system_live SOURCES test_system_live.c)
 # REQ-SYS-003: live check-in (device + Encedo cloud relay).
 ehem_add_integration_test(test_checkin_live SOURCES test_checkin_live.c)
 
-# REQ-SYS-004: live authenticated config GET (public API only).
+# REQ-SYS-004: live authenticated config GET (public API only); REQ-SYS-011,
+# REQ-SYS-018: the attestation GET and its nonce-bound form (local reference
+# base64url encoder in the test).
 ehem_add_integration_test(test_config_live SOURCES test_config_live.c)
+
+# REQ-SYS-019: live attestation POST — a device-only token, a key token with
+# the signature PoP on an EHEMTEST SECP256R1 key, the unknown-kid cases.
+# Internal-linking (like test_sign_live) for the test-side checks the SDK does
+# not make: the JWT's ES256 signature and the PoP through the crypto shim,
+# crypto_ref SHA-1 for the header kid, the base64 codecs and the JSON reader.
+add_executable(test_attest_live test_attest_live.c)
+target_link_libraries(test_attest_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_attest_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_attest_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_attest_live COMMAND test_attest_live)
+set_tests_properties(test_attest_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
 # REQ-SYS-016: live key-storage reclaim report (defrag/check — a dry run,
 # nothing written, not audited; public API only). The reclaim itself is the
@@ -103,7 +117,8 @@ add_test(NAME test_ext_login_live COMMAND test_ext_login_live)
 set_tests_properties(test_ext_login_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
 # REQ-SYS-009, REQ-SYS-021: live logger — the key triple checked with
-# ehem_logger_key_verify (the labelled proof; a flipped copy fails), list with
+# ehem_logger_key_verify (the labelled proof; a flipped copy fails), the
+# REQ-SYS-020 challenge form (random 32 / 64 bytes echoed, verified), list with
 # limit 1 and its statistics → get of the first file, the open current file's
 # 409. Public API only (the 1.x test linked the internal shim for its own
 # raw-nonce check).
