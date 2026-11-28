@@ -2,14 +2,19 @@
  * crypto_ref_openssl.c — crypto_ref.h on OpenSSL 3 (EHEM_CRYPTO_BACKEND=openssl).
  *
  * supports: REQ-BUILD-007, REQ-OPS-011, REQ-OPS-012 (ref_hmac, the KBKDF
- *           cross-check)
+ *           cross-check), REQ-OPS-015, REQ-OPS-016 (EC / X448 agreements,
+ *           the AEAD opens)
  */
 #include "crypto_ref.h"
 
 #include <limits.h>
+#include <string.h>
 
+#include <openssl/bn.h>
 #include <openssl/core_names.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
+#include <openssl/obj_mac.h>
 #include <openssl/kdf.h>
 #include <openssl/opensslv.h>
 #include <openssl/params.h>
@@ -226,6 +231,42 @@ int ref_aes_gcm_encrypt(const uint8_t *key, size_t key_len,
     return ret;
 }
 
+int ref_aes_gcm_decrypt(const uint8_t *key, size_t key_len,
+                        const uint8_t *iv, size_t iv_len,
+                        const uint8_t *ct, size_t ct_len,
+                        const uint8_t *aad, size_t aad_len,
+                        const uint8_t *tag, size_t tag_len, uint8_t *pt)
+{
+    const EVP_CIPHER *cipher = gcm_for(key_len);
+    EVP_CIPHER_CTX *ctx;
+    int n = 0;
+    int ret = -1;
+
+    if (cipher == NULL || iv_len > INT_MAX || ct_len > INT_MAX ||
+        aad_len > INT_MAX || tag_len == 0 || tag_len > 16) {
+        return -1;
+    }
+    ctx = EVP_CIPHER_CTX_new();
+    if (ctx != NULL &&
+        EVP_DecryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN, (int)iv_len, NULL) == 1 &&
+        EVP_DecryptInit_ex(ctx, NULL, NULL, key, iv) == 1 &&
+        (aad_len == 0 ||
+         EVP_DecryptUpdate(ctx, NULL, &n, aad, (int)aad_len) == 1) &&
+        EVP_DecryptUpdate(ctx, pt, &n, ct, (int)ct_len) == 1 &&
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, (int)tag_len,
+                            (void *)tag) == 1) {
+        /* Final verifies the tag. */
+        ret = (EVP_DecryptFinal_ex(ctx, pt + n, &n) == 1) ? 0
+                                                          : CRYPTO_REF_INVALID;
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    if (ret != 0 && ct_len > 0) {
+        memset(pt, 0, ct_len);
+    }
+    return ret;
+}
+
 static const EVP_CIPHER *cbc_for(size_t key_len)
 {
     switch (key_len) {
@@ -304,6 +345,52 @@ int ref_chacha20_poly1305_encrypt(const uint8_t key[32],
     (void)aad_len;
     (void)ct;
     (void)tag;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+int ref_chacha20_poly1305_decrypt(const uint8_t key[32],
+                                  const uint8_t nonce[12],
+                                  const uint8_t *ct, size_t ct_len,
+                                  const uint8_t *aad, size_t aad_len,
+                                  const uint8_t tag[16], uint8_t *pt)
+{
+#if !defined(OPENSSL_NO_CHACHA) && !defined(OPENSSL_NO_POLY1305)
+    const EVP_CIPHER *cipher = EVP_chacha20_poly1305();
+    EVP_CIPHER_CTX *ctx;
+    int n = 0;
+    int ret = -1;
+
+    if (cipher == NULL || ct_len > INT_MAX || aad_len > INT_MAX) {
+        return -1;
+    }
+    ctx = EVP_CIPHER_CTX_new();
+    if (ctx != NULL &&
+        EVP_DecryptInit_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, NULL) == 1 &&
+        EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce) == 1 &&
+        (aad_len == 0 ||
+         EVP_DecryptUpdate(ctx, NULL, &n, aad, (int)aad_len) == 1) &&
+        EVP_DecryptUpdate(ctx, pt, &n, ct, (int)ct_len) == 1 &&
+        EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
+                            (void *)tag) == 1) {
+        ret = (EVP_DecryptFinal_ex(ctx, pt + n, &n) == 1) ? 0
+                                                          : CRYPTO_REF_INVALID;
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    if (ret != 0 && ct_len > 0) {
+        memset(pt, 0, ct_len);
+    }
+    return ret;
+#else
+    (void)key;
+    (void)nonce;
+    (void)ct;
+    (void)ct_len;
+    (void)aad;
+    (void)aad_len;
+    (void)tag;
+    (void)pt;
     return CRYPTO_REF_UNSUPPORTED;
 #endif
 }
@@ -430,6 +517,163 @@ int ref_x25519(const uint8_t priv[32], const uint8_t peer[32],
     EVP_PKEY_CTX_free(ctx);
     EVP_PKEY_free(other);
     EVP_PKEY_free(mine);
+    return ret;
+}
+
+int ref_x448_keygen(uint8_t priv[56], uint8_t pub[56])
+{
+    EVP_PKEY *pk;
+    size_t len = 56;
+    int ret = -1;
+
+    if (ref_random(priv, 56) != 0) {
+        return -1;
+    }
+    pk = EVP_PKEY_new_raw_private_key(EVP_PKEY_X448, NULL, priv, 56);
+    if (pk != NULL && EVP_PKEY_get_raw_public_key(pk, pub, &len) == 1 &&
+        len == 56) {
+        ret = 0;
+    }
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+int ref_x448(const uint8_t priv[56], const uint8_t peer[56], uint8_t out[56])
+{
+    EVP_PKEY *mine = EVP_PKEY_new_raw_private_key(EVP_PKEY_X448, NULL,
+                                                  priv, 56);
+    EVP_PKEY *other = EVP_PKEY_new_raw_public_key(EVP_PKEY_X448, NULL,
+                                                  peer, 56);
+    EVP_PKEY_CTX *ctx = (mine != NULL) ? EVP_PKEY_CTX_new(mine, NULL) : NULL;
+    size_t len = 56;
+    int ret = -1;
+
+    /* OpenSSL refuses an all-zero result (a small-order peer). */
+    if (ctx != NULL && other != NULL && EVP_PKEY_derive_init(ctx) == 1 &&
+        EVP_PKEY_derive_set_peer(ctx, other) == 1 &&
+        EVP_PKEY_derive(ctx, out, &len) == 1 && len == 56) {
+        ret = 0;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(other);
+    EVP_PKEY_free(mine);
+    return ret;
+}
+
+/* The OpenSSL curve of `bits` and its field size in bytes (0: unknown). */
+static int ec_nid(int bits, size_t *field)
+{
+    switch (bits) {
+    case 256: *field = 32; return NID_X9_62_prime256v1;
+    case 384: *field = 48; return NID_secp384r1;
+    case 521: *field = 66; return NID_secp521r1;
+    default:  *field = 0;  return 0;
+    }
+}
+
+/* Parse a SEC1 point of the curve (either form) that is on the curve and not
+ * the point at infinity; NULL otherwise. */
+static EC_POINT *ec_point_in(const EC_GROUP *g, const uint8_t *in,
+                             size_t in_len, BN_CTX *bc)
+{
+    EC_POINT *p = EC_POINT_new(g);
+    if (p != NULL &&
+        (EC_POINT_oct2point(g, p, in, in_len, bc) != 1 ||
+         EC_POINT_is_at_infinity(g, p) == 1 ||
+         EC_POINT_is_on_curve(g, p, bc) != 1)) {
+        EC_POINT_free(p);
+        p = NULL;
+    }
+    return p;
+}
+
+int ref_ec_keygen(int bits, uint8_t *priv, size_t *priv_len,
+                  uint8_t *pub, size_t *pub_len)
+{
+    size_t field = 0;
+    int nid = ec_nid(bits, &field);
+    const char *name = (bits == 256) ? "P-256"
+                       : (bits == 384) ? "P-384" : "P-521";
+    EVP_PKEY *pk;
+    BIGNUM *d = NULL;
+    uint8_t raw[REF_EC_PUB_MAX];
+    size_t rl = 0;
+    int ret = -1;
+
+    if (nid == 0) {
+        return -1;
+    }
+    pk = EVP_PKEY_Q_keygen(NULL, NULL, "EC", name);
+    if (pk != NULL &&
+        EVP_PKEY_get_bn_param(pk, OSSL_PKEY_PARAM_PRIV_KEY, &d) == 1 &&
+        BN_bn2binpad(d, priv, (int)field) == (int)field &&
+        EVP_PKEY_get_octet_string_param(pk, OSSL_PKEY_PARAM_PUB_KEY, raw,
+                                        sizeof raw, &rl) == 1 &&
+        ref_ec_decompress(bits, raw, rl, pub, pub_len) == 0) {
+        *priv_len = field;
+        ret = 0;
+    }
+    BN_clear_free(d);
+    EVP_PKEY_free(pk);
+    return ret;
+}
+
+int ref_ec_dh(int bits, const uint8_t *priv, size_t priv_len,
+              const uint8_t *peer, size_t peer_len,
+              uint8_t *z, size_t *z_len)
+{
+    size_t field = 0;
+    int nid = ec_nid(bits, &field);
+    EC_GROUP *g = (nid != 0) ? EC_GROUP_new_by_curve_name(nid) : NULL;
+    BN_CTX *bc = BN_CTX_new();
+    EC_POINT *p = (g != NULL && bc != NULL)
+                      ? ec_point_in(g, peer, peer_len, bc) : NULL;
+    EC_POINT *r = (g != NULL) ? EC_POINT_new(g) : NULL;
+    BIGNUM *d = (priv_len > 0 && priv_len <= REF_EC_PRIV_MAX)
+                    ? BN_bin2bn(priv, (int)priv_len, NULL) : NULL;
+    BIGNUM *x = BN_new();
+    int ret = -1;
+
+    if (p != NULL && r != NULL && d != NULL && x != NULL &&
+        EC_POINT_mul(g, r, NULL, p, d, bc) == 1 &&
+        EC_POINT_is_at_infinity(g, r) != 1 &&
+        EC_POINT_get_affine_coordinates(g, r, x, NULL, bc) == 1 &&
+        BN_bn2binpad(x, z, (int)field) == (int)field) {
+        *z_len = field;
+        ret = 0;
+    }
+    BN_free(x);
+    BN_clear_free(d);
+    EC_POINT_clear_free(r);
+    EC_POINT_free(p);
+    BN_CTX_free(bc);
+    EC_GROUP_free(g);
+    return ret;
+}
+
+int ref_ec_decompress(int bits, const uint8_t *in, size_t in_len,
+                      uint8_t *out, size_t *out_len)
+{
+    size_t field = 0;
+    int nid = ec_nid(bits, &field);
+    EC_GROUP *g = (nid != 0) ? EC_GROUP_new_by_curve_name(nid) : NULL;
+    BN_CTX *bc = BN_CTX_new();
+    EC_POINT *p = (g != NULL && bc != NULL) ? ec_point_in(g, in, in_len, bc)
+                                            : NULL;
+    size_t n;
+    int ret = -1;
+
+    if (p != NULL) {
+        n = EC_POINT_point2oct(g, p, POINT_CONVERSION_UNCOMPRESSED, out,
+                               REF_EC_PUB_MAX, bc);
+        if (n == 2 * field + 1) {
+            *out_len = n;
+            ret = 0;
+        }
+    }
+    EC_POINT_free(p);
+    BN_CTX_free(bc);
+    EC_GROUP_free(g);
     return ret;
 }
 

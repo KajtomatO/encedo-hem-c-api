@@ -200,6 +200,18 @@ target_compile_options(test_xwing_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_xwing_live COMMAND test_xwing_live)
 set_tests_properties(test_xwing_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
 
+# REQ-OPS-015 / 016: live HPKE seal / open — every KEM on an HPKE-mode key and
+# the X-Wing pair, the 3 x 3 suites, the boundaries, the refusals and 406s, the
+# pubkey recipient and the external cross-checks against the RFC 9180
+# reference (hpke_ref.c; ML-KEM / X-Wing on OpenSSL >= 3.5). Internal-linking
+# (crypto_ref / hpke_ref, the acquisition counter), like test_xwing_live.
+add_executable(test_hpke_live test_hpke_live.c)
+target_link_libraries(test_hpke_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_hpke_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_hpke_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_hpke_live COMMAND test_hpke_live)
+set_tests_properties(test_hpke_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+
 # REQ-OPS-011: live crypto/kdf — the SP800-108 / ehem_hmac cross-check on a
 # created key, HKDF and SP800-108 byte-exact on SHA2-256 / SHA2-512 keys
 # derived from a local ECDH (their secrets known locally), the 400 / 404

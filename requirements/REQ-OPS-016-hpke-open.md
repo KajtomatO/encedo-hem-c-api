@@ -112,49 +112,87 @@ checks the SDK can make without the key type are deterministic 400s and
 run locally (decision D8).
 
 **Acceptance criteria:**
-- [ ] Unit (fake transport, STEP-M14-230, tests/unit/test_hpke.c): body
+- [x] Unit (fake transport, STEP-M14-230, tests/unit/test_hpke.c): body
       bytes `{kid, enc, ct}`, `{kid, ext_kid, enc, ct}` and with `kdf`,
       `aead`, `info`, `aad` set, in the order above; the eJWT `scope` of
       the acquisition is `"keymgmt:use:<kid>"`, or the two-value array
       with `ext_kid`; a preceding `ehem_hpke_seal` to the same `kid`
-      saves the acquisition (request counts asserted).
-- [ ] Unit: a reply with `plaintext` of `ct_len` − 16 bytes fills
+      saves the acquisition (request counts asserted). — 2026-11-27 (STEP-M14-230): test_open_bodies — a seal to the kid
+      (claim `"keymgmt:use:<kid>"`) then the open on the same bearer (4
+      requests, 1 acquisition), body `{"kid":…,"enc":…,"ct":…}`; with
+      ext_kid a new acquisition with the claim `["keymgmt:use:<kid>",
+      "keymgmt:use:<ext_kid>"]` and `{"kid","ext_kid","enc","ct"}`; with
+      kdf / aead / info / aad `{"kid"[,"ext_kid"],"kdf","aead","info","aad",
+      "enc","ct"}` byte-exact (9 requests, 2 acquisitions).
+- [x] Unit: a reply with `plaintext` of `ct_len` − 16 bytes fills
       `*out` with the plaintext, the names and the ids; a plaintext of
       `ct_len` − 15 bytes, a missing `plaintext` / `suite`, or bad base64
-      → `EHEM_ERR_PROTOCOL`, `*out` NULL, no leak (ASan).
-- [ ] Unit: every pre-validation case above → `EHEM_ERR_ARG` with
+      → `EHEM_ERR_PROTOCOL`, `*out` NULL, no leak (ASan). — 2026-11-27 (STEP-M14-230): test_open_bodies (the 20-B plaintext of a
+      36-B ct, DHKEM-X25519 / HKDF-SHA256 / CHACHA20-POLY1305, 0x0020 /
+      0x0001 / 0x0003, the suite equal to the seal's), test_open_bad_replies
+      (ct − 15 and ct − 17 B, plaintext missing / "" / null / "QUFB*UFB",
+      suite missing or "0020-0001", mode "auth" → PROTOCOL / 200, *out NULL,
+      device_payload NULL); ehem_hpke_opened_free(NULL) a no-op; ASan 50/50
+      with no LeakSanitizer report.
+- [x] Unit: every pre-validation case above → `EHEM_ERR_ARG` with
       http_status 0 and zero transport calls — among them no `kid`,
       `pubkey` set, `kem` set, `ext_kid` = `kid` in another case,
       `enc_len` 0 and 1569, `ct_len` 16 and 2065, `info_len` 129,
-      `aad_len` 257; `ct_len` 17 and 2064 are sent.
-- [ ] Unit: device 400 / 403 / 404 / 406 / 409 / 500 → `EHEM_ERR_ARG` /
+      `aad_len` 257; `ct_len` 17 and 2064 are sent. — 2026-11-27 (STEP-M14-230): test_open_guards — NULL ctx / params /
+      enc / ct / out, no kid (also ext_kid alone), pubkey set, pubkey_len
+      alone, kem set, ext_kid = kid in another case, a 31-char kid, a bad
+      ext_kid, enc 0 / 1569, ct 0 / 16 / 2065, info 129 and NULL with a
+      length, aad 257 and NULL with a length, kdf "" / aead "", an http://
+      context → ARG, http_status 0, *out NULL, zero transport calls and no
+      acquisition; sent: ct 17 and 2064, enc 1 and 1568, info 128 + aad 256
+      with enc 1568 and ct 2064. Also test_arg_refusal.
+- [x] Unit: device 400 / 403 / 404 / 406 / 409 / 500 → `EHEM_ERR_ARG` /
       `EHEM_ERR_SCOPE_DENIED` (two-cause detail) / `EHEM_ERR_NOT_FOUND` /
       `EHEM_ERR_DEVICE` (authentication detail) / `EHEM_ERR_STATE` /
       `EHEM_ERR_DEVICE`, each with the device status in http_status;
       `ehem_hpke_opened_free` zeroizes the plaintext (checked through the
-      REQ-API-014 free wrapper) and accepts NULL.
-- [ ] Docs: include/ehem/crypto.h documents the key rule (private,
+      REQ-API-014 free wrapper) and accepts NULL. — 2026-11-27 (STEP-M14-230): test_device_statuses (open 400 / 403 /
+      404 / 406 / 409 / 500 → ARG / SCOPE_DENIED / NOT_FOUND / DEVICE /
+      STATE / DEVICE with http_status; the details exactly
+      `/api/crypto/hpke/open: HTTP 403 (scope keymgmt:use of the key
+      missing, or the key lacks the HPKE mode (open needs a key created with
+      mode "HPKE"))` and `/api/crypto/hpke/open: HTTP 406 (HPKE open
+      failed: authentication (ct, info, aad, kdf / aead or key differ from
+      the sealing side) or an invalid enc)`); test_secret_wire
+      test_wire_hpke_open (after ehem_hpke_opened_free no released block
+      holds the plaintext marker; mutant "opened_free without zeroize"
+      killed); test_open_bad_replies (NULL).
+- [x] Docs: include/ehem/crypto.h documents the key rule (private,
       `HPKE` flag), the matching suite / `info` / `aad`, the refused
       seal-only members and the statuses; `ehem_hpke_opened`,
       `ehem_hpke_open` and `ehem_hpke_opened_free` have docs/API-GUIDE.md
-      entries.
+      entries. — 2026-11-27 (STEP-M14-230): crypto.h ehem_hpke_open (Keys,
+      pubkey / kem refused, Authentication, the reply, the statuses with the
+      403 / 406 details, the ARG list); the API-GUIDE `ehem_hpke_open` row;
+      docs_coverage Passed.
 - [ ] Docs (STEP-M14-270): docs/COVERAGE.md lists the route as bound.
-- [ ] Live on the virtual HEM (STEP-M14-230): the seal → open round trips
+- [x] Live on the virtual HEM (STEP-M14-230): the seal → open round trips
       of REQ-OPS-015 (eight KEMs, the X-Wing pair, the 3 × 3 suites, the
       boundary sizes) return the original message, with the suite names
-      and ids equal to the seal's; cleanup per REQ-TEST-003.
-- [ ] Live: on the CURVE25519 `HPKE` key, opening with another `aad`,
+      and ids equal to the seal's; cleanup per REQ-TEST-003. — 2026-11-27 (STEP-M14-230): test_hpke_every_kem and
+      test_hpke_suites_and_boundaries on `v1.3.1-sim` (four builds): every
+      open returns the message, its suite memcmp-equal to the seal's;
+      EHEMTEST keys, cleaned up.
+- [x] Live: on the CURVE25519 `HPKE` key, opening with another `aad`,
       another `info`, another `aead` than sealed, or with one `ct` byte
       changed → `EHEM_ERR_DEVICE`, http_status 406; the MLKEM768 `HPKE`
       key with one `enc` byte changed → `EHEM_ERR_DEVICE`, http_status
-      406 (implicit rejection shows as a tag failure).
-- [ ] Live: an `EHEMTEST` CURVE25519 key pair without the `HPKE` flag as
+      406 (implicit rejection shows as a tag failure). — 2026-11-27 (STEP-M14-230): test_hpke_open_failures (the four → DEVICE /
+      406 with the authentication detail, the restored ct → OK; MLKEM768
+      with enc[100] changed → DEVICE / 406).
+- [x] Live: an `EHEMTEST` CURVE25519 key pair without the `HPKE` flag as
       `kid` → `EHEM_ERR_SCOPE_DENIED`, http_status 403, the two-cause
       detail; an imported (public-only) CURVE25519 key as `kid` →
       `EHEM_ERR_ARG`, http_status 400; a 33-byte `enc` on the CURVE25519
       key → `EHEM_ERR_ARG`, http_status 400 (Nenc 32, checked after the
-      key lookup).
-- [ ] Live, external cross-check (DHKEM-X25519 and DHKEM-P256 on both
+      key lookup). — 2026-11-27 (STEP-M14-230): test_hpke_open_refusals (also an ED25519
+      key pair → ARG / 400 and a deleted kid → NOT_FOUND / 404).
+- [x] Live, external cross-check (DHKEM-X25519 and DHKEM-P256 on both
       backends; ML-KEM, X-Wing and X448 suites on an OpenSSL-backend
       build with OpenSSL ≥ 3.5, `CRYPTO_REF_UNSUPPORTED` recorded as skipped
       elsewhere): the
@@ -162,8 +200,14 @@ run locally (decision D8).
       `ehem_key_get(kid).pubkey` of the device's `HPKE` keys (a NIST point
       decompressed to `04‖X‖Y` first — the device's KEM context uses the
       uncompressed form) with a chosen `info` and `aad`, and
-      `ehem_hpke_open` returns the message.
-- [ ] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
-      serves the route as the OAS describes.
+      `ehem_hpke_open` returns the message. — 2026-11-27 (STEP-M14-230): test_hpke_external_dhkem (P-256 / 384 /
+      521 from their 33 / 49 / 67-B key_get points, X25519, X448, and
+      X25519 with HKDF-SHA512 / ChaCha20-Poly1305 — every build),
+      test_hpke_external_pqc (ML-KEM-512 / 768 / 1024 and the X-Wing pair's
+      pk_M ‖ pk_X on OpenSSL 3.5.9; the skip printed elsewhere); each
+      `ehem_hpke_open` returned the message.
+- [x] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
+      serves the route as the OAS describes. — 2026-11-27 (STEP-M14-230): the four HPKE rows (open: as the OAS,
+      the type checked before the flag) and the run section.
 - [ ] Physical validation (STEP-M14-310): the CURVE25519 and X-Wing open
       cases and the wrong-`aad` 406 repeat on the physical 1.3.1 device.

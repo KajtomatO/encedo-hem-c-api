@@ -2,25 +2,30 @@
  * crypto_ref.h — reference computations for the live tests: what the device
  * computes (HKDF, HMAC, the SP 800-108 KDF, AES-GCM, AES-CBC,
  * ChaCha20-Poly1305, AES key wrap, SHA-256, SHA-1, SHA3-256 / SHAKE256,
- * X25519, ML-KEM, ML-DSA, the X-Wing KEM), reproduced with the build's crypto
- * library directly — not through the SDK's crypto shim, so a local result is
- * an independent check of the device's. One implementation per backend
- * (crypto_ref_wolfssl.c / crypto_ref_openssl.c, EHEM_CRYPTO_BACKEND); they
- * are the only files under tests/ that include a crypto library header (the
- * tests_backend_free gate). xwing_ref.c builds the X-Wing KEM and kdf_ref.c
- * (kdf_ref.h) SP 800-108 and HOTP / TOTP on these primitives without a
- * backend header.
+ * X25519, X448, EC P-256 / P-384 / P-521, ML-KEM, ML-DSA, the X-Wing KEM),
+ * reproduced with the build's crypto library directly — not through the
+ * SDK's crypto shim, so a local result is an independent check of the
+ * device's. One implementation per backend (crypto_ref_wolfssl.c /
+ * crypto_ref_openssl.c, EHEM_CRYPTO_BACKEND); they are the only files under
+ * tests/ that include a crypto library header (the tests_backend_free gate).
+ * xwing_ref.c builds the X-Wing KEM, kdf_ref.c (kdf_ref.h) SP 800-108 and
+ * HOTP / TOTP and hpke_ref.c (hpke_ref.h) the RFC 9180 HPKE key schedule on
+ * these primitives without a backend header.
  *
  * supports: REQ-BUILD-007, REQ-OPS-004 (SHA-256 / SHA-384 of the ECDH
  *           secret), REQ-OPS-007, REQ-OPS-008, REQ-OPS-011, REQ-OPS-012,
- *           REQ-OPS-013 (HKDF over the ECDH secret), REQ-OPS-014
+ *           REQ-OPS-013 (HKDF over the ECDH secret), REQ-OPS-014,
+ *           REQ-OPS-015, REQ-OPS-016 (the EC / X448 key agreements and the
+ *           AEAD opens of the HPKE reference)
  *
  * Every function returns 0 on success, CRYPTO_REF_UNSUPPORTED when this build
  * of the library lacks the primitive (MSYS2's wolfSSL has no AES key wrap; a
  * library built without ChaCha20 / Poly1305 or SHA-384 / SHA-512; ML-KEM and
  * ML-DSA exist only on OpenSSL >= 3.5 — wolfSSL and OpenSSL 3.0 builds report
- * CRYPTO_REF_UNSUPPORTED), -1 on any other failure. A live test that gets
- * CRYPTO_REF_UNSUPPORTED prints a skip message and leaves that check out.
+ * CRYPTO_REF_UNSUPPORTED; X448 and compressed EC points need a wolfSSL built
+ * with HAVE_CURVE448 / HAVE_COMP_KEY), -1 on any other failure. A live test
+ * that gets CRYPTO_REF_UNSUPPORTED prints a skip message and leaves that
+ * check out.
  */
 #ifndef EHEM_CRYPTO_REF_H
 #define EHEM_CRYPTO_REF_H
@@ -29,7 +34,8 @@
 #include <stdint.h>
 
 #define CRYPTO_REF_UNSUPPORTED 1
-/* ref_mldsa_verify: the signature does not verify (not an error). */
+/* ref_mldsa_verify: the signature does not verify; the AEAD opens: the tag
+ * does not match (not an error). */
 #define CRYPTO_REF_INVALID     2
 
 /* The library behind these functions, for probe messages ("wolfSSL"). */
@@ -95,6 +101,15 @@ int ref_aes_gcm_encrypt(const uint8_t *key, size_t key_len,
                         const uint8_t *aad, size_t aad_len,
                         uint8_t *ct, uint8_t *tag, size_t tag_len);
 
+/* AES-GCM decryption, the mirror of ref_aes_gcm_encrypt: ct_len bytes of
+ * plaintext into `pt` when the `tag_len`-byte tag verifies (0), else
+ * CRYPTO_REF_INVALID (pt is then zeroed). */
+int ref_aes_gcm_decrypt(const uint8_t *key, size_t key_len,
+                        const uint8_t *iv, size_t iv_len,
+                        const uint8_t *ct, size_t ct_len,
+                        const uint8_t *aad, size_t aad_len,
+                        const uint8_t *tag, size_t tag_len, uint8_t *pt);
+
 /* AES-CBC encryption with PKCS#7 padding (1..16 bytes, as the device adds
  * it), key 16/24/32 bytes, 16-byte IV: the padded ciphertext
  * ((pt_len / 16 + 1) * 16 bytes) into `ct` (capacity ct_cap); *ct_len set on
@@ -112,6 +127,14 @@ int ref_chacha20_poly1305_encrypt(const uint8_t key[32],
                                   const uint8_t *pt, size_t pt_len,
                                   const uint8_t *aad, size_t aad_len,
                                   uint8_t *ct, uint8_t tag[16]);
+
+/* ChaCha20-Poly1305 decryption: ct_len bytes of plaintext into `pt` when the
+ * tag verifies (0), else CRYPTO_REF_INVALID (pt is then zeroed). */
+int ref_chacha20_poly1305_decrypt(const uint8_t key[32],
+                                  const uint8_t nonce[12],
+                                  const uint8_t *ct, size_t ct_len,
+                                  const uint8_t *aad, size_t aad_len,
+                                  const uint8_t tag[16], uint8_t *pt);
 
 /* AES key wrap (RFC 3394, default IV), KEK 16/24/32 bytes: in_len + 8 bytes
  * into `out` (capacity out_cap); *out_len set on success. */
@@ -144,6 +167,43 @@ int ref_shake256(const ref_part *parts, size_t n_parts,
 int ref_x25519_keygen(uint8_t priv[32], uint8_t pub[32]);
 int ref_x25519(const uint8_t priv[32], const uint8_t peer[32],
                uint8_t out[32]);
+
+/* X448 (RFC 7748; every value 56 bytes, little-endian), as the X25519 pair:
+ * ref_x448_keygen — a fresh private key and X448(priv, 5); ref_x448 — out =
+ * X448(priv, peer), an all-zero result (a small-order peer) is -1. A wolfSSL
+ * built without HAVE_CURVE448 (the deps build) reports
+ * CRYPTO_REF_UNSUPPORTED. */
+int ref_x448_keygen(uint8_t priv[56], uint8_t pub[56]);
+int ref_x448(const uint8_t priv[56], const uint8_t peer[56],
+             uint8_t out[56]);
+
+/*
+ * NIST EC P-256 / P-384 / P-521, `bits` 256 / 384 / 521 (any other value is
+ * -1). Points are SEC1 octet strings: uncompressed 04 ‖ X ‖ Y (65 / 97 / 133
+ * B, the HPKE SerializePublicKey form) or compressed 02 / 03 ‖ X (33 / 49 /
+ * 67 B, the form ehem_key_get exports); scalars and X are big-endian, padded
+ * to the field size (32 / 48 / 66 B).
+ *   ref_ec_keygen     — a fresh key pair: the private scalar (*priv_len
+ *                       bytes, buffer REF_EC_PRIV_MAX) and the uncompressed
+ *                       public point (*pub_len, buffer REF_EC_PUB_MAX);
+ *   ref_ec_dh         — ECDH: the X coordinate of priv × peer (peer in
+ *                       either form, checked to be on the curve) into `z`
+ *                       (a buffer of REF_EC_PRIV_MAX), *z_len = the field
+ *                       size;
+ *   ref_ec_decompress — any SEC1 form of a point on the curve into its
+ *                       uncompressed form (*out_len).
+ * A compressed point on a wolfSSL built without HAVE_COMP_KEY is
+ * CRYPTO_REF_UNSUPPORTED.
+ */
+#define REF_EC_PRIV_MAX 66
+#define REF_EC_PUB_MAX  133
+int ref_ec_keygen(int bits, uint8_t *priv, size_t *priv_len,
+                  uint8_t *pub, size_t *pub_len);
+int ref_ec_dh(int bits, const uint8_t *priv, size_t priv_len,
+              const uint8_t *peer, size_t peer_len,
+              uint8_t *z, size_t *z_len);
+int ref_ec_decompress(int bits, const uint8_t *in, size_t in_len,
+                      uint8_t *out, size_t *out_len);
 
 /*
  * ML-KEM (FIPS 203), `set` 512 / 768 / 1024 — OpenSSL >= 3.5 only.

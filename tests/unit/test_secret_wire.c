@@ -26,7 +26,10 @@
  *           ehem_mlkem_decaps, ehem_xwing_encaps, ehem_xwing_decaps,
  *           ehem_random, ehem_kdf (the derived okm), ehem_otp_generate (the
  *           code, a digit-string marker), ehem_otp_verify (the code sent;
- *           plain reply), the auth/token login (through
+ *           plain reply), ehem_hpke_seal (the message sent, to a kid and to
+ *           a pubkey; plain reply), ehem_hpke_open (the plaintext reply; a
+ *           31-byte plaintext decoded, then refused), the auth/token login
+ *           (through
  *           ehem_auth_prefetch), ehem_device_init (auth/init) and
  *           ehem_ext_token (ext/token) — on success, on a malformed reply
  *           (PROTOCOL), on a well-formed reply the binding refuses
@@ -1152,6 +1155,133 @@ static outcome run_otp_verify(ehem_transport *fake, ehem_ctx *ctx, variant v,
     return finish(ctx, rc);
 }
 
+/* The suite members of an HPKE reply. */
+#define HPKE_SUITE "\"mode\":\"base\",\"suite\":\"0020-0001-0001\"," \
+                   "\"kem\":\"DHKEM-X25519\",\"kdf\":\"HKDF-SHA256\"," \
+                   "\"aead\":\"AES128-GCM\""
+
+static void fr_sealed(void *p) { ehem_hpke_sealed_free((ehem_hpke_sealed *)p); }
+static void fr_opened(void *p) { ehem_hpke_opened_free((ehem_hpke_opened *)p); }
+
+/* ehem_hpke_seal (REQ-OPS-015): the message (request) is the secret — the
+ * base64 plaintext in the body, its scratch encoding and the body tree; the
+ * reply {suite, enc, ct} is public (plain path, payload kept). `pubkey`: an
+ * external recipient (the any-token rule reuses the prefetched bearer), else
+ * the kid. The refused reply's ct is one byte short. */
+static outcome hpke_seal_case(ehem_transport *fake, ehem_ctx *ctx, variant v,
+                              const marks *mk, int pubkey)
+{
+    char r[512], e[64], c[96];
+    uint8_t enc[32], ct[48];
+    uint8_t pub[32];
+    ehem_hpke_params p;
+    ehem_hpke_sealed *out = NULL;
+    ehem_rc rc;
+    outcome o;
+
+    make_marker(enc, sizeof enc);
+    make_marker(ct, sizeof ct);
+    make_marker(pub, sizeof pub);
+    b64(enc, sizeof enc, e, sizeof e);
+    b64(ct, (v == V_REFUSED) ? sizeof ct - 1 : sizeof ct, c, sizeof c);
+    switch (v) {
+    case V_OK:
+    case V_REFUSED:
+        snprintf(r, sizeof r, "{" HPKE_SUITE ",\"enc\":\"%s\",\"ct\":\"%s\"}",
+                 e, c);
+        push(fake, 200, r);
+        break;
+    case V_MALFORMED:
+        snprintf(r, sizeof r, "{" HPKE_SUITE ",\"enc\":\"%s\",\"ct\":\"%s\"",
+                 e, c);
+        push(fake, 200, r);
+        break;
+    default:
+        push(fake, 409, "{}");
+        break;
+    }
+    ehem_hpke_params_init(&p);
+    if (pubkey) {
+        p.pubkey = pub;
+        p.pubkey_len = sizeof pub;
+        p.kem = EHEM_HPKE_KEM_X25519;
+    } else {
+        p.kid = KID;
+    }
+    window_open();
+    rc = ehem_hpke_seal(ctx, &p, mk->req, sizeof mk->req, &out);
+    window_close();
+    o = finish(ctx, rc);
+    o.out = out;
+    o.free_out = fr_sealed;
+    return o;
+}
+
+static outcome run_hpke_seal(ehem_transport *fake, ehem_ctx *ctx, variant v,
+                             const marks *mk)
+{
+    return hpke_seal_case(fake, ctx, v, mk, 0);
+}
+
+static outcome run_hpke_seal_pubkey(ehem_transport *fake, ehem_ctx *ctx,
+                                    variant v, const marks *mk)
+{
+    return hpke_seal_case(fake, ctx, v, mk, 1);
+}
+
+/* ehem_hpke_open (REQ-OPS-016): the plaintext (reply) is the secret — 32
+ * marker bytes for a 48-byte ct. The refused reply carries 31 of them:
+ * decoded into the output buffer, then refused (the length) — the residue
+ * must be wiped; the output's free zeroizes the plaintext. */
+static outcome run_hpke_open(ehem_transport *fake, ehem_ctx *ctx, variant v,
+                             const marks *mk)
+{
+    char r[512], short_b64[48];
+    uint8_t enc[32], ct[48];
+    ehem_hpke_params p;
+    ehem_hpke_opened *out = NULL;
+    ehem_rc rc;
+    outcome o;
+
+    make_marker(enc, sizeof enc);
+    make_marker(ct, sizeof ct);
+    switch (v) {
+    case V_OK:
+        snprintf(r, sizeof r, "{" HPKE_SUITE ",\"plaintext\":\"%s\"}",
+                 mk->rsp_b64);
+        push(fake, 200, r);
+        break;
+    case V_MALFORMED:
+        snprintf(r, sizeof r, "{" HPKE_SUITE ",\"plaintext\":\"%s\"",
+                 mk->rsp_b64);
+        push(fake, 200, r);
+        break;
+    case V_REFUSED:
+        b64(mk->rsp, 31, short_b64, sizeof short_b64);
+        snprintf(r, sizeof r, "{" HPKE_SUITE ",\"plaintext\":\"%s\"}",
+                 short_b64);
+        push(fake, 200, r);
+        break;
+    default:
+        device_body(mk, r, sizeof r);
+        push(fake, 409, r);
+        break;
+    }
+    ehem_hpke_params_init(&p);
+    p.kid = KID;
+    window_open();
+    rc = ehem_hpke_open(ctx, &p, enc, sizeof enc, ct, sizeof ct, &out);
+    window_close();
+    o = finish(ctx, rc);
+    if (rc == EHEM_OK) {
+        assert_int_equal((int)out->plaintext_len, 32);
+        assert_memory_equal(out->plaintext, mk->rsp, 32);
+    }
+    o.out = out;
+    o.free_out = fr_opened;
+    return o;
+}
+
 /* The JWT a login / init POST carried: the value of `member` in captured
  * request `i`, its signature segment (after the last '.') copied out. */
 static void captured_jwt_sig(ehem_transport *fake, size_t i, const char *member,
@@ -1434,6 +1564,14 @@ static const wire_case CASES[] = {
     { "ehem_unwrap (mode 2, 2064 B)", SCOPE_KID, NULL, SECRET_RSP,
       run_unwrap_derived,
       { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_hpke_seal (kid)", SCOPE_KID, NULL, SECRET_REQ | PLAIN_REPLY,
+      run_hpke_seal,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_hpke_seal (pubkey)", SCOPE_KID, NULL, SECRET_REQ | PLAIN_REPLY,
+      run_hpke_seal_pubkey,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
+    { "ehem_hpke_open", SCOPE_KID, NULL, SECRET_RSP, run_hpke_open,
+      { EHEM_OK, EHEM_ERR_PROTOCOL, EHEM_ERR_PROTOCOL, EHEM_ERR_STATE } },
 };
 
 #define CASE_TEST(fn, idx) \
@@ -1461,6 +1599,9 @@ CASE_TEST(test_wire_ext_token, 17)
 CASE_TEST(test_wire_ecdh_hkdf, 18)
 CASE_TEST(test_wire_wrap_derived, 19)
 CASE_TEST(test_wire_unwrap_derived, 20)
+CASE_TEST(test_wire_hpke_seal, 21)
+CASE_TEST(test_wire_hpke_seal_pubkey, 22)
+CASE_TEST(test_wire_hpke_open, 23)
 
 /* -------------------------------------------------------------------------- */
 /* device_payload: a secret reply vs a normal one                             */
@@ -1687,6 +1828,9 @@ int main(void)
         cmocka_unit_test(test_wire_login),
         cmocka_unit_test(test_wire_init),
         cmocka_unit_test(test_wire_ext_token),
+        cmocka_unit_test(test_wire_hpke_seal),
+        cmocka_unit_test(test_wire_hpke_seal_pubkey),
+        cmocka_unit_test(test_wire_hpke_open),
         cmocka_unit_test(test_payload_secret_vs_normal),
         cmocka_unit_test(test_wire_escaped_nul),
     };

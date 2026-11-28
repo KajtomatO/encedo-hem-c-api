@@ -137,11 +137,15 @@ static void test_crypto_refusals(void **state)
     uint8_t okm[32];
     char code[EHEM_OTP_CODE_SIZE];
     ehem_otp_params op;
+    ehem_hpke_params hp;
+    ehem_hpke_sealed *hs = NULL;
+    ehem_hpke_opened *hop = NULL;
 
     (void)state;
     assert_non_null(fake);
     ctx = ctx_with(fake);
     memset(&op, 0, sizeof op);   /* TOTP, defaults */
+    ehem_hpke_params_init(&hp);  /* no recipient */
     memset(&hi, 0, sizeof hi);   /* one empty HKDF item */
 
     REFUSED(ehem_sign(ctx, NULL, "Ed25519", b, sizeof b, NULL, 0, 0, &sig),
@@ -206,6 +210,12 @@ static void test_crypto_refusals(void **state)
     REFUSED(ehem_otp_verify(ctx, KID, &op, NULL, 0, NULL), "crypto/hmac/otp");
     REFUSED(ehem_otp_verify(ctx, KID, &op, "123456", EHEM_OTP_WINDOW_MAX + 1,
                             NULL), "crypto/hmac/otp");
+    REFUSED(ehem_hpke_seal(ctx, NULL, b, sizeof b, &hs), "crypto/hpke/seal");
+    REFUSED(ehem_hpke_seal(ctx, &hp, b, sizeof b, &hs), "crypto/hpke/seal");
+    REFUSED(ehem_hpke_open(ctx, &hp, b, sizeof b, b, sizeof b, &hop),
+            "crypto/hpke/open");
+    REFUSED(ehem_hpke_open(ctx, &hp, b, sizeof b, NULL, 17, &hop),
+            "crypto/hpke/open");
 
     assert_null(sig);
     assert_null(es);
@@ -218,6 +228,8 @@ static void test_crypto_refusals(void **state)
     assert_null(er);
     assert_null(ms);
     assert_null(ds);
+    assert_null(hs);
+    assert_null(hop);
 
     ehem_ctx_destroy(ctx);
     fake_transport_free(fake);

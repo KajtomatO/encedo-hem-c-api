@@ -1,7 +1,8 @@
 /*
  * crypto_ref_wolfssl.c — crypto_ref.h on wolfCrypt (EHEM_CRYPTO_BACKEND=wolfssl).
  *
- * supports: REQ-BUILD-007, REQ-OPS-011, REQ-OPS-012 (ref_hmac)
+ * supports: REQ-BUILD-007, REQ-OPS-011, REQ-OPS-012 (ref_hmac), REQ-OPS-015,
+ *           REQ-OPS-016 (EC / X448 agreements, the AEAD opens)
  */
 #include "crypto_ref.h"
 
@@ -9,6 +10,7 @@
 
 #include <wolfssl/options.h>            /* build config — must precede wolfcrypt */
 #include <wolfssl/wolfcrypt/aes.h>
+#include <wolfssl/wolfcrypt/error-crypt.h>
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/hmac.h>
 #include <wolfssl/wolfcrypt/kdf.h>
@@ -21,6 +23,12 @@
 #endif
 #ifdef HAVE_CURVE25519
 #include <wolfssl/wolfcrypt/curve25519.h>
+#endif
+#ifdef HAVE_CURVE448
+#include <wolfssl/wolfcrypt/curve448.h>
+#endif
+#ifdef HAVE_ECC
+#include <wolfssl/wolfcrypt/ecc.h>
 #endif
 
 const char *ref_backend(void)
@@ -173,6 +181,35 @@ int ref_aes_gcm_encrypt(const uint8_t *key, size_t key_len,
     return ret == 0 ? 0 : -1;
 }
 
+int ref_aes_gcm_decrypt(const uint8_t *key, size_t key_len,
+                        const uint8_t *iv, size_t iv_len,
+                        const uint8_t *ct, size_t ct_len,
+                        const uint8_t *aad, size_t aad_len,
+                        const uint8_t *tag, size_t tag_len, uint8_t *pt)
+{
+    Aes aes;
+    int ret;
+
+    if (wc_AesInit(&aes, NULL, INVALID_DEVID) != 0) {
+        return -1;
+    }
+    ret = wc_AesGcmSetKey(&aes, key, (word32)key_len);
+    if (ret == 0) {
+        ret = wc_AesGcmDecrypt(&aes, pt, ct, (word32)ct_len, iv,
+                               (word32)iv_len, tag, (word32)tag_len, aad,
+                               (word32)aad_len);
+        ret = (ret == 0) ? 0 : (ret == AES_GCM_AUTH_E) ? CRYPTO_REF_INVALID
+                                                       : -1;
+    } else {
+        ret = -1;
+    }
+    wc_AesFree(&aes);
+    if (ret != 0 && ct_len > 0) {
+        memset(pt, 0, ct_len);
+    }
+    return ret;
+}
+
 int ref_aes_cbc_encrypt(const uint8_t *key, size_t key_len,
                         const uint8_t iv[16],
                         const uint8_t *pt, size_t pt_len,
@@ -238,6 +275,34 @@ int ref_chacha20_poly1305_encrypt(const uint8_t key[32],
     (void)aad_len;
     (void)ct;
     (void)tag;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+int ref_chacha20_poly1305_decrypt(const uint8_t key[32],
+                                  const uint8_t nonce[12],
+                                  const uint8_t *ct, size_t ct_len,
+                                  const uint8_t *aad, size_t aad_len,
+                                  const uint8_t tag[16], uint8_t *pt)
+{
+#if defined(HAVE_CHACHA) && defined(HAVE_POLY1305)
+    int ret = wc_ChaCha20Poly1305_Decrypt(key, nonce, aad, (word32)aad_len,
+                                          ct, (word32)ct_len, tag, pt);
+    ret = (ret == 0) ? 0 : (ret == MAC_CMP_FAILED_E) ? CRYPTO_REF_INVALID
+                                                     : -1;
+    if (ret != 0 && ct_len > 0) {
+        memset(pt, 0, ct_len);
+    }
+    return ret;
+#else
+    (void)key;
+    (void)nonce;
+    (void)ct;
+    (void)ct_len;
+    (void)aad;
+    (void)aad_len;
+    (void)tag;
+    (void)pt;
     return CRYPTO_REF_UNSUPPORTED;
 #endif
 }
@@ -396,6 +461,235 @@ int ref_x25519(const uint8_t priv[32], const uint8_t peer[32],
     (void)priv;
     (void)peer;
     (void)out;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+#ifdef HAVE_CURVE448
+/* out = X448(priv, peer) through the key objects, little-endian as RFC 7748
+ * writes the values. 0 or -1. */
+static int x448_dh(const uint8_t priv[56], const uint8_t peer[56],
+                   uint8_t out[56])
+{
+    curve448_key k, p;
+    word32 len = 56;
+    int ret;
+
+    if (wc_curve448_init(&k) != 0) {
+        return -1;
+    }
+    if (wc_curve448_init(&p) != 0) {
+        wc_curve448_free(&k);
+        return -1;
+    }
+    ret = wc_curve448_import_private_ex(priv, 56, &k, EC448_LITTLE_ENDIAN);
+    if (ret == 0) {
+        ret = wc_curve448_import_public_ex(peer, 56, &p, EC448_LITTLE_ENDIAN);
+    }
+    if (ret == 0) {
+        ret = wc_curve448_shared_secret_ex(&k, &p, out, &len,
+                                           EC448_LITTLE_ENDIAN);
+    }
+    wc_curve448_free(&p);
+    wc_curve448_free(&k);
+    return (ret == 0 && len == 56) ? 0 : -1;
+}
+#endif
+
+int ref_x448_keygen(uint8_t priv[56], uint8_t pub[56])
+{
+#ifdef HAVE_CURVE448
+    static const uint8_t basepoint[56] = { 5 };
+
+    if (ref_random(priv, 56) != 0) {
+        return -1;
+    }
+    return x448_dh(priv, basepoint, pub);
+#else
+    (void)priv;
+    (void)pub;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+int ref_x448(const uint8_t priv[56], const uint8_t peer[56], uint8_t out[56])
+{
+#ifdef HAVE_CURVE448
+    uint8_t acc = 0;
+    size_t i;
+
+    if (x448_dh(priv, peer, out) != 0) {
+        return -1;
+    }
+    for (i = 0; i < 56; i++) {
+        acc |= out[i];
+    }
+    return acc != 0 ? 0 : -1;   /* a small-order peer, as OpenSSL refuses */
+#else
+    (void)priv;
+    (void)peer;
+    (void)out;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+#ifdef HAVE_ECC
+/* The wolfCrypt curve id of `bits` and its field size (0: unknown). */
+static int ec_curve(int bits, size_t *field)
+{
+    switch (bits) {
+    case 256: *field = 32; return ECC_SECP256R1;
+    case 384: *field = 48; return ECC_SECP384R1;
+    case 521: *field = 66; return ECC_SECP521R1;
+    default:  *field = 0;  return ECC_CURVE_INVALID;
+    }
+}
+
+/* Import a SEC1 point (either form) of the curve into `key` and check it
+ * (on the curve, not the identity): 0, CRYPTO_REF_UNSUPPORTED for a
+ * compressed point without HAVE_COMP_KEY, -1 otherwise. */
+static int ec_point_in(int curve, size_t field, const uint8_t *in,
+                       size_t in_len, ecc_key *key)
+{
+    if (in_len == field + 1) {
+#ifndef HAVE_COMP_KEY
+        return CRYPTO_REF_UNSUPPORTED;
+#endif
+    } else if (in_len != 2 * field + 1) {
+        return -1;
+    }
+    if (wc_ecc_import_x963_ex(in, (word32)in_len, key, curve) != 0 ||
+        wc_ecc_check_key(key) != 0) {
+        return -1;
+    }
+    return 0;
+}
+#endif
+
+int ref_ec_keygen(int bits, uint8_t *priv, size_t *priv_len,
+                  uint8_t *pub, size_t *pub_len)
+{
+#ifdef HAVE_ECC
+    size_t field = 0;
+    int curve = ec_curve(bits, &field);
+    WC_RNG rng;
+    ecc_key key;
+    word32 pl = REF_EC_PUB_MAX, sl = REF_EC_PRIV_MAX;
+    int ret;
+
+    if (field == 0 || wc_InitRng(&rng) != 0) {
+        return -1;
+    }
+    if (wc_ecc_init(&key) != 0) {
+        wc_FreeRng(&rng);
+        return -1;
+    }
+    ret = wc_ecc_make_key_ex(&rng, (int)field, &key, curve);
+    if (ret == 0) {
+        ret = wc_ecc_export_x963(&key, pub, &pl);
+    }
+    if (ret == 0) {
+        ret = wc_ecc_export_private_only(&key, priv, &sl);
+    }
+    wc_ecc_free(&key);
+    wc_FreeRng(&rng);
+    if (ret != 0 || pl != 2 * field + 1 || sl != field) {
+        return -1;
+    }
+    *pub_len = pl;
+    *priv_len = sl;
+    return 0;
+#else
+    (void)bits; (void)priv; (void)priv_len; (void)pub; (void)pub_len;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+int ref_ec_dh(int bits, const uint8_t *priv, size_t priv_len,
+              const uint8_t *peer, size_t peer_len,
+              uint8_t *z, size_t *z_len)
+{
+#ifdef HAVE_ECC
+    size_t field = 0;
+    int curve = ec_curve(bits, &field);
+    WC_RNG rng;
+    ecc_key k, p;
+    word32 len = REF_EC_PRIV_MAX;
+    int ret;
+
+    if (field == 0 || priv_len == 0 || priv_len > field ||
+        wc_InitRng(&rng) != 0) {
+        return -1;
+    }
+    if (wc_ecc_init(&k) != 0) {
+        wc_FreeRng(&rng);
+        return -1;
+    }
+    if (wc_ecc_init(&p) != 0) {
+        wc_ecc_free(&k);
+        wc_FreeRng(&rng);
+        return -1;
+    }
+    ret = ec_point_in(curve, field, peer, peer_len, &p);
+    if (ret == 0 &&
+        wc_ecc_import_private_key_ex(priv, (word32)priv_len, NULL, 0, &k,
+                                     curve) != 0) {
+        ret = -1;
+    }
+#ifdef ECC_TIMING_RESISTANT
+    /* The blinded scalar multiplication needs the key's RNG (the
+     * firmware's S1 note, hem_hpke.c:635). */
+    if (ret == 0 && wc_ecc_set_rng(&k, &rng) != 0) {
+        ret = -1;
+    }
+#endif
+    if (ret == 0 && wc_ecc_shared_secret(&k, &p, z, &len) != 0) {
+        ret = -1;
+    }
+    wc_ecc_free(&p);
+    wc_ecc_free(&k);
+    wc_FreeRng(&rng);
+    if (ret == 0 && len != field) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        *z_len = len;
+    }
+    return ret;
+#else
+    (void)bits; (void)priv; (void)priv_len; (void)peer; (void)peer_len;
+    (void)z; (void)z_len;
+    return CRYPTO_REF_UNSUPPORTED;
+#endif
+}
+
+int ref_ec_decompress(int bits, const uint8_t *in, size_t in_len,
+                      uint8_t *out, size_t *out_len)
+{
+#ifdef HAVE_ECC
+    size_t field = 0;
+    int curve = ec_curve(bits, &field);
+    ecc_key key;
+    word32 len = REF_EC_PUB_MAX;
+    int ret;
+
+    if (field == 0 || wc_ecc_init(&key) != 0) {
+        return -1;
+    }
+    ret = ec_point_in(curve, field, in, in_len, &key);
+    if (ret == 0 && wc_ecc_export_x963(&key, out, &len) != 0) {
+        ret = -1;
+    }
+    wc_ecc_free(&key);
+    if (ret == 0 && len != 2 * field + 1) {
+        ret = -1;
+    }
+    if (ret == 0) {
+        *out_len = len;
+    }
+    return ret;
+#else
+    (void)bits; (void)in; (void)in_len; (void)out; (void)out_len;
     return CRYPTO_REF_UNSUPPORTED;
 #endif
 }

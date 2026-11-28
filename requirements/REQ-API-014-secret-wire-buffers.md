@@ -142,6 +142,21 @@ costs no diagnostics.
       eight slots. `ehem_ecdh` stays on the path (public body /
       `EHEM_PROTO_SECRET`); its 403 detail is rebuilt from the message
       only, no payload.
+
+      — 2026-11-27 (STEP-M14-230), on this path from their first commit
+      (new src/proto_hpke.c): `ehem_hpke_seal` — the body
+      {kid[, ext_kid] | pubkey, kem}[, kdf][, aead][, info][, aad], msg with
+      the base64 plaintext built through `add_b64` (its scratch encoding
+      zeroized before free), printed with `ehem_json_print_secret`, the
+      tree freed with `ehem_json_free_secret` and the string with
+      `ehem_json_string_free_secret` (`seal_body`) / plain reply {suite,
+      enc, ct} (public, payload kept); `ehem_hpke_open` — public body
+      {kid[, ext_kid][, kdf][, aead][, info][, aad], enc, ct} /
+      `EHEM_PROTO_SECRET` (the plaintext), the tree freed with
+      `ehem_json_free_secret` on every path, the plaintext decoded straight
+      into the result buffer (`decode_member`) and zeroized on every
+      refusal, `ehem_hpke_opened_free` zeroizing it. With these the list
+      above is complete in the tree.
 - [x] Unit (Linux, a dedicated test binary with a link-time wrapper around
       `free` and `realloc`, fake transport): for one request of each listed
       binding — success, a malformed reply (PROTOCOL) and a device error —
@@ -218,6 +233,26 @@ costs no diagnostics.
       `ehem_json_free`, the body string freed plainly, the body printed
       and its tree freed plainly — each killed by test_secret_wire.
       Green under `./dev test asan` too.
+
+      — 2026-11-27 (STEP-M14-230): test_secret_wire 27/27 — new
+      `test_wire_hpke_seal` (to a kid) and `test_wire_hpke_seal_pubkey` (to
+      an external key; the any-token rule reuses the prefetched bearer):
+      the 32-byte message is the request marker — success, a malformed
+      reply, a refused reply (ct one byte short) and a 409 — no released
+      block holds it raw or as base64, nor the bearer's signature segment,
+      and the plain reply keeps its payload; `test_wire_hpke_open`: the
+      plaintext is the reply marker — success (the output equals it), a
+      malformed reply, a refused reply (31 bytes decoded into the output
+      buffer, then refused for its length) and a 409 carrying the secret —
+      no released block holds it, device_payload NULL on every failure, nor
+      after `ehem_hpke_opened_free`. Mutation check (scratch copy,
+      scratchpad step-m14-230/mut/mutation.log): the open reply without
+      `EHEM_PROTO_SECRET`, its tree freed plainly, the seal body printed /
+      its tree freed plainly, the body string freed plainly, the base64
+      scratch unwiped, a refused decode unwiped and `ehem_hpke_opened_free`
+      without the zeroize — each killed by test_secret_wire (20 of 20
+      proto_hpke.c mutants killed in all, by test_secret_wire or
+      test_hpke). Green under `./dev test asan` too.
 - [x] Unit: a secret-bearing request that fails with a malformed body
       leaves `ehem_last_error()->device_payload` NULL; a non-secret request
       keeps today's payload copy. — 2026-11-27 (STEP-M14-190):
@@ -228,7 +263,11 @@ costs no diagnostics.
       `device_payload`), and every secret case's failure variants
       (payload NULL) beside the plain-reply cases (`ehem_wrap`,
       `ehem_hmac_verify`: payload kept); test_auth
-      `test_login_post_401_auth_failed` now asserts NULL.
+      `test_login_post_401_auth_failed` now asserts NULL. — 2026-11-27
+      (STEP-M14-230): test_hpke `test_open_bad_replies` (every PROTOCOL
+      reply of `ehem_hpke_open` → device_payload NULL) and the
+      test_secret_wire HPKE cases (open: NULL on every failure; seal, a
+      plain reply: the payload kept).
 - [x] The default transport's response buffer growth wipes the old block
       (unit test of the write callback through the existing curl seam, or
       code review recorded when no seam reaches it). — 2026-11-27
@@ -247,6 +286,9 @@ costs no diagnostics.
       — 2026-11-27 (STEP-M14-200, `ehem_random` on the path): gcc /
       clang 44/44, OpenSSL gcc / clang 44/44, ASan 44/44, no sanitizer
       report, 0 warning lines.
+      — 2026-11-27 (STEP-M14-230, `ehem_hpke_seal` / `_open` on the path):
+      gcc / clang 50/50, OpenSSL gcc / clang 50/50, ASan 50/50, no
+      sanitizer report, 0 warning lines.
 - [x] docs/API-GUIDE.md "Conventions" states what is wiped and what is out
       of scope. — 2026-11-27 (STEP-M14-190): "Memory and ownership" (the
       wire copies, the reply list, `device_payload` NULL, the out-of-scope

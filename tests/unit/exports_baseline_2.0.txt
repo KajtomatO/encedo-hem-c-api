@@ -38,6 +38,11 @@ ehem_global_init
 ehem_hkdf_outputs_free
 ehem_hmac
 ehem_hmac_verify
+ehem_hpke_open
+ehem_hpke_opened_free
+ehem_hpke_params_init
+ehem_hpke_seal
+ehem_hpke_sealed_free
 ehem_init_info_free
 ehem_init_params_init
 ehem_kdf

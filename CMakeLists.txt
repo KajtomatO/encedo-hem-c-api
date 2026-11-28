@@ -338,6 +338,7 @@ set(EHEM_SOURCES
   src/proto_auth.c
   src/proto_keymgmt.c
   src/proto_crypto.c
+  src/proto_hpke.c
   src/proto_ext.c
   src/proto_logger.c
   src/proto_notify.c

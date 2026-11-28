@@ -110,6 +110,11 @@ ehem_add_unit_test(test_pqc SOURCES test_pqc.c)
 # acquisition, the 401 set re-acquisition), guards, replies, statuses.
 ehem_add_unit_test(test_xwing SOURCES test_xwing.c)
 
+# REQ-OPS-015 / 016: HPKE seal / open — the params struct and abi_size, the
+# bodies, the scope per recipient kind (kid, the X-Wing set, the any-token
+# posture for a pubkey), every guard with zero I/O, the replies, statuses.
+ehem_add_unit_test(test_hpke SOURCES test_hpke.c)
+
 # REQ-OPS-011: crypto/kdf — bodies, guards with zero I/O, the exact okm
 # length, the status table, the zeroed caller buffer, the shared token.
 ehem_add_unit_test(test_kdf SOURCES test_kdf.c)
@@ -122,6 +127,12 @@ ehem_add_unit_test(test_otp SOURCES test_otp.c)
 # SP 800-108 / HOTP / TOTP) against RFC 2202 / 4231 / 4226 / 6238 and fixed
 # SP 800-108 vectors — a supports-tagged self-check (REQ-OPS-011 / 012).
 ehem_add_unit_test(test_otp_ref SOURCES test_otp_ref.c)
+
+# The HPKE live tests' RFC 9180 reference (hpke_ref.c on crypto_ref) against
+# the RFC 9180 Appendix A.1 / A.2 / A.3 / A.6 Base vectors and RFC 7748 X448,
+# plus fresh-key round trips of every KEM the backend has — a supports-tagged
+# self-check (REQ-OPS-015 / 016).
+ehem_add_unit_test(test_hpke_ref SOURCES test_hpke_ref.c)
 
 # REQ-API-014: no block released during a secret-bearing call holds the
 # secret — every binding on the list, success / malformed / refused / device
