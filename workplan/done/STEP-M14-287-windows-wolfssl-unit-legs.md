@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#9-testing-policy", "ARCHITECTURE.md#11-milestones"]
 depends_on: []
 evidence:
-  commits: []
+  commits: ["bcef593", "1a5e7af", "7a3cf34", "08087d7"]   # inserted; start; the fixes (test_hpke_ref's global init, the wolfSSL shim's curve check + test_crypto's secp256k1 NOTE, test_secret_wire's -O3 harness) and the replay of record; the record's notes key restored with the push-run evidence; the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-29, CI run 46268968538 (the user's push of ci-live, 64e3411): 'Windows (MinGW)', '… shared-only' and '… static-only' red in ctest -L unit — test_hpke_ref 7 of 9 cases 'Test failed with exception: (11)' (A.1 / A.2 / A.3 / A.6, X448 RFC 7748, the EC helpers, the round trips; test_aead_opens and test_sizes_and_limits passed) and test_crypto test_ecdsa_verify_raw_curves '10 != 0' at test_crypto.c:402 after 'ECDSA raw r||s: secp256k1'; MSYS2 mingw-w64-ucrt-x86_64-wolfssl-5.9.4-1 (options.h: HAVE_ECC_KOBLITZ undefined, no WOLF_CRYPTO_CB — the DLL exports no wc_CryptoCb_*); the OpenSSL Windows leg and the six Linux legs green (gh run view --log-failed, scratchpad step-m14-290/push-run-failed.log)."
     - "2026-11-29, reproduction on Linux against the release prefix's wolfSSL 5.7.2 (deps/, no HAVE_ECC_KOBLITZ; LD_LIBRARY_PATH=deps/lib, ldd checked) at 1a5e7af: test_crypto fails at test_crypto.c:402 with 0xa on secp256k1; with the fix 53/53 (Debug), the NOTE line printed for secp256k1, P-256 / P-384 / P-521 verified (scratchpad step-m14-287/)."
@@ -110,7 +110,7 @@ the Windows proof.
       wolfSSL and OpenSSL green.
 - [x] The STEP-M14-290 replay of the final tree green (the shim is in the
       live job's build). — 2026-11-29: evidence.tests[4].
-- [ ] The next push run of `ci-live`: every `unit` leg green, the three
+- [x] The next push run of `ci-live`: every `unit` leg green, the three
       wolfSSL Windows legs included (run id); REQ-OPS-001's evidence note;
       TRACE regenerated.
       — 2026-11-29: run 46277243834 (evidence.tests[5]); REQ-OPS-001's note

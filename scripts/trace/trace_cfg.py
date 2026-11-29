@@ -8,18 +8,20 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-29 (STEP-M14-288 DONE — OpenSSL 4.x on the Windows CI leg: the shim's ASN1_STRING_length "
-    "/ X509_NAME_get_text_by_NID (deprecated in OpenSSL 4.1 / 4.0) replaced by asn1_string_len / first_cn "
-    "(version-guarded, the same result on 3.x), the link assertion 'DLL Name: libcrypto-[0-9]'. Proof: the "
-    "-Werror check of every OpenSSL TU on 3.0.13 and 4.1.0, ./dev ci --openssl gcc + clang, ASan, the MinGW cross "
-    "build; CI run 46268968538 (the user's push of ci-live): 'Windows (MinGW, OpenSSL)' 52/52 on MSYS2's OpenSSL "
-    "4.1.0 with GCC 16.2.0, both Linux OpenSSL legs green. Status changes: REQ-BUILD-007 rev 6 → verified. The "
-    "same run's three wolfSSL Windows legs failed in test_hpke_ref and test_crypto (MSYS2 wolfSSL 5.9.4: no "
-    "wolfCrypt global init in test_hpke_ref; no secp256k1) — STEP-M14-287. Same day, earlier: STEP-M14-289 "
-    "(Release-build test warnings), the §6.2 addendum of the STEP-M14-290 review (REQ-TEST-010 rev 2, "
-    "REQ-BUILD-007 rev 6), STEP-M14-290 detailed (the user's CI decisions). Earlier: on 2026-11-28 STEP-M14-270, "
-    "230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, "
-    "220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-29 (STEP-M14-287 DONE — chore: the unit suite green on the Windows wolfSSL legs and in "
+    "the release job's Release builds: test_hpke_ref runs ehem_global_init() (MSYS2 wolfSSL 5.9.4's RNG crashed "
+    "without wolfCrypt_Init), the wolfSSL shim's ECDSA verify answers a curve the build lacks with "
+    "EHEM_ERR_UNSUPPORTED (MSYS2's and the release prefix's wolfSSL have no secp256k1; test_crypto accepts that "
+    "for secp256k1 only), test_secret_wire's harness survives -O3 (-fno-builtin-* and volatile wrapper state). "
+    "Proof: CI run 46277243834 (the user's push of 7a3cf34) — every unit leg green, the three Windows wolfSSL "
+    "legs included; locally scripts/release/package.sh on Linux, both variants, the Release unit runs green; "
+    "./dev ci, ASan, GCC 16, the MinGW cross builds. No status change; REQ-OPS-001 rev 4 and REQ-BUILD-012 rev 2 "
+    "record only. Same day: the user's dispatch 46277961234 green (the live job at pace 150); the user's "
+    "decision: the live job unpaced (EHEM_TEST_PACE_MS '0', 791 -> 483 s per leg locally); STEP-M14-288 (OpenSSL "
+    "4.x, REQ-BUILD-007 verified), STEP-M14-289, the §6.2 addendum (REQ-TEST-010 rev 2, REQ-BUILD-007 rev 6), "
+    "STEP-M14-290 detailed. Earlier: on 2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, "
+    "280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, "
+    "030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
