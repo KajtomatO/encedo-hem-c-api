@@ -55,6 +55,11 @@ done here.
 - [ ] STEP-M14-310 and every inserted fix step in `done/`; the last candidate
       green on the virtual HEM and on the physical device (run and release ids
       in the evidence).
+- [ ] The `v2.0.0` tag push's ci.yml run shows both `live` legs (policy
+      0x0 / 0x7) green — integration, disruptive and disposable — before the
+      release is declared good (user decision 2026-11-29, "RC gate checks
+      it": release.yml does not wait for the live job); run id in the
+      evidence and under REQ-BUILD-012.
 - [ ] The virtual HEM pinned (user note 2026-11-29: "Before a final release,
       we will have to tie specific virtual hem commit or tag"): the
       hem-playground commit or tag the release candidate was verified
@@ -63,7 +68,11 @@ done here.
       together with the firmware string it reports (`v1.3.1-sim`); the
       hosted module's version is recorded too, or the record says why it
       cannot be (the hosted server does not report its commit). A floating
-      ref (a branch) is not acceptable at the final tag.
+      ref (a branch) is not acceptable at the final tag. The playground's
+      runtime floats as well (its Dockerfile and compose.yaml use moving
+      image tags — node / redis / caddy — and `apk add openssl`), so the
+      record also lists the image digests the release-candidate run used
+      (from the job log), or the job pins them by digest.
 - [ ] Docs checklist: README Status (2.0.0, date, supported firmware, ABI /
       migration pointer, next milestone), new APIs, Documentation list, Layout;
       COVERAGE.md re-checked; KNOWN-ISSUES.md current for 1.3.x hardware;

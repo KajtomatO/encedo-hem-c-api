@@ -2,7 +2,7 @@
 id: STEP-M14-300
 title: "RC gate — every suite green on the virtual HEM (local and CI), tests/unit/exports_baseline_2.0.txt frozen, the docs checklist, a local release dry run with the .so.2 assets, then the user's v2.0.0-rc1 and its release run"
 milestone: M14
-implements: ["REQ-API-012", "REQ-BUILD-010", "REQ-BUILD-004", "REQ-SYS-014", "REQ-SYS-022", "REQ-SYS-005", "REQ-API-007"]
+implements: ["REQ-API-012", "REQ-BUILD-010", "REQ-BUILD-004", "REQ-SYS-014", "REQ-SYS-022", "REQ-SYS-005", "REQ-API-007", "REQ-BUILD-012"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones", "ARCHITECTURE.md#4-public-api--conventions"]
 depends_on: ["STEP-M14-270", "STEP-M14-290"]
@@ -30,7 +30,7 @@ docs/RELEASING.md "Final release"), a local release dry run produces the
 static-only (`EHEM_BUILD_SHARED=OFF`) build, all gates (export_symbols,
 public_headers_dep_free, docs_coverage, ascii_strings, tests_backend_free,
 consumer_interface, subdir_consumer). Windows: the MinGW cross build of the
-three ci.yml Windows legs (as STEP-M12-010 did), not only `-fsyntax-only`.
+four ci.yml Windows legs (default, shared-only, static-only, OpenSSL) (as STEP-M12-010 did), not only `-fsyntax-only`.
 The runners compile with newer compilers than the dev host (MSYS2 GCC 16 on
 the Windows legs; clang 21+ / GCC 15 on ubuntu-latest = Ubuntu 26.04): new
 warnings show only there — pre-check with GCC 16 over the compile commands and
@@ -65,8 +65,9 @@ bindings STEP-M14-200 … 230 added), and `test_secret_wire` has a case per
 listed binding.
 
 *Attended-only greps (REQ-SYS-014, REQ-SYS-022, REQ-TEST-007)* — `git grep -n
-'ehem_system_wipeout\|EHEM_WIPE_FACTORY' tests/integration tests/disruptive`
-finds nothing; output in the evidence and the two REQs' criteria ticked.
+'ehem_system_wipeout\|EHEM_WIPE_FACTORY\|ehem_device_init' tests/integration tests/disruptive`
+finds nothing (since REQ-TEST-007 rev 3 such calls live only in
+`tests/disposable/`, behind the REQ-TEST-010 guard); output in the evidence and the two REQs' criteria ticked.
 
 *Docs checklist* — README Status block (version 2.0.0-rc1 and date, scope,
 supported firmware 1.3.x, the next step: physical validation), new APIs in
@@ -143,8 +144,8 @@ difference log or KNOWN-ISSUES.
       REQ-API-012` evidence).
 - [ ] REQ-API-014 coverage grep clean (every listed binding on the secret
       path, each with a `test_secret_wire` case); the attended-only grep
-      (`ehem_system_wipeout` / `EHEM_WIPE_FACTORY` absent from
-      tests/integration and tests/disruptive) clean.
+      (`ehem_system_wipeout` / `EHEM_WIPE_FACTORY` / `ehem_device_init`
+      absent from tests/integration and tests/disruptive) clean.
 - [ ] Docs checklist: README Status (2.0.0-rc1, date), new APIs,
       Documentation list, Layout; COVERAGE; KNOWN-ISSUES; RELEASING; the
       difference log's virtual-HEM column complete.
@@ -166,4 +167,8 @@ difference log or KNOWN-ISSUES.
 - [ ] REQ-SYS-014 / REQ-SYS-022 (carried from STEP-M14-250): the RC-gate grep — no file under tests/integration or tests/disruptive calls ehem_system_wipeout or uses EHEM_WIPE_FACTORY (attended-only, REQ-TEST-007).
 - [ ] REQ-SYS-005 records gap (found at STEP-M14-195): criteria 2 (the reboot error rows under the 2.0 table — a reboot 409 / 401 / 403 unit case) and 3 (the disruptive-gated live leg, e.g. EHEM_TEST_REBOOT_EACH / the disruptive reboot path on the virtual HEM) were never ticked although the REQ has been verified since M7 — closed with evidence at the RC gate (or the REQ set to needs-reverify if they cannot be).
 - [ ] Records sweep (found at STEP-M14-195, 2026-11-27): every `verified` REQ has all its acceptance criteria ticked with evidence, or is set to needs-reverify with the reason. On 2026-11-27 thirteen verified REQs had unticked boxes, all from M1–M2 (statuses set without ticking): REQ-API-001 (4), API-002 (3), API-004 (3), API-005 (3), API-006 (1), AUTH-001 (6), BUILD-003 (3), NET-001 (3), NET-003 (3), NET-004 (3), SYS-005 (2), TEST-001 (3), TEST-002 (3). The scripted check (count `- [ ]` between **Acceptance criteria** and **History** in every verified REQ) prints nothing at the gate.
+- [ ] REQ-BUILD-012 (added 2026-11-29 with STEP-M14-290's detail): the ci.yml run of the
+      user's `v2.0.0-rc1` tag push shows both live legs (policy 0x0 / 0x7)
+      green — integration, disruptive and disposable — with the run id and
+      the hem-playground commit recorded under REQ-BUILD-012's criterion.
 - [ ] REQ-API-007 (carried from STEP-M14-270): examples/status.c and examples/sign.c build on every ci.yml leg (EHEM_BUILD_EXAMPLES) — the job logs of the push's CI run (D27); the virtual-HEM run and the local legs are already in the REQ's evidence.

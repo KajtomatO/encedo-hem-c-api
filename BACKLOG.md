@@ -204,6 +204,24 @@ them; the SDK sends no `X-Request-ID` and no `Connection: keep-alive`.
   certificate. STEP-M14-090 fixed the one public path the review hit
   (`ehem_system_checkin` leg 2 now stores 0). A general fix sets the flag
   only for the device's origin.
+- `./dev playground up|down` — a local hem-playground module per developer
+  or agent worktree (an extension of REQ-BUILD-004's `./dev`): Docker
+  Compose with its own project name and `.env`, the module initialised
+  through the REQ-TEST-010 guard, `EHEM_TEST_URL` / `EHEM_TEST_CACERT`
+  written for that worktree only. It would end the `hem.lock` contention
+  between parallel steps on the shared hosted module (phases of
+  STEP-M14-280 waited up to 13 min behind another step's suites). Left out
+  of STEP-M14-290 by the §6.2 report the user approved on 2026-11-29; the
+  live CI job (REQ-BUILD-012) does the same thing inside a job.
+- A pool of hosted virtual HEM modules — for CI or shared use. Not needed
+  since the user's decision of 2026-11-29 (each live CI job starts its own
+  module, REQ-BUILD-012; the hosted module stays the developers' target).
+  If it is ever wanted (for example when the self-hosted job hits Docker
+  Hub or `api.encedo.com` limits): run-namespaced `EHEMTEST` labels, a CTest
+  `RESOURCE_LOCK` per module, an `exclusive` label for rebooting tests, a
+  manifest of modules with their init profiles, a slot per run, and a wipe
+  by API (not available on the hosted modules in 2026-11) — ARCHITECTURE.md
+  §11 M14 phase 6.
 
 ## Provenance
 

@@ -124,7 +124,8 @@ the context.
   `encedo-hem::encedo-hem`, pkg-config `encedo-hem`; the `ehem_` prefix
   avoids collision with the `hem_*` seam inside encedo-pkcs11.
 - **CMake (≥ 3.20) + CTest** — one cross-platform build; CTest labels
-  (`unit`, `integration`, `disruptive`) partition the suites.
+  (`unit`, `integration`, `disruptive`, and since M14 `disposable` —
+  REQ-TEST-010) partition the suites.
 - **libcurl for HTTPS** — mature, portable; isolated behind the transport
   vtable so it never appears in public headers.
 - **wolfSSL (wolfCrypt) for crypto primitives** (user decision 2026-07-15)
@@ -165,6 +166,18 @@ the context.
   paired authenticators (the protected set). Since M14 the development
   device is a virtual HEM (firmware 1.3.1 simulator); the physical unit is
   used only for the final validation (STEP-M14-310).
+- **Live tests in CI only against a module the job itself created** (user
+  decisions 2026-11-29, M14 phase 6) — CI runs the live labels on Linux
+  only, in one job (REQ-BUILD-012) that starts a fresh hem-playground
+  module on the runner's loopback interface, initialises it, runs
+  `integration`, `disruptive` and `disposable` against it and discards it;
+  only on `workflow_dispatch` and `v*` tag pushes — every other push and
+  every pull request runs `unit` only, and the Windows legs never run a
+  live label. No hosted or physical module is ever a CI target; the hosted
+  virtual HEM stays the developers' target. Device init and wipe may have
+  live tests only in the disposable-module class (a module the run itself
+  created: an explicit opt-in plus a parsed loopback host, REQ-TEST-010);
+  against hosted and physical modules they stay attended (REQ-TEST-007).
 - **Synchronous API (1.x and 2.x); context-based, no global state** — matches the
   PKCS#11 consumer; state layout must allow adding a per-context lock
   later without redesign (mirrors HEM-GEN-5).
@@ -174,7 +187,12 @@ the context.
   environment variables.
 - **Dangerous operations ship API-complete but test-gated** — reboot and
   firmware-upgrade functions exist and have tests, but those tests run
-  only on explicit opt-in, never by default, never in CI (goal.txt).
+  only on explicit opt-in, never by default (goal.txt: potentially
+  dangerous tests — flashing, rebooting — are never run automatically).
+  In CI they run only in the live job, against the module that job created
+  (user decision 2026-11-29 — the job runs `disruptive` too): goal.txt
+  protects a real device, and the job's module is created and discarded by
+  the job, which itself starts only on a dispatch or a `v*` tag push.
 
 ## 2. Context & constraints
 
@@ -509,7 +527,8 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
   cache expiry logic, error mapping. Run on every build, both platforms.
 - **Integration** (label `integration`): a real HEM; enabled only when
   `EHEM_TEST_URL` (+ `EHEM_TEST_PASSPHRASE`) is set — otherwise skipped,
-  so CI without a device stays green. The test device is
+  so every run without a module stays green; in CI only the live job sets
+  it, to the module that job started (REQ-TEST-002 rev 2). The test device is
   disposable (user decision 2026-07-15): tests may create/delete any key
   **except** the protected set (device TLS material, paired
   authenticators); test keys still use a reserved label prefix
@@ -527,8 +546,21 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
     (REQ-TEST-009, optional `EHEM_TEST_HOSTNAME`).
   - *Serialisation:* the live tests sweep and create `EHEMTEST` keys, so
     two suites must never run against one module at the same time (a lock
-    around every live run on the development host; CI sharing is a phase 6
-    question, §11).
+    around every live run on the development host). CI never shares a
+    module: each live CI job starts its own (below).
+  - *CI* (user decisions 2026-11-29, REQ-BUILD-012; §11 M14 phase 6): one
+    job, `live` in `.github/workflows/ci.yml`, on Linux (gcc, wolfSSL),
+    matrix policy 0x0 / 0x7, only on `workflow_dispatch` and `v*` tag
+    pushes. Each leg builds and starts hem-playground at a pinned commit on
+    the runner's loopback interface (Docker Compose, Caddy's local CA as
+    `EHEM_TEST_CACERT`), initialises the fresh module with a passphrase
+    generated in the job (no repository secret; the init's check-in goes to
+    `api.encedo.com`), runs `integration`, then `disruptive`, then
+    `disposable` against it, uploads the ctest logs only after checking
+    they carry no passphrase, and removes the module. Every cloud-contacting
+    test runs there (decision 2). Ordinary pushes and pull requests run
+    `unit` only; the Windows legs never run a live label (the playground is
+    Linux containers). Live tests carry a CTest `TIMEOUT` of 300 s.
   - *Harness sharing:* encedo-hem-tool's live suites include the gate and
     key-hygiene helpers (`tests/support/integration_env.h`,
     `ehem_test_keys.h`) from their SDK submodule, so a change there is a
@@ -539,19 +571,35 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
   broker registration, the key-generation matrix (kept until the physical
   1.3.1 device has run it) and the key-storage reclaim (a reboot); a
   firmware upgrade would belong here too. Device wipe and initialisation
-  are attended-only (below). Run deliberately, attended, against a device
-  you own; never in unattended CI. Excluded from the default CTest run and
-  from CI unconditionally; requires both the label opt-in and
-  `EHEM_ALLOW_DISRUPTIVE=1`. Never automatic (goal.txt).
-- **Attended-only** (user decision 2026-10-07, M10): device
-  initialisation and device wipe — the bindings, and encedo-hem-tool's
-  commands over them — have **no live CTest at all**, not even under the
-  `disruptive` label. They are verified by attended runs whose outcome
-  is recorded as evidence in the owning REQ and step; their offline
-  fake-transport unit tests still apply.
+  are not in this label (below). Run deliberately, attended, against a
+  device you own; in CI only by the live job, against the module that job
+  created (user decision 2026-11-29). Excluded from the default CTest run;
+  requires both the label opt-in and `EHEM_ALLOW_DISRUPTIVE=1`. Never
+  started automatically against a real device (goal.txt).
+- **Disposable-module class** (label `disposable`, `tests/disposable/`;
+  user decision 2026-11-29, REQ-TEST-010 — not to be confused with the
+  disposable device policy above, which is about keys): live tests of
+  device initialisation and device wipe (classic and factory) on a module
+  the run itself created — wipe, the uninitialised-device probes,
+  check-in, re-initialisation with the same policy, verification. Each
+  test passes a guard before its first request: `EHEM_TEST_DISPOSABLE`
+  exactly `1` **and** the host of `EHEM_TEST_URL`, parsed with libcurl's
+  `curl_url`, a loopback host (`127.0.0.1`, `[::1]`, `localhost`, a name
+  ending in `.localhost`) — otherwise it skips. The firmware string cannot
+  serve as the guard: the hosted virtual HEM reports `-sim` too; after the
+  guard the tests still require a `-sim` firmware, which keeps out a
+  physical device forwarded to a loopback port (defence in depth). The CI
+  init helper uses the same checks. In CI the label runs last in the live
+  job, because it wipes the module.
+- **Attended-only** (user decision 2026-10-07, M10; narrowed 2026-11-29):
+  device initialisation and device wipe against a **hosted or physical
+  module** — the bindings, and encedo-hem-tool's commands over them — have
+  **no live CTest at all**, whatever the label. They are verified by
+  attended runs whose outcome is recorded as evidence in the owning REQ and
+  step (REQ-TEST-007); their offline fake-transport unit tests still apply.
 - Every protocol binding lands together with at least one unit test and,
   where the device supports it non-destructively, one integration test
-  (attended-only bindings: the unit test only).
+  (init and wipe: the unit test, plus the disposable-class tests).
 - **Test support as a target** (M13, REQ-BUILD-011): `tests/support/` is the
   library `ehem_test_support`, alias `ehem::test-support` — the fake
   transport, the simulated authenticator, `crypto_ref` (optional), the
@@ -1378,7 +1426,9 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
   - **Phase 6 — a virtual HEM in GitHub CI:** the live suite runs in CI
     against a virtual HEM (REQ-TEST-002 and REQ-BUILD-002 are revised).
     Simultaneous CI runs must not share one module unprotected (the test
-    setups sweep `EHEMTEST` keys). Two shapes:
+    setups sweep `EHEMTEST` keys). Two shapes were on the table
+    (**decided 2026-11-29: the first; the pool is not needed** — the
+    decision record below):
     - *an experiment first, before the release candidate:* hem-playground
       self-hosted inside the job (Docker Compose, a fresh seeded module
       per run) — tried on the dev host, then in a CI job. It needs no
@@ -1390,9 +1440,11 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
       labels, an `exclusive` test label, a manifest of modules and their
       init profiles, a slot per run) is left for later (user decision
       2026-11-26) and decided after the experiment.
-    - *Experiment record (STEP-M14-280, 2026-11-27) — **DRAFT, AWAITING
-      THE USER'S DECISION.** Nothing below is decided; STEP-M14-290 and
-      the REQ revisions are written only after the user chooses.*
+    - *Decision record (experiment STEP-M14-280, 2026-11-27; decided by the
+      user 2026-11-29 — the four STEP-M14-290 questions, then the §6.2
+      impact report approved with "OK"; the decisions are quoted in
+      workplan/todo/STEP-M14-290-ci-virtual-hem.md, "User decisions
+      2026-11-29").*
       - **Measured on the dev host** (details and the per-binary results:
         docs/FW-1.3.1-DIFFERENCES.md, "Run 2026-11-27 (STEP-M14-280 …)").
         hem-playground f475f49 in Docker Compose — `app` (node:24-alpine
@@ -1425,10 +1477,14 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
         "tampered" HS256 tag changes only the padding bits of its last
         base64url character about one run in 16; fixed by STEP-M14-285),
         not the module. About 10 min per policy; no passphrase in the ctest logs.
+        Re-run at development d40cb3d (2026-11-28/29, a fresh local module
+        per policy): policy 0x0 integration 29 / 29 + disruptive 4 / 4,
+        policy 0x7 29 / 29 + 4 / 4, about 12.5 min per policy job, no
+        passphrase in the ctest logs.
       - **Init / wipe automatable:** through the attended driver on the
         local module: check-in + init + verify 10 s; classic or factory
-        wipe → check-in → init → verify 14 s; no human step — only
-        REQ-TEST-007 keeps them attended.
+        wipe → check-in → init → verify 14 s; no human step — until
+        2026-11-29 only REQ-TEST-007 kept them attended.
       - **Suite, same commit:** local (policy `[]`) 24 pass / 2 fail in
         503 s (23 / 3 before the attestation pair); hosted (policy 0x7)
         24 / 2 in 756 s — the same two SDK failures (STEP-M14-070 / -180)
@@ -1437,84 +1493,104 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
         the hint and its place in the check order; `/pubkey` and
         `return_pubkey` ignored). Disruptive on the local module 4 / 4 in
         75 s.
-      - **CI prototype:** not part of the experiment — the user, 2026-11-27:
-        the experiment first, the CI usage planned after it (STEP-M14-290).
-        The lead's prototype (`workflow_dispatch`, policy 0x0 / 0x7, a fresh
-        module and an in-job init per job, no repository secret) and its
-        local replay stay in the scratch space as input for STEP-M14-290;
-        nothing was pushed.
-      - **Recommendation (draft):** *self-hosted module per job* for CI
-        (Linux only): no pool, no lock, no secret, both policy branches,
-        and init / wipe become automatable on a module nobody else uses;
-        the **hosted module stays** the developers' target
+      - **CI prototype — input to STEP-M14-290:** not part of the
+        experiment (the user, 2026-11-27: the experiment first, the CI
+        usage planned after it). The lead's prototype
+        (`playground-experiment.yml`: `workflow_dispatch`, policy 0x0 /
+        0x7, a fresh module and an in-job init per job, no repository
+        secret), its init helper (`playground_init.c`, an exact
+        loopback-URL allow-list) and its local replay (`replay.sh`) stay in
+        the scratch space as STEP-M14-290's starting point; nothing was
+        pushed.
+      - **Decided 2026-11-29 (user):** *a self-hosted module per job* for
+        CI, Linux only (decision 1): no pool, no lock, no secret, both
+        policy branches, and init / wipe testable on a module nobody else
+        uses; the **hosted module stays** the developers' target
         (`./dev test it --virtual`) and the reference for the difference
-        log; a **pool** of hosted modules is not needed for CI and stays
-        deferred (only if the GitHub job proves unworkable — Docker Hub
-        or `api.encedo.com` limits). Optionally a `./dev playground
-        up|down` per developer / agent worktree, which also ends the
-        `hem.lock` contention between parallel steps (phases of this step
-        waited up to 13 min behind another step's suites).
+        log; **no pool**. `./dev playground up|down` per developer / agent
+        worktree (it would also end the `hem.lock` contention between
+        parallel steps — phases of STEP-M14-280 waited up to 13 min behind
+        another step's suites) and a pool of hosted modules are
+        BACKLOG.md candidates, not STEP-M14-290 scope.
+        - *The detail (user, 2026-11-29, approving STEP-M14-290's detail):*
+          the live job runs on `ubuntu-latest`, like the `unit` legs; the
+          disposable-module guard also refuses when a proxy variable is
+          set and `NO_PROXY` does not cover the host (REQ-TEST-010);
+          release.yml does not wait for the live job — the RC gate
+          (STEP-M14-300) and the release gate (STEP-M14-320) require the
+          tag's `live` legs green; REQ-SYS-022 rev 3 (the factory wipe gets
+          a disposable-class test) approved with the detail.
         - *Concurrency:* a module per job needs no locking; a shared module
-          keeps the cross-process `hem.lock` and is never used by CI; a
-          pool, if ever, needs `RESOURCE_LOCK` per module and
-          run-namespaced labels.
+          keeps the cross-process `hem.lock` and is never used by CI. In
+          the workflow, a later push to a branch must not cancel a
+          dispatched run on it (REQ-BUILD-012); the mechanism — ci.yml's
+          workflow-level concurrency group gaining the event name — is
+          STEP-M14-290's choice, not a user decision.
         - *Secrets:* none — the passphrase, mnemonic and playground keys
           are generated in the job and die with the runner; the hosted
           module's passphrase never goes to CI (fork pull requests).
-        - *Labels:* `integration` on both policy legs; `disruptive` — its
-          four binaries `test_storage_live`, `test_notify_register_live`
-          (the one that leaves state at `api.encedo.com`, a broker
-          registration), `test_defrag_start_live` (its accepted 202
-          restarts the module; with `trusted_ts` on the next login needs
-          the SDK's recovery check-in) and `test_keygen_matrix_live` —
-          allowed against the job's own disposable module; never against a
-          hosted or physical module. A reboot before every binary
-          (`EHEM_TEST_REBOOT_EACH=1`, `./dev test it --reboot-each`; not a
-          label member) would be a separate CI item, if wanted.
-        - *`api.encedo.com`:* each job makes the init's check-in plus
-          `test_checkin_live` and `test_notify_session_live` (and with
-          `disruptive` `test_notify_register_live` and the recovery
-          check-in after `test_defrag_start_live`'s restart) — Encedo
-          should agree to CI traffic from GitHub's addresses; a switch
-          that skips the cloud-contacting tests is an option; the init's
-          check-in cannot be avoided (or a pre-seeded
-          module snapshot, or an upstream "clock at boot" option of the
-          playground for local use — both depend on hem-playground).
+        - *Labels:* `integration`, then `disruptive`, then `disposable`
+          on both policy legs. `disruptive` — its four binaries
+          `test_storage_live`, `test_notify_register_live` (the one that
+          leaves state at `api.encedo.com`, a broker registration),
+          `test_defrag_start_live` (its accepted 202 restarts the module;
+          with `trusted_ts` on the next login needs the SDK's recovery
+          check-in) and `test_keygen_matrix_live` — runs against the job's
+          own module only, never against a hosted or physical one.
+          `disposable` (REQ-TEST-010, decision 3) runs last: its tests wipe
+          the module (classic and factory), probe it uninitialised, check
+          in, re-initialise it with the leg's policy and verify. A reboot
+          before every binary (`EHEM_TEST_REBOOT_EACH=1`) is not part of the
+          job.
+        - *`api.encedo.com`* (decision 2: all of it): each leg makes the
+          init's check-in, `test_checkin_live`, `test_notify_session_live`,
+          the disruptive `test_notify_register_live`, the recovery check-in
+          after `test_defrag_start_live`'s restart and the check-in after
+          each disposable wipe; no switch skips the cloud-contacting tests.
+          The init's check-in cannot be avoided (short of a pre-seeded
+          module snapshot or an upstream "clock at boot" option of the
+          playground — both depend on hem-playground).
         - *Timeouts:* the slowest binary took 101 s hosted / 72 s local
           (`test_derive_live`); a per-test CTest `TIMEOUT` of 300 s for the
-          live labels (CTest's default is 1500 s) and a 30-45 min job.
+          `integration`, `disruptive` and `disposable` labels (CTest's
+          default is 1500 s) and a 30-45 min job.
+        - *Trigger* (decision 4): `workflow_dispatch` and `v*` tag pushes
+          (release candidates and releases); ordinary pushes and pull
+          requests stay `unit` only.
         - *Windows legs:* no live tests — the playground is Linux
           containers, which GitHub's Windows runners do not run; Windows
           stays `unit` only.
-      - **Proposed STEP-M14-290 scope (draft):** a `live` job in `ci.yml`
-        (Linux, gcc / wolfSSL, matrix policy 0x0 / 0x7) shaped by the
-        prototype's dispatch results; the in-job init helper committed
-        with its guards — the loopback URL is the one that keeps it off
-        the hosted module (which also reports a `-sim` firmware; the
-        `-sim` check only excludes a physical device), so the committed
-        guard parses the URL with a real URL parser (libcurl's `curl_url`,
-        `CURLUPART_HOST`) instead of the prototype's exact allow-list, and
-        is unit-tested with the userinfo / query / fragment / `[::1]`
-        cases; CTest `TIMEOUT` for the live labels; the REQ revisions
-        below, ARCHITECTURE §9 and tests/README;
-        optionally `./dev playground` and the cloud-test switch. Not in
-        scope: the hosted pool.
-      - **Proposed revisions (draft, §6.2 each):** REQ-TEST-002 — the
-        statement stays (skip when `EHEM_TEST_URL` is unset); the rationale
-        and a criterion change: CI sets `EHEM_TEST_URL` only in the
-        playground job, to a module that job created. REQ-BUILD-002 — CI
-        also runs the `integration` label on Linux against a hem-playground
-        module started in the job (both policies, no repository secret);
-        its last criterion becomes "`integration` / `disruptive` run in CI
-        only against the job's own module, never a hosted or physical
-        one". REQ-TEST-007 — either (a) unchanged: the in-job init is
-        fixture setup, not a test of `ehem_device_init`, and no wipe runs
-        in CI; or (b) a new class: live init / wipe tests allowed only
-        against a disposable module the run itself created (a parsed
-        loopback host — `-sim` firmware alone does not tell a local from a
-        hosted module —, an explicit opt-in variable), attended-only
-        kept for hosted and physical modules. REQ-BUILD-004 — `./dev
-        playground up|down`, if chosen.
+      - **Decided STEP-M14-290 scope (2026-11-29):** the `live` job in
+        `ci.yml` (Linux, gcc / wolfSSL, matrix policy 0x0 / 0x7) on dispatch
+        and `v*` tags (REQ-BUILD-012); the in-job init helper committed with
+        the REQ-TEST-010 guard — the loopback host is what keeps it off the
+        hosted module (which also reports a `-sim` firmware; the `-sim`
+        check only excludes a physical device), so the guard takes the host
+        from libcurl's URL parser (`curl_url`, `CURLUPART_HOST`) instead of
+        the prototype's exact allow-list, unit-tested with the userinfo /
+        query / fragment / `[::1]` / uppercase / trailing-dot cases; the
+        disposable tests; CTest `TIMEOUT` 300 s for the live labels; the
+        offline ci.yml check REQ-BUILD-002 claimed but never had;
+        tests/README. The lead commits on a branch; the user pushes and
+        dispatches; that run is the CI evidence for STEP-M14-300. Not in
+        scope: the hosted pool, `./dev playground`, a cloud-test switch.
+      - **Revisions applied 2026-11-29 (§6.2, approved):** REQ-TEST-002
+        rev 2 — the statement stays (skip when `EHEM_TEST_URL` is unset);
+        the rationale and a criterion change: in CI only the live job sets
+        `EHEM_TEST_URL`, to a module that job created. REQ-BUILD-002 rev 2
+        — its last criterion becomes "`integration` / `disruptive` (and
+        `disposable`) run in CI only in the live job, against the job's own
+        module; every other job runs `-L unit` only", backed by an offline
+        check of ci.yml that STEP-M14-290 adds. REQ-TEST-007 rev 3 — option
+        (b) (decision 3): live init / wipe tests are allowed only in the
+        disposable class, against a module the run itself created;
+        attended-only stays for hosted and physical modules. New:
+        REQ-TEST-010 (the disposable-module guard) and REQ-BUILD-012 (the
+        live CI job), both approved. The three revised REQs are
+        `needs-reverify` until STEP-M14-290 is done; REQ-AUTH-011,
+        REQ-SYS-014 and REQ-SYS-022 keep their attended-run criteria (the
+        disposable tests add CI evidence, no status change). No done step is
+        reopened.
   - **Phase 7 — release candidate:** gate step — unit and live suites
     green on the virtual HEM, in CI; `v2.0.0-rc1` through the release
     workflow.

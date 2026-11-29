@@ -1,11 +1,11 @@
 ---
 id: STEP-M14-290
-title: "Virtual HEM in GitHub CI — PLACEHOLDER: detailed (with the REQ-TEST-002 / REQ-BUILD-002 revisions) after STEP-M14-280"
+title: "Virtual HEM in GitHub CI — a live job in ci.yml (Linux, gcc / wolfSSL, policy 0x0 / 0x7) on a fresh hem-playground module per leg, on workflow_dispatch and v* tags; the disposable-module guard, the in-job init helper and the disposable init / wipe tests; the offline ci.yml check; CTest TIMEOUT 300 s for the live labels"
 milestone: M14
-implements: []
+implements: ["REQ-TEST-002", "REQ-BUILD-002", "REQ-TEST-007", "REQ-TEST-010", "REQ-BUILD-012"]
 traces:
   architecture: ["ARCHITECTURE.md#9-testing-policy", "ARCHITECTURE.md#11-milestones"]
-depends_on: ["STEP-M14-280"]
+depends_on: ["STEP-M14-280", "STEP-M14-270"]
 evidence:
   commits: []
   tests: []
@@ -14,43 +14,27 @@ reopened: []
 cancelled: null
 ---
 
-**Goal:** defined after STEP-M14-280. The intent (ARCHITECTURE §11 M14
-phase 6): the live suite runs in GitHub CI against a virtual HEM, so that the
-release candidate (STEP-M14-300) is proven green there as well as locally;
-simultaneous CI runs never share one module unprotected.
+**Goal:** GitHub CI runs the SDK's live suite against a virtual HEM that the
+job itself creates (ARCHITECTURE §11 M14 phase 6, decided 2026-11-29). A job
+`live` in `.github/workflows/ci.yml` — Linux, gcc / wolfSSL, one leg per
+device policy 0x0 and 0x7, only on `workflow_dispatch` and `v*` tag pushes —
+starts a fresh hem-playground module on the runner's loopback interface,
+initialises it with a passphrase generated in the job, runs the
+`integration`, `disruptive` and `disposable` labels against it, uploads only
+the ctest logs after a passphrase-leak check, and removes the module
+(REQ-BUILD-012). Device init and wipe have live tests of the new disposable
+class (`tests/disposable/`, label `disposable`), which, like the init helper,
+pass the REQ-TEST-010 guard (`EHEM_TEST_DISPOSABLE=1` and a loopback host
+parsed with libcurl's `curl_url`) before any request (REQ-TEST-007 rev 3).
+An offline check of ci.yml, run as a `unit` CTest on every leg, proves that
+only the live job runs live labels or sets `EHEM_TEST_URL` (REQ-BUILD-002
+rev 2, REQ-TEST-002 rev 2). Every live test carries a CTest `TIMEOUT` of
+300 s. The lead commits on a branch; the user pushes it and dispatches the
+workflow; that run is the CI evidence STEP-M14-300 cites.
 
-**Notes:** placeholder (`implements: []` until detailed — the user decided on
-2026-11-26 that CI usage of a virtual HEM, and with it the REQ-TEST-002 /
-REQ-BUILD-002 revisions, is planned after the hem-playground experiment).
-What has to be decided, from STEP-M14-280's findings, before this step gets
-its Goal, Notes, `implements` and Definition of done:
-- **Shape** — a fresh self-hosted hem-playground module per job (no pool,
-  no locking; build time per job, the `.env` it needs, the module's clock), a
-  pool of hosted modules provided by the user (no wipe by API yet; run-
-  namespaced `EHEMTEST` labels, an `exclusive` label for rebooting /
-  capacity-heavy tests, a manifest of modules and their init profiles, a slot
-  per run), or both.
-- **Concurrency and locking** — CTest `RESOURCE_LOCK` / `RUN_SERIAL` on every
-  live test, a cross-process lock for shared modules, a workflow
-  `concurrency` group per module, per-test timeouts (CTest's default is 1500 s).
-- **Secrets** — the passphrase (and any hem-playground `.env` values) as
-  GitHub secrets; fork pull requests get none (the job skips, not fails);
-  artifacts limited to ctest logs (no wire logs, no device config bodies).
-- **Label set** — `integration` only, or `disruptive` too on a disposable
-  module; whether init / wipe become CI-testable there (a REQ-TEST-007
-  revision, user decision); `test_notify_session_live` and its api.encedo.com
-  contact (REQ-TEST-006 allows that read-only broker probe under
-  `integration`; whether a CI job may reach the cloud broker is open);
-  `EHEM_TEST_REPEAT` for CI; the
-  firmware gate (REQ-TEST-008) in CI.
-- **REQ revisions** — REQ-TEST-002 (the "CI never sets EHEM_TEST_URL"
-  rationale; a virtual-HEM target in CI) and REQ-BUILD-002 (the
-  "integration never runs in CI" criterion; the missing YAML check), through
-  §6.2; possibly REQ-BUILD-004 (`./dev playground up|down`) and REQ-TEST-003
-  (run-namespaced labels, pool shape only).
-- **Workflow** — a new job in `.github/workflows/ci.yml` (Linux only,
-  expected) or its own workflow; the ci.yml header comment (:16-18) and
-  tests/README.md updated; how the RC gate (STEP-M14-300) records its run id.
+**Notes:**
+
+*Provenance* (kept from the placeholder):
 
 - **Input from STEP-M14-280** (moved here by the user, 2026-11-27): the
   lead's CI prototype in the scratch space — `playground-experiment.yml`
@@ -83,9 +67,597 @@ its Goal, Notes, `implements` and Definition of done:
   - Next: the §6.2 impact analysis of the REQ / ARCHITECTURE changes these
     decisions need, the user's approval of it, then this step's detail.
 
-*Size:* ? (decided with the detail).
+- **Approved 2026-11-29:** the user approved the §6.2 impact report of these
+  decisions with "OK", as written. Applied the same day, before this step
+  starts (not this step's work, listed so the step builds on it): REQ-TEST-002
+  rev 2 and REQ-BUILD-002 rev 2 (statements unchanged; criteria and
+  rationale), REQ-TEST-007 rev 3 (meaning change: the disposable class), new
+  REQ-TEST-010 and REQ-BUILD-012 (approved); ARCHITECTURE.md §1 (the CI rule,
+  the `disposable` label, the dangerous-operations bullet), §9 (the CI
+  sub-bullet, the disruptive bullet, the "Disposable-module class" and the
+  narrowed "Attended-only" bullets) and §11 M14 phase 6 (the experiment
+  record became the decision record); BACKLOG.md "Candidates" (`./dev
+  playground up|down`, a pool of hosted modules). The three revised REQs are
+  `needs-reverify` until this step is done. The lead regenerates
+  requirements/TRACE.md.
+
+- **The detail approved 2026-11-29** (the user's answers to four questions
+  on this Goal / Notes / DoD, asked after the review of these edits):
+  - "Approve both (Recommended)" — this detail, the bullets and criteria of
+    REQ-TEST-010 and REQ-BUILD-012, and the §6.2 addendum for REQ-SYS-022
+    (rev 3, applied by the lead before the step starts: the attended-only
+    bullet narrowed to "no live CTest except the disposable class; attended
+    on hosted and physical modules", implemented → needs-reverify);
+    REQ-SYS-014 (rev 5) and REQ-AUTH-011 (rev 6) got a dated rationale-only
+    note instead of an edit of their revision history.
+  - "Guard refuses on proxy (Recommended)" — the guard refuses when a proxy
+    variable is set and `NO_PROXY` does not cover the host (REQ-TEST-010,
+    the "Proxies" bullet; Notes 1).
+  - "ubuntu-latest" — the `live` job runs on `ubuntu-latest`, like the
+    `unit` legs (Notes 5, 6).
+  - "RC gate checks it (Recommended)" — release.yml stays unchanged; the RC
+    gate (STEP-M14-300) and the release gate (STEP-M14-320) require the
+    tag's `live` legs green before the candidate / release is declared good
+    (Notes 10).
+
+*Files* — new: `tests/support/disposable_env.h` (the guard),
+`tests/unit/test_disposable_guard.c`, `tests/unit/check_ci_workflow.cmake`,
+`tests/disposable/CMakeLists.txt`, `tests/disposable/disposable_init.h` (the
+init routine shared by the helper and the tests),
+`tests/disposable/playground_init.c` (the helper),
+`tests/disposable/test_wipe_classic_disposable.c`,
+`tests/disposable/test_wipe_factory_disposable.c` (names may change; keep
+"disposable" in them). Changed: `.github/workflows/ci.yml`,
+`tests/CMakeLists.txt` (also the `EHEM_LIVE_TEST_TIMEOUT` cache variable,
+Notes 4), `tests/unit/CMakeLists.txt`,
+`tests/integration/CMakeLists.txt`, `tests/disruptive/CMakeLists.txt`,
+`tests/README.md`, the attended-only texts listed in Notes 7 (README.md,
+docs/COVERAGE.md, docs/API-GUIDE.md, two comments in `include/`, one in
+`tests/integration/test_random_live.c`), ARCHITECTURE.md TLDR (record-only,
+below). Not changed: `release.yml`, `src/`, the API in `include/` (comment
+lines only — no SDK behaviour change; the `docs_coverage` gate is
+unaffected), `./dev` (REQ-BUILD-004; `./dev playground` is a BACKLOG
+candidate).
+
+*1. The guard (REQ-TEST-010)* — `tests/support/disposable_env.h`,
+header-only (`static inline`, `-std=c99`, the `EHEM_WARNING_FLAGS`),
+including the public SDK headers, `integration_env.h` and `<curl/curl.h>`;
+binaries that include it link `CURL::libcurl`. Not in `integration_env.h`:
+encedo-hem-tool's live suites include that header from the SDK submodule and
+would then need libcurl headers and a libcurl link for nothing.
+`tests_backend_free` stays green (no wolfSSL / OpenSSL header).
+- `const char *ehem_test_disposable_refusal(const char *url, const char
+  *opt_in)` — pure: NULL when the run may proceed, else a static reason
+  ("EHEM_TEST_DISPOSABLE is not exactly 1", "EHEM_TEST_URL does not parse",
+  "the host of EHEM_TEST_URL is not a loopback host"). `curl_url()` +
+  `curl_url_set(CURLUPART_URL, url, 0)` + `curl_url_get(CURLUPART_HOST)`,
+  then REQ-TEST-010's host rule: ASCII case-insensitive `127.0.0.1`,
+  `[::1]`, `localhost`, or longer than `.localhost` and ending with it;
+  everything else refused. `curl_url` makes no request.
+- `const char *ehem_test_proxy_refusal(const char *host, const char
+  *const vars[8])` — pure (the user's decision 2026-11-29, REQ-TEST-010
+  "Proxies"): `vars` are the values of `http_proxy`, `HTTP_PROXY`,
+  `https_proxy`, `HTTPS_PROXY`, `ALL_PROXY`, `all_proxy`, `NO_PROXY`,
+  `no_proxy` (NULL = unset); NULL when none of the six proxy values is
+  non-empty or `NO_PROXY` / `no_proxy` covers `host` by REQ-TEST-010's rule,
+  else "a proxy variable applies to the host of EHEM_TEST_URL". The wrapper
+  `ehem_require_disposable` (below) and the helper fill `vars` with
+  `getenv` and call it right after the host check.
+- `int ehem_test_fw_is_sim(const char *fwv)` — pure: 1 when `fwv` ends in
+  `-sim` and has something before it, else 0 (NULL included).
+- `const char *ehem_test_disposable_sim_refusal(int *read_failed)` — the
+  defence in depth after the guard (REQ-TEST-010, "Why not the firmware
+  string"): one `ehem_system_version` without a token on a context with
+  `ehem_test_options()` and `no_auto_checkin` (the shape of
+  `ehem_test_require_firmware`, which keeps no `fwv` to reuse); NULL when
+  `ehem_test_fw_is_sim(fwv)`, else a static reason ("the target's firmware
+  is not a -sim build", or, with `*read_failed` set, "the version read
+  failed"). Not switched off by `EHEM_TEST_ANY_FIRMWARE`. It keeps out a
+  physical device forwarded to a loopback port (plain `http://` through
+  the forward avoids the TLS name check, and a wipe works over HTTP,
+  system.h:589-594); a hosted module forwarded that way is `-sim` too and
+  is kept out by the opt-in alone.
+- `void ehem_require_disposable(void)` — for tests: reads
+  `EHEM_TEST_URL` / `EHEM_TEST_DISPOSABLE`; on a guard refusal prints
+  `[disposable-guard] skipped: <reason>` on stderr and exits 77 (no
+  request); then the `-sim` check — not `-sim` → the same skip line and
+  exit 77, a failed read → exit 1 (the configured target is unusable, as
+  the firmware gate); then `ehem_require_test_url()` (the REQ-TEST-002
+  skip, the REQ-TEST-008 firmware gate). The helper calls the same two
+  functions itself (Notes 2) and exits 2 on a refusal, 1 on a failed read,
+  so tests and helper cannot drift.
+- Unit test `tests/unit/test_disposable_guard.c` (`ehem_add_unit_test`, plus
+  `CURL::libcurl`): the accept / refuse vectors and the pinned libcurl facts
+  of REQ-TEST-010's first criterion, plus `ehem_test_fw_is_sim` (`1.3.2-sim`
+  and `1.3.1-sim` yes; `1.3.1`, `1.3.1-simx`, `-sim`, `""`, NULL no);
+  `verifies: REQ-TEST-010`. It runs on
+  every CI leg, so a libcurl parser change (ubuntu-latest's and MSYS2's
+  libcurl are newer than the dev host's 8.5.0) turns the leg red.
+- libcurl 8.5.0 behaviour (dev host, Ubuntu 24.04, scratch probe
+  2026-11-29 — step-m14-290-detail/urlprobe.c in the session scratchpad):
+  `[::1]` comes back bracketed and `[0:0:0:0:0:0:0:1]` as `[::1]`;
+  userinfo is split off (`https://localhost:x@evil/` → `evil`,
+  `https://[::1]@evil/` → `evil`); `?` / `#` end the authority
+  (`https://evil?.localhost` → `evil`); case and a trailing dot are kept
+  (`LOCALHOST`, `localhost.`); `127.1`, `0x7f.0.0.1`, `2130706433` and
+  `127.0.0.01` become `127.0.0.1`; `%6cocalhost` is decoded to `localhost`;
+  a zone id is split off (`[fe80::1%25eth0]` → host `[fe80::1]`); a
+  backslash or `%2f` in the host is `CURLUE_BAD_HOSTNAME`; `.localhost` and
+  `a..localhost` parse (the rule refuses the first, accepts the second —
+  still under `.localhost`); port 65536 is refused, port 0 parses.
+
+*2. The init routine and the helper (REQ-BUILD-012)* —
+- `tests/disposable/disposable_init.h` (`static inline`, public API):
+  generate a master mnemonic (`ehem_mnemonic_generate`), derive the master
+  secret, free / scrub the words, fill `ehem_init_params` (the given
+  passphrase, policy, user, email, hostname — the parsed host of
+  `EHEM_TEST_URL` for a first init —, `ip` 192.168.7.1/24, `storage_mode`
+  81, `storage_disk0size` 8388608 sectors, as the prototype and the hosted
+  module), `ehem_device_init`, scrub the secret on every path, then wait
+  until `ehem_system_status` reports `format` done (bounded 120 s, paced by
+  `request_pace_ms` like `integration_env.h`'s reboot wait — no sleep
+  primitive, so it builds on every leg incl. MinGW). The mnemonic is never
+  printed or written: nobody needs the master persona of a module that dies
+  with the job.
+- `tests/disposable/playground_init.c` → executable `playground_init`,
+  built with the tests on every leg, not a CTest (like `tests/release`'s
+  `tls-probe`). From the scratch prototype (step-m14-280/ci/playground_init.c)
+  with these changes: the target is `EHEM_TEST_URL` with `EHEM_TEST_CACERT`
+  (the variables the tests use) and the passphrase `EHEM_TEST_PASSPHRASE`;
+  the policy is `--policy <n>` (base 0; any bit outside the `EHEM_POLICY_*`
+  set → exit 2); the exact allow-list is replaced by the REQ-TEST-010 guard
+  (`EHEM_TEST_DISPOSABLE` must be `1`); the prototype's `-sim` check
+  (defence in depth against a physical device behind a loopback forward)
+  becomes `ehem_test_disposable_sim_refusal()` of Notes 1, the function
+  the tests call, and the version read also requires a 1.3.x `fwv`
+  (`ehem_test_fw_is_13x`); an already initialised module → exit 1 "not a fresh module", no
+  init (the prototype left a seeded module alone and exited 0); RTC unset →
+  `ehem_system_checkin` first; then the shared init routine; then a login and
+  `ehem_system_config` — policy read back equal to `--policy`, else exit 1.
+  Exit 0 done, 1 failure, 2 usage or refused target; one `atexit` cleanup
+  scrubs the passphrase copy and the master secret on every exit path;
+  output: findings only (no passphrase, mnemonic or token). The prototype's
+  `cc … -lencedo-hem` line in the workflow goes: CMake builds the helper.
+
+*3. The disposable tests (REQ-TEST-007 rev 3, REQ-TEST-010)* —
+`tests/disposable/CMakeLists.txt`, added by `tests/CMakeLists.txt` after
+`disruptive`; each declared like an integration test (public API on the
+shared SDK — the static one when `EHEM_BUILD_SHARED=OFF` —, cmocka,
+`CURL::libcurl` for the guard) with `LABELS disposable`,
+`SKIP_RETURN_CODE 77`, `TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT}` and
+`RUN_SERIAL TRUE`. Both run the same sequence, one with
+`EHEM_WIPE_CLASSIC`, one with `EHEM_WIPE_FACTORY`, and leave the module
+initialised with the leg's passphrase and policy, so their order does not
+matter as long as they never overlap — `RUN_SERIAL` keeps each of them from
+running beside any other test under `ctest -j` / `CTEST_PARALLEL_LEVEL`
+(CTest keeps declaration order only in a serial run; nothing in the tree
+sets `RUN_SERIAL` or `RESOURCE_LOCK` today). Both must run after every
+other label: the job guarantees that with separate `ctest -L` steps
+(Notes 5); a serial plain `ctest` (./dev, the job) runs them last by
+declaration order; under `-j` that order is not guaranteed — tests/README
+says so:
+1. `ehem_require_disposable()` (Notes 1: the guard — no request before
+   it —, the `-sim` check, `ehem_require_test_url()`); then
+   `EHEM_TEST_PASSPHRASE` required (unset → 77 with the reason);
+2. preflight: login, `ehem_system_config` → policy, user, email, hostname
+   kept in memory (the leg's personalisation);
+3. `ehem_system_wipeout(ctx, mode)` → `EHEM_OK` (REQ-SYS-014 /
+   REQ-SYS-022);
+4. wait until `ehem_system_status` reports `inited` false (bounded, paced);
+   the factory test also reads the status over `http://<same host>` and
+   prints the `https` member (the playground reported `https: false` until
+   the re-init on 2026-11-27) — printed, not asserted: a PPA has no HTTPS
+   then, the playground's Caddy keeps serving it;
+5. uninitialised-device probes, each on a context that never logged in:
+   `ehem_random(32)` twice → `EHEM_OK`, the draws differ (REQ-OPS-010);
+   `ehem_hpke_seal` to a `pubkey` recipient (`DHKEM-X25519`, a fixed valid
+   public key such as RFC 9180 A.1's pkRm) → `EHEM_ERR_STATE` / 409, the
+   OAS rule that an uninitialised device answers 409 before it looks at the
+   token (REQ-OPS-015) — if the playground answers otherwise, that is a
+   docs/FW-1.3.1-DIFFERENCES.md row and the test prints a note naming it
+   instead of failing (the `attestation_or_skip` pattern), not an SDK
+   change; `ehem_device_init` before the check-in → `EHEM_ERR_DEVICE` / 403
+   with "device RTC not set - run a check-in first" (REQ-AUTH-011; the wiped
+   playground module has its RTC unset — observed 2026-11-27);
+6. `ehem_system_checkin` → `EHEM_OK` (`api.encedo.com`; REQ-SYS-003);
+7. re-init through `disposable_init.h` with the saved personalisation and
+   policy and the same passphrase → `EHEM_OK`, format done;
+8. verify: login, `ehem_system_config` → the saved policy, user and
+   hostname; a second `ehem_device_init` → `EHEM_ERR_STATE` / 409 with the
+   "already initialised" detail (REQ-AUTH-011).
+Tags: `verifies: REQ-TEST-007, REQ-TEST-010, REQ-AUTH-011, REQ-SYS-003,
+REQ-OPS-010, REQ-OPS-015` on both, plus `REQ-SYS-014` (classic) and
+`REQ-SYS-022` (factory). No other REQ changes status (the §6.2 report: the
+disposable tests add CI evidence; REQ-AUTH-011 / REQ-SYS-014 / REQ-SYS-022
+keep their attended-run criteria).
+
+**REQ-SYS-022's statement bullet** (found by the review, 2026-11-29): its
+statement block (heading :15, Rationale from :49) has, at :45-47,
+"**Attended-only** (REQ-TEST-007): the factory wipe is a device wipe, so no
+live CTest calls it, not even under `disruptive`; its live evidence is an
+attended run recorded below" — false once `test_wipe_factory_disposable`
+exists. The approved report listed REQ-SYS-022 as "Affected, NO action";
+editing a statement bullet is a §6.1 change, not a record, so the lead puts
+a §6.2 addendum to the user: REQ-SYS-022 rev 3 narrows the bullet to "no
+live CTest except the disposable class (REQ-TEST-007 rev 3, REQ-TEST-010);
+an attended run for hosted and physical modules" (status per §6.2 step 5);
+REQ-SYS-014 (:84, the Revision 3 paragraph, "attended-only like the classic
+one") and REQ-AUTH-011 (:154, "Verification stays **attended-only**") are
+revision history and stay as written — each gets a dated rationale-only
+"Revision" note instead. Approved by the user and applied 2026-11-29
+(Notes, "The detail approved 2026-11-29"); the factory test is committed
+only after that (REQ-SYS-014's and
+REQ-AUTH-011's "no live CTest" criteria are under their History lists and
+need no change).
+
+What the disposable tests and the 0x0 leg prove for criteria that were
+unit-only or deferred because they need an uninitialised or policy-off
+module goes into this step's evidence, criterion by criterion; whether the
+lead also cites it under those REQs (a record-only revision of their
+evidence notes, not of a statement) is decided at the §4.3 run:
+- REQ-SYS-014 — the classic-wipe sequence (200 → back uninitialised, RTC
+  unset, check-in, re-init); REQ-SYS-022 — the same for the factory mode
+  (its "Attended run" criterion stays open as worded); REQ-AUTH-011 — init
+  with a policy, the read-back, the second-init 409, and the RTC 403 →
+  `EHEM_ERR_DEVICE` live for the first time (unit-only so far:
+  `test_init_device_errors`); REQ-OPS-010 — random without a token on an
+  uninitialised module, automated (the lead's attended run of 2026-11-27
+  recorded it once); REQ-OPS-015 — the pubkey seal on an uninitialised
+  module → 409 (unit-only so far: `test_seal_pubkey_any_token`);
+- from the policy 0x0 leg's `integration` label (no new test): the
+  policy-off branches of REQ-KEY-010 (`/pubkey` without `pubkey_in_list`),
+  REQ-KEY-011 (`with_pubkey` without `pubkey_in_search`) and REQ-OPS-004
+  (the raw-ECDH 403 with the hint) — so far run only on the lead's local
+  module.
+The RC-gate grep of STEP-M14-300 (`ehem_system_wipeout` / `EHEM_WIPE_FACTORY`
+absent from `tests/integration` and `tests/disruptive`) stays valid: the
+disposable tests live in `tests/disposable/`. It does not search for
+`ehem_device_init` (REQ-TEST-007's first criterion names both); this step's
+grep (DoD) does, and the lead may add the name to STEP-M14-300's grep.
+
+*4. CTest `TIMEOUT` 300 s* — a cache variable `EHEM_LIVE_TEST_TIMEOUT`
+(STRING, default `300`, seconds; in `tests/CMakeLists.txt` beside
+`ehem_add_integration_test`), used in `ehem_add_integration_test` and on
+every directly declared test of `tests/integration/` (the internal-linking
+ones), `tests/disruptive/` and `tests/disposable/`; unit tests keep the
+default. Checked with `ctest --test-dir <build> --show-only=json-v1` (every
+test whose labels include `integration`, `disruptive` or `disposable` has a
+`TIMEOUT` property equal to the configured value — 300 in a default
+configure). The job passes no `--timeout` and keeps the default (the
+prototype's `--timeout 900` goes: CTest applies the command-line value only
+to tests without the property, so the limit cannot be raised from the
+`ctest` command line — hence the cache variable). Basis: the slowest
+binary took 101 s hosted / 72 s local (`test_derive_live`); `./dev test
+it`'s `until-pass` retries get 300 s per attempt. The basis is the virtual
+HEM only: STEP-M14-310 runs the same tests on the physical 1.3.1 device,
+where `test_keygen_matrix_live` (24 key types incl. ML-KEM / ML-DSA; it
+reproducibly stalled the fw-1.2.2 unit) may be slower — that step may
+configure `-DEHEM_LIVE_TEST_TIMEOUT=<n>`; tests/README says so.
+
+*5. The workflow (REQ-BUILD-012)* — **placement: a job `live` in
+`.github/workflows/ci.yml`** (decided with this detail; the alternative, a
+`live.yml` of its own, rejected). Checked 2026-11-29: ci.yml is on `main`
+(the default branch) with `workflow_dispatch`, so Actions lists it and "Run
+workflow" / `gh workflow run ci.yml --ref <branch>` dispatch it on any branch
+with that branch's copy of the file — the new job runs from the branch
+before it reaches `main`; ci.yml's `push:` has no filter, so it fires on tag
+pushes too (the `v1.2.1` tag push ran CI 41693666571); a new `live.yml`
+could not be dispatched before it is on `main`.
+- **Concurrency:** ci.yml's workflow-level group is `ci-${{ github.ref }}`
+  with `cancel-in-progress`, so a later push to a branch cancels a dispatched
+  run on it — the whole run: a job-level `concurrency` on `live` cannot
+  exempt the job from the workflow-level cancellation. This step's choice
+  (REQ-BUILD-012 fixes only the outcome; not a user decision): change the
+  workflow-level group to `ci-${{ github.event_name }}-${{ github.ref }}`:
+  pushes and pull requests still supersede their own earlier runs per ref, a
+  dispatch is superseded only by a later dispatch of the same ref, a tag is
+  its own ref.
+- **Header comment** (ci.yml:16-18, "integration tests need the dev-machine
+  HEM and stay local … which CI never sets; dangerous tests never run
+  automatically") rewritten: the `unit` legs run `-L unit` only; the `live`
+  job (REQ-BUILD-012) runs the live labels against its own module, on
+  dispatch and `v*` tags; Windows unit only; `implements: REQ-BUILD-002,
+  REQ-BUILD-012` (+ the existing BUILD-006 / 007).
+- **The job:** `name: Live suite on a fresh hem-playground (policy …)`;
+  `if: github.event_name == 'workflow_dispatch' || startsWith(github.ref,
+  'refs/tags/v')`; `runs-on: ubuntu-latest` (the user's choice 2026-11-29 —
+  like the `unit` legs; the local replay runs on the dev host's Ubuntu
+  24.04, so a difference between the two shows up only in CI, and the
+  guard's unit test pins the libcurl facts on every leg); `timeout-minutes: 45`; `strategy: {fail-fast: false, matrix:
+  {policy: ['0x0', '0x7']}}`; job-level `permissions: contents: read`
+  (ci.yml has no top-level `permissions` block today); job env
+  `EHEM_TEST_URL: https://test.localhost`, `EHEM_TEST_PACE_MS: '150'`; no
+  `secrets.` reference; no workflow input (the playground commit is pinned
+  in the file; a change is a commit).
+- **Steps** (from the prototype, replayed on the dev host at d40cb3d):
+  1. start the clock (`$RUNNER_TEMP/pg`, 0700);
+  2. `actions/checkout@v5` (the SDK); `actions/checkout@v5` of
+     `encedo/hem-playground` at `f475f49f0d85c915977a7e0544720f994b75ea17`
+     into `hem-playground/`, `persist-credentials: false`; its `manager`
+     submodule (and nested `sdk`) over HTTPS (`url.insteadOf` — the
+     `.gitmodules` name SSH URLs), `protocol.file.allow=never`; the commit
+     to the job summary;
+  3. `.env` with `umask 077`: `SESSION_SECRET` (`openssl rand -hex 32`),
+     `PG_DATA_KEY` (`openssl rand -base64 32`), a P-256 key and a 2-day
+     self-signed certificate as `PG_ATT_KEY` / `PG_ATT_CERT`; then stop
+     unless the resolved Compose model publishes on loopback only:
+     `docker compose config --format json` (it needs the `.env`, hence
+     after it) — every `ports` entry of every service has `host_ip`
+     `127.0.0.1`, only `caddy` has `ports`, no service has `network_mode:
+     host` (at f475f49: caddy `127.0.0.1:80` and `127.0.0.1:443`, app and
+     redis none — probed 2026-11-29). The prototype's text grep for
+     `"127.0.0.1:443:443"` proved presence, not "only": an added `"443:443"`
+     or a `ports:` on `app` / `redis` passed it;
+  4. `docker compose build --progress plain app`, `docker compose pull
+     redis caddy` (timed); the commit pins the playground's code only — the
+     base images (`node:24-alpine` in the Dockerfile's `FROM`,
+     `redis:7.4-alpine`, `caddy:2.10-alpine` at f475f49) and the Alpine
+     `openssl` package float — so the resolved digests go to the job
+     summary: `docker image inspect --format '{{json .RepoDigests}}'` for
+     redis and caddy, and for the app's base the `FROM …@sha256:` line the
+     plain build log prints (the step checks which source shows it on the
+     runner and records that);
+  5. no `/etc/hosts` edit (the prototype's `127.0.0.1 test.localhost` line
+     goes): libcurl — the SDK's and the curl CLI's — resolves `localhost`
+     and `*.localhost` to `::1` and `127.0.0.1` itself, without reading
+     /etc/hosts or DNS, tries `::1` (refused at once, Caddy listens on
+     IPv4) and connects to `127.0.0.1` (strace and `curl -v`, libcurl
+     8.5.0, 2026-11-29); `docker compose up -d`; poll `GET
+     /api/system/version` until 200 (bounded); the app container's
+     `openssl` package version (`apk info -v openssl`) to the job summary;
+     `docker compose cp` Caddy's
+     `/data/caddy/pki/authorities/local/root.crt` to `$RUNNER_TEMP/pg`,
+     exported as `EHEM_TEST_CACERT` through `$GITHUB_ENV`; `fwv` and
+     `inited` / RTC to the log (no body);
+  6. `./scripts/install-deps-linux.sh --yes`; configure + build (gcc, Ninja,
+     the default wolfSSL backend, tests on — the helper is a target);
+  7. passphrase: `openssl rand -base64 24` into `$RUNNER_TEMP/pg/pass`
+     (`umask 077`), `::add-mask::`; the helper with `EHEM_TEST_DISPOSABLE=1`,
+     `EHEM_TEST_PASSPHRASE` read from the file in that step only, `--policy
+     ${{ matrix.policy }}` (timed);
+  8. `ctest --test-dir build -L integration --output-on-failure
+     --no-tests=error --output-log $RUNNER_TEMP/ctest-integration.log` (one
+     attempt per test — the `EHEM_TEST_REPEAT=1` shape: a flake turns the
+     leg red);
+  9. `if: ${{ !cancelled() }}` — the same for `-L disruptive` with
+     `EHEM_ALLOW_DISRUPTIVE=1`;
+  10. `if: ${{ !cancelled() }}` — the same for `-L disposable` with
+     `EHEM_TEST_DISPOSABLE=1`;
+  11. `if: ${{ !cancelled() }}`, `id: leak` — leak check: `grep -F -f pass`
+     over every `ctest-*.log`; a hit fails the job and the upload step does
+     not run (`if: ${{ !cancelled() && steps.leak.outcome == 'success' }}`);
+     the line "no passphrase in <file>" per log. Every `if:` that starts
+     with `!` is written inside `${{ }}`: a plain YAML scalar starting with
+     `!` is a tag, so `if: !cancelled()` does not load and `if: !cancelled()
+     && …` does not even parse (PyYAML, 2026-11-29; the prototype had it
+     right);
+  12. `actions/upload-artifact@v6`, name `ctest-logs-policy-<policy>`, path
+     `${{ runner.temp }}/ctest-*.log` only, `retention-days: 7`;
+  13. `if: always()` — timings, the playground commit, the image digests and
+     the `openssl` package version to `$GITHUB_STEP_SUMMARY`;
+  14. `if: always()` — `docker compose down -v -t 1` (the Node server
+     ignores SIGTERM), remove `pass`, `att.key` and `.env`.
+- Each ctest step reads `EHEM_TEST_PASSPHRASE` from the 0600 file inside its
+  own `run:`; nothing writes it to `$GITHUB_ENV` or a log.
+
+*6. The offline ci.yml check (REQ-BUILD-002 rev 2, REQ-BUILD-012,
+REQ-TEST-002 rev 2)* — `tests/unit/check_ci_workflow.cmake`, CTest
+`ci_workflow` (label `unit`, `cmake -P`, so it runs on every leg, Windows
+included; no Python or YAML library): reads `.github/workflows/ci.yml` and
+`release.yml` as text and removes comments before any rule is applied (a
+`#` at the start of a line or after whitespace starts a comment to the end
+of the line — YAML's rule; inside a `run:` block it is the shell's, which
+executes nothing either — so the rewritten header comment may name labels
+and variables); then it splits ci.yml into its jobs at the two-space keys
+under `jobs:`, and fails with a message naming the rule unless: every `ctest`
+call outside `live` carries `-L unit` and no other `-L`; `live`'s `ctest`
+calls are `-L integration`, `-L disruptive`, `-L disposable` in that order;
+`EHEM_TEST_URL` appears only inside `live`, and not at all in release.yml;
+`EHEM_ALLOW_DISRUPTIVE` only in the disruptive step, `EHEM_TEST_DISPOSABLE`
+only in the helper and disposable steps; `live`'s `if:` is exactly the
+dispatch-or-`v*`-tag expression; `runs-on: ubuntu-latest` (Notes 5,
+the user's choice); the matrix
+`policy: ['0x0', '0x7']`; the hem-playground `ref:` is 40 hex digits; no
+`secrets.` inside `live`; `permissions` with `contents: read`; the upload
+`path:` names `ctest-*.log` only; the workflow-level concurrency group
+contains `github.event_name` (Notes 5's choice); no Windows job runs a live
+label; no `if:` value in either file starts with an unquoted `!`.
+`verifies: REQ-BUILD-002, REQ-BUILD-012, REQ-TEST-002`. Negative checks on
+scratch copies (each must fail with its message): `-L integration` added to
+a `linux` step; `EHEM_TEST_URL` in a Windows step; the `live` steps
+reordered; `secrets.X` in `live`; the concurrency group without the event
+name; `if: !cancelled()` in `live`. And one copy that must pass: the same
+`-L integration` in a `linux` step, but commented out (full-line and
+trailing comment).
+
+*7. Docs* — tests/README.md: the label table (a `disposable` row: "live
+init / wipe on a module the run created; needs `EHEM_TEST_DISPOSABLE=1` and
+a loopback `EHEM_TEST_URL` (REQ-TEST-010); in CI last in the live job"; the
+`disruptive` row: "never automatically against a real device; in CI only in
+the live job, against its own module"; the attended-only row narrowed to
+hosted and physical modules); `EHEM_TEST_DISPOSABLE` in the variable table;
+a "Live tests in CI" section (what the job runs and when, how to dispatch,
+what it contacts — `api.encedo.com`, Docker Hub, the Alpine mirror,
+github.com —, what it uploads, the leak check, how to replay it locally, the
+timeouts); the TIMEOUT note (`EHEM_LIVE_TEST_TIMEOUT`, raised by a
+configure for a slower device, e.g. STEP-M14-310); the disruptive
+section's "Device wipe and initialisation have no live test at all
+(attended-only, REQ-TEST-007), not even here" (tests/README.md:267-268);
+that `disposable` tests are `RUN_SERIAL` and run last only in a serial run
+or in their own `ctest -L disposable`.
+Every other tracked text that says init and wipe have no live test or are
+verified attended only — false once this step lands — is reworded to
+"attended on hosted and physical modules; disposable-class tests on a
+module the run created (REQ-TEST-007 rev 3)": README.md:43-44 ("device
+initialisation and wipe are verified in attended runs only") and :233-236
+(the `disruptive` bullet: "attended, never in unattended CI" — CI's live
+job runs it against its own module — and "Device **wipe and
+initialisation have no test at all** … attended runs only"); docs/COVERAGE.md:73
+(the `auth/init` row, "attended-only verification") and :167-168 (the
+wipe, "verified attended only"); docs/API-GUIDE.md:805 and :898 (the
+`ehem_device_init` and `ehem_system_wipeout` index rows, "attended-only
+verification"); include/ehem/auth.h:204-205 ("Both are verified
+ATTENDED-ONLY … no live test exists for them") and
+include/ehem/system.h:609 ("Verified attended-only (REQ-TEST-007): no live
+test calls it") — comment lines only; tests/integration/test_random_live.c:21-23
+(the uninitialised-device case "needs a wiped module — an attended run,
+REQ-TEST-007" → covered by the disposable tests). Dated run records
+(docs/FW-1.3.1-DIFFERENCES.md) stay as written. ARCHITECTURE.md: §1 / §9 / §11 M14 phase 6 were
+written on 2026-11-29; two TLDR sentences still say otherwise — "a virtual
+HEM in CI is M14 phase 6, not yet decided" (Test suites bullet, with "a
+*disruptive* suite … that is never run automatically") and "integration
+tests run locally … until CI gets device access … M14 phase 6 plans a
+virtual HEM in CI" (CI bullet), plus "never in the default suite or CI" in
+the dangerous-operations decision — corrected here to match §1 / §9
+(record-only, no decision changes).
+
+*8. Local replay before the push* — update the scratch `replay.sh`
+(step-m14-280/ci/) to the committed files (the helper built by CMake, the
+guard's variables, the three labels, the resolved-port check, no
+/etc/hosts line, the digest lines, the leak check before the "upload") and
+run it on the dev host on the step's commit: a fresh playground clone and
+module per policy, `COMPOSE_PROJECT_NAME` of its own (the experiment
+module's volumes survive), every `EHEM_*` / `VIRTUAL_*` variable cleared
+first, so the hosted module and the physical device are never reached.
+Recorded: per policy the timings, per label pass / fail / skip, the leak-check
+lines.
+
+*9. The CI run* — the lead commits on a branch cut from `development` (for
+example `ci-live`), commit subjects `[STEP-M14-290] …`; the **user** pushes
+it — that push run must show `live` skipped and every `unit` leg green — and
+**dispatches** ci.yml on it (Actions → CI → Run workflow → the branch, or
+`gh workflow run ci.yml --ref <branch>`). Recorded from the run: run id,
+per leg the job time and the timing lines, per label the results, the
+leak-check lines, the artifact listing (ctest logs only), every failure mode
+seen (Docker Hub rate limit, the Alpine mirror, `api.encedo.com`
+unreachable, a test timeout). After a green run the branch goes into
+`development` (the user pushes). A red leg is fixed on the branch and
+dispatched again.
+
+*10. release.yml and the RC gate* — checked 2026-11-29: release.yml runs on
+pushes to `main` and of `v*` tags (`on.push.tags: ['v*']`) and on dispatch,
+independently of ci.yml (no `workflow_run`, no `needs` across workflows), and
+its package.sh runs `ctest -L unit` only (scripts/release/package.sh:120).
+So a `v*` tag push runs both workflows side by side — after this step ci.yml's
+run of the tag includes the two `live` legs. STEP-M14-300 records the ci.yml
+run of the `v2.0.0-rc1` push (its `live` legs) next to the release run;
+release.yml stays unchanged, and the release does not wait for the live
+job — the user's decision 2026-11-29 ("RC gate checks it"): STEP-M14-300 and
+STEP-M14-320 each require the ci.yml run of their tag push to show both
+`live` legs green before the candidate / release is declared good. REQ-BUILD-012's
+`v2.0.0-rc1` criterion belongs to STEP-M14-300, which does not list
+REQ-BUILD-012 today: the lead adds it to that step's `implements` and a DoD
+box ("the ci.yml run of the `v2.0.0-rc1` tag push shows both `live` legs
+green; run id recorded under REQ-BUILD-012"), so the REQ cannot become
+`implemented` with that criterion orphaned (§3.2).
+
+*Safety* — no CI target but the job's own module: the guard and the `-sim`
+check in the helper and the disposable tests; `EHEM_TEST_URL` fixed in the job; no hem.env value,
+hosted URL or repository secret in the workflow; no test or helper prints the
+passphrase, the mnemonic or a token, the job's leak check proves the first;
+the hosted module is reached by no step of this work (the local replay
+clears the variables first); the physical device is not contacted.
+
+*Not in scope* — `./dev playground up|down` and a hosted pool (BACKLOG.md
+candidates); live tests on Windows; `EHEM_TEST_REBOOT_EACH` in CI; a switch
+that skips the cloud-contacting tests (decision 2: all of them run); release.yml
+changes.
+
+*Size:* L (workflow, guard, helper, two disposable tests, the ci.yml check,
+timeouts, docs, the local replay and the user's CI run; if it overruns a
+day, the CI run and its records may close in a second session — not a split
+step).
 
 **Definition of done**
-- [ ] Detailed Definition of done written and approved by the user after
-      STEP-M14-280 (this placeholder's Goal / Notes / `implements` replaced in
-      `todo/` before the step starts).
+- [x] Before the step moves to `doing/`: the user's approval of this
+      detail and of the bullets and criteria of REQ-TEST-010 and
+      REQ-BUILD-012 recorded in the provenance (date, words); the
+      REQ-SYS-022 addendum approved by the user and applied by the lead
+      (REQ-SYS-022 rev 3; dated rationale-only notes in REQ-SYS-014 rev 5
+      and REQ-AUTH-011 rev 6) before the factory test is committed. —
+      2026-11-29: Notes, "The detail approved 2026-11-29" (four answers,
+      verbatim); applied in the commit that moves this step to `doing/`.
+- [ ] The guard (`tests/support/disposable_env.h`) and
+      `tests/unit/test_disposable_guard.c` green with every REQ-TEST-010
+      vector, the pinned libcurl facts and the `ehem_test_fw_is_sim`
+      vectors on `./dev ci` (gcc, clang),
+      `./dev ci --openssl` (gcc, clang) and `./dev test asan`;
+      `tests_backend_free` green; the MinGW cross build of the four ci.yml
+      Windows legs (default, shared-only, static-only, OpenSSL) links the
+      unit test against MSYS2's libcurl.
+- [ ] Refusal before any request (REQ-TEST-010 criterion 2): the stub runs on
+      `127.0.0.2:<port>` (plain and with userinfo) and on `127.0.0.1:<port>`
+      with the opt-in unset — every disposable test exits 77, the helper
+      exits non-zero, the stub logs no request (scratch log in the
+      evidence).
+- [ ] The `-sim` check (Notes 1): a stub on `127.0.0.1:<port>` answering
+      `GET /api/system/version` with a 1.3.1 `fwv` without `-sim`, opt-in
+      `1` — every disposable test exits 77 and the helper exits 2, with the
+      reason; the stub logs the version request and nothing after it; with
+      `EHEM_TEST_ANY_FIRMWARE=1` the same (scratch log in the evidence).
+- [ ] The helper `playground_init`: on a fresh local hem-playground module,
+      check-in, init with `--policy 0x0` and (another fresh module) `0x7`,
+      format done, policy read back, exit 0; on the now-initialised module
+      exit 1 with no init; usage and guard refusals exit 2; ASan / LSan
+      clean on each path; no passphrase or mnemonic in its output.
+- [ ] Both disposable tests green on a fresh local module for policy 0x0 and
+      0x7, each leaving the module initialised with the same passphrase and
+      policy (read back afterwards); the probes' outcomes (random, the
+      pubkey seal, the RTC 403, the second-init 409, the factory test's
+      `https` member) recorded.
+- [ ] REQ-TEST-007 rev 3: `git grep -n
+      'ehem_device_init\|ehem_system_wipeout\|EHEM_WIPE_FACTORY' --
+      'tests/*.c' 'tests/*.h' 'tests/*CMakeLists.txt' 'tests/*.cmake'
+      ':!tests/unit'` (sources only — tests/README.md keeps naming the two
+      functions in its label table) lists only files under
+      `tests/disposable/`, each calling the guard before its first request
+      (REQ-TEST-010 criterion 3); `ctest --show-only=json-v1`: every test of
+      `tests/disposable/` labelled `disposable` only, `SKIP_RETURN_CODE` 77,
+      `RUN_SERIAL` true.
+- [ ] `ctest --show-only=json-v1`: `TIMEOUT` 300 (the default of
+      `EHEM_LIVE_TEST_TIMEOUT`) on every `integration`, `disruptive` and
+      `disposable` test, none added to `unit` tests; a configure with
+      `-DEHEM_LIVE_TEST_TIMEOUT=600` shows 600 on the same tests.
+- [ ] ci.yml: the header comment, the concurrency group with
+      `github.event_name`, the `live` job as in Notes 5 (every `!`-led
+      `if:` inside `${{ }}`); the file parses (`python3 -I -c 'import
+      yaml…'`); `ci_workflow` green on every local leg, its six negative
+      copies fail with their messages and the commented-out copy passes.
+- [ ] REQ-TEST-002's rev-1 criteria re-proven with evidence: `ctest` (all
+      labels) with `EHEM_TEST_URL` unset exits green with the integration
+      tests skipped; `ctest -L integration` with it set runs
+      `test_system_live` (the local replay's log); the one helper named
+      (`ehem_require_test_url`, integration_env.h).
+- [ ] The local replay of the committed job: both policies, `integration`,
+      `disruptive` and `disposable` green, the leak check clean; timings
+      and per-label results recorded.
+- [ ] tests/README.md updated (Notes 7: the label and variable tables, the
+      "Live tests in CI" section, the TIMEOUT note, the disruptive
+      section's :267-268); the other attended-only texts of Notes 7
+      reworded — README.md:43-44 and :233-236, docs/COVERAGE.md:73 and
+      :167-168, docs/API-GUIDE.md:805 and :898, include/ehem/auth.h:204-205,
+      include/ehem/system.h:609 (comments only), the
+      tests/integration/test_random_live.c comment; the ARCHITECTURE.md TLDR
+      sentences corrected (record-only); `docs_coverage` and
+      `public_headers_dep_free` still green.
+- [ ] Verification matrix on the step's last commit: `./dev ci` (gcc, clang)
+      and `./dev ci --openssl`, `./dev test asan`, every gate (export_symbols,
+      public_headers_dep_free, docs_coverage, ascii_strings,
+      tests_backend_free, consumer_interface, subdir_consumer, ci_workflow);
+      the MinGW cross build of the four Windows legs; the newer-compiler
+      pre-checks (the clang AST scan, GCC 16 over the compile commands) clean
+      for the new C files.
+- [ ] The lead commits on a branch; **the user pushes it**: that push's
+      ci.yml run shows `live` skipped and every `unit` leg green (run id).
+- [ ] **The user dispatches ci.yml on the branch**: both `live` legs green
+      on all three labels; per leg the job time, the per-label results, the
+      leak-check lines, the playground commit with the three image digests
+      and the `openssl` package version, and the artifact listing recorded
+      (run id) — the CI evidence for STEP-M14-300.
+- [ ] Records: the criteria of REQ-TEST-002, REQ-BUILD-002, REQ-TEST-007,
+      REQ-TEST-010 and REQ-BUILD-012 ticked with evidence, except REQ-BUILD-012's
+      `v2.0.0-rc1` criterion (STEP-M14-300, Notes 10); REQ-TEST-007's
+      REQ-SYS-022 criterion ticked by the §4.3 run that leaves REQ-SYS-022 at
+      `implemented` while its attended-run record is open (STEP-M14-310);
+      the evidence for the affected REQs listed in Notes 3 in
+      `evidence.notes`; TRACE regenerated.
