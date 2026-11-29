@@ -218,6 +218,47 @@ static void asn1_time_to_iso(const ASN1_TIME *t, char *out, size_t cap)
     ehem_crypto_iso_date(&tm, out, cap);
 }
 
+/* An ASN1_STRING's length. OpenSSL 4.1 deprecates ASN1_STRING_length (int)
+ * for ASN1_STRING_get_length (size_t, new in 4.1); 3.x has only the former.
+ * The length is never negative. */
+static size_t asn1_string_len(const ASN1_STRING *s)
+{
+#if OPENSSL_VERSION_PREREQ(4, 1)
+    return ASN1_STRING_get_length(s);
+#else
+    return (size_t)ASN1_STRING_length(s);
+#endif
+}
+
+/* The first commonName of `name` into buf (cap > 0), as OpenSSL 3's
+ * X509_NAME_get_text_by_NID copies it (deprecated from OpenSSL 4.0): the raw
+ * bytes, at most cap - 1, terminated; "" when the name has no CN. */
+static void first_cn(const X509_NAME *name, char *buf, size_t cap)
+{
+    const X509_NAME_ENTRY *entry = NULL;
+    const ASN1_STRING *data = NULL;
+    size_t n = 0;
+    int loc = -1;
+
+    if (name != NULL) {
+        loc = X509_NAME_get_index_by_NID(name, NID_commonName, -1);
+    }
+    if (loc >= 0) {
+        entry = X509_NAME_get_entry(name, loc);
+    }
+    if (entry != NULL) {
+        data = X509_NAME_ENTRY_get_data(entry);
+    }
+    if (data != NULL && ASN1_STRING_get0_data(data) != NULL) {
+        n = asn1_string_len(data);
+        if (n > cap - 1) {
+            n = cap - 1;
+        }
+        memcpy(buf, ASN1_STRING_get0_data(data), n);
+    }
+    buf[n] = '\0';
+}
+
 ehem_rc ehem_cert_parse_leaf(const uint8_t *der, size_t der_len,
                              ehem_cert_fields *out)
 {
@@ -242,16 +283,11 @@ ehem_rc ehem_cert_parse_leaf(const uint8_t *der, size_t der_len,
      * formatter drops that byte on the other path, so both agree. */
     serial = X509_get0_serialNumber(cert);
     if (serial != NULL) {
-        ehem_serial_hex(ASN1_STRING_get0_data(serial),
-                        (size_t)ASN1_STRING_length(serial),
+        ehem_serial_hex(ASN1_STRING_get0_data(serial), asn1_string_len(serial),
                         out->serial_hex, sizeof out->serial_hex);
     }
-    /* Copies at most cap - 1 bytes and terminates; -1 = no CN. */
-    if (X509_NAME_get_text_by_NID(X509_get_subject_name(cert), NID_commonName,
-                                  out->subject_cn,
-                                  (int)sizeof out->subject_cn) < 0) {
-        out->subject_cn[0] = '\0';
-    }
+    first_cn(X509_get_subject_name(cert), out->subject_cn,
+             sizeof out->subject_cn);
     asn1_time_to_iso(X509_get0_notBefore(cert), out->not_before,
                      sizeof out->not_before);
     asn1_time_to_iso(X509_get0_notAfter(cert), out->not_after,

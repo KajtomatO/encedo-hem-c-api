@@ -207,4 +207,10 @@ move with firmware 1.3.1:
       branch's 'Windows (MinGW, OpenSSL)' leg green against MSYS2's OpenSSL
       4.x — `ctest -L unit` and the link assertion (libencedo-hem.dll
       imports a libcrypto, never libwolfssl) — and both Linux OpenSSL legs
-      green (run id).
+      green (run id). *(2026-11-29, STEP-M14-288 — local half: the -Werror
+      syntax check clean on 3.0.13 (gcc, clang) and on MSYS2's 4.1.0
+      (MinGW), the unchanged shim failing it twice; `./dev ci --openssl`
+      gcc + clang 53/53 and `./dev test asan --openssl` 53/53, test_cert's
+      CN and serial unchanged; the MinGW cross build's OpenSSL leg links
+      all 84 executables under `-Werror`, libencedo-hem.dll importing
+      libcrypto-4-x64.dll. Open until the pushed branch's CI run.)*

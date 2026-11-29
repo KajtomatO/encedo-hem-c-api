@@ -192,7 +192,7 @@ jobs:
           case "${{ matrix.cmake_args }}" in
             *EHEM_CRYPTO_BACKEND=openssl*)
               [ -n "$dll" ] || fail "no shared SDK installed"
-              objdump -p "$dll" | grep -qi 'DLL Name: libcrypto-3' \
+              objdump -p "$dll" | grep -qi 'DLL Name: libcrypto-[0-9]' \
                 || fail "libencedo-hem.dll does not import OpenSSL's libcrypto"
               if objdump -p "$dll" | grep -qi 'DLL Name: libwolfssl'; then
                 fail "libencedo-hem.dll imports libwolfssl on the OpenSSL backend"
