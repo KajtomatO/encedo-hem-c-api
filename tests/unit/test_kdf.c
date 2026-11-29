@@ -106,12 +106,16 @@ static void okm_reply(size_t n, uint8_t *raw, char *reply, size_t cap)
 {
     char b64[200];
     size_t i;
+    int w;
     for (i = 0; i < n; i++) {
         raw[i] = (uint8_t)(0x10 + i);
     }
     assert_int_not_equal(ehem_b64_std_encode(raw, n, b64, sizeof b64),
                          (size_t)-1);
-    snprintf(reply, cap, "{\"okm\":\"%s\"}", b64);
+    /* The result is checked: an unchecked call fails -Wformat-truncation
+     * in a Release (-O3) build, and a cut reply would test nothing. */
+    w = snprintf(reply, cap, "{\"okm\":\"%s\"}", b64);
+    assert_true(w >= 0 && (size_t)w < cap);
 }
 
 static void assert_all_zero(const uint8_t *p, size_t n)

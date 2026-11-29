@@ -114,6 +114,7 @@ static void test_search_prefix_and_no_match(void **state)
     char kid[EHEM_KID_HEX_SIZE] = {0};
     char kid128[EHEM_KID_HEX_SIZE] = {0};
     char nomatch[48];
+    char prefix[48];
     uint8_t descr128[EHEM_KEY_SEARCH_PATTERN_MAX];
     ehem_key_create_params p;
     ehem_key_page *page = NULL;
@@ -141,10 +142,18 @@ static void test_search_prefix_and_no_match(void **state)
     /* A second key whose descr is exactly 128 bytes: "S128:" + its own
      * unique label + filler (so it shares no prefix with the first). */
     ehem_test_label(label2, sizeof label2);
-    n = (size_t)snprintf((char *)descr128, sizeof descr128, "S128:%s:", label2);
-    for (i = n; i < sizeof descr128; i++) {
+    /* The filler over all 128 bytes, then the prefix over its start (a
+     * filler loop starting after the prefix fails -Wstringop-overflow in a
+     * Release (-O3) build). */
+    for (i = 0; i < sizeof descr128; i++) {
         descr128[i] = (uint8_t)(0x80 + (i % 64));
     }
+    {
+        int w = snprintf(prefix, sizeof prefix, "S128:%s:", label2);
+        assert_true(w > 0 && (size_t)w < sizeof prefix);
+        n = (size_t)w;
+    }
+    memcpy(descr128, prefix, n);
     memset(&p, 0, sizeof p);
     p.type = "AES256";
     p.label = label2;

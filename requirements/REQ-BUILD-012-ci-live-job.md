@@ -185,7 +185,16 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       sha256sum lines of its 199 non-Markdown files, 0bb82db895aabd695a21b9185174ef9754f701bd9aa5472fce8dcb5e67572b3d
       (ci.yml sha256 69dbfaf6dce99e4ac261be61ad99cea809cd8d0cbb9b61755d755624baeb57aa);
       a commit with another digest needs the replay again
-      (STEP-M14-290 evidence).
+      (STEP-M14-290 evidence). Re-run 2026-11-29 13:00-13:27Z on the final
+      tree after STEP-M14-288 / 289 changed code — identity
+      94d2be737d5397f4e493c8ad99dbff6331d997733d99e92abad07e52797e2b15
+      (ci.yml sha256
+      aa01eb5d25dbaeaada816ac238d7f1e02afa74adf3210ce8671c97d365ce8a5e,
+      the tree of the STEP-M14-289 fix commit; later commits change
+      Markdown and scripts/trace/trace_cfg.py's prose only): policy 0x0
+      green in 795 s — init 8 s, 29 / 29 (667 s), 4 / 4 (75 s), 2 / 2
+      (25 s); 0x7 in 788 s — 7 s, 29 / 29 (666 s), 4 / 4 (75 s), 2 / 2
+      (26 s); no skipped test, the leak check clean, the same digests.
 - [ ] A push of the branch carrying the job (STEP-M14-290): the `live` job
       is shown skipped, every `unit` leg green (run id).
 - [ ] The dispatched run (STEP-M14-290 — the lead commits on a branch, the
