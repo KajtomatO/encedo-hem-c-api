@@ -2,7 +2,7 @@
 id: STEP-M14-290
 title: "Virtual HEM in GitHub CI — a live job in ci.yml (Linux, gcc / wolfSSL, policy 0x0 / 0x7) on a fresh hem-playground module per leg, on workflow_dispatch and v* tags; the disposable-module guard, the in-job init helper and the disposable init / wipe tests; the offline ci.yml check; CTest TIMEOUT 300 s for the live labels"
 milestone: M14
-implements: ["REQ-TEST-002", "REQ-BUILD-002", "REQ-TEST-007", "REQ-TEST-010", "REQ-BUILD-012"]
+implements: ["REQ-TEST-002", "REQ-BUILD-002", "REQ-TEST-007", "REQ-TEST-010", "REQ-BUILD-012", "REQ-SYS-022"]
 traces:
   architecture: ["ARCHITECTURE.md#9-testing-policy", "ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-280", "STEP-M14-270"]
