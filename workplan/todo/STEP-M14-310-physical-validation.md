@@ -141,3 +141,7 @@ procedure (the user tags), and the affected suites re-run on the unit.
 - [ ] REQ-SYS-003 / REQ-SYS-007 / REQ-NET-005 (carried from STEP-M14-090): a check-in that delivers newcrt OK and the renewed certificate served after a reboot; the self-test's se_state and latency on the unit; the REQ-NET-005 recovery on an expired device certificate — the 'reboot required to apply' detail, the attended reboot, the certificate verifying afterwards (the virtual HEM's TLS is the playground front end's, so none of this runs there).
 - [ ] REQ-SYS-011 / REQ-SYS-018 / REQ-SYS-019 / REQ-SYS-020 (carried from STEP-M14-260): on the upgraded physical PPA — GET attestation's crt shape with the ATECC device identity and a 64-byte genuine SIG; the nonce form's live test (ATECC signer); the POST device-only token with device.assurance 'hard'; the logger-key challenge live test.
 - [ ] REQ-OPS-015 / REQ-OPS-016 (carried from STEP-M14-230): on the physical 1.3.1 device — the CURVE25519, SECP256R1 and X-Wing seal → open round trips, the no-HPKE-flag 403, an EHEMTEST ED25519 key pair as kid → EHEM_ERR_ARG / 400 (the virtual HEM answers 403: its simulator checks the HPKE flag before the key type), the CURVE25519 and X-Wing open cases and the wrong-aad 406.
+- [ ] `EHEM_TEST_KDF_ITERS` unset for every run on the unit (the 600 000-round
+      derivation of REQ-AUTH-001; the variable is the CI live job's only —
+      REQ-BUILD-012 rev 3; with it set the harness refuses a non-`-sim`
+      firmware anyway).

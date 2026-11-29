@@ -97,6 +97,22 @@ workflow; that run is the CI evidence STEP-M14-300 cites.
   `needs-reverify` until this step is done. The lead regenerates
   requirements/TRACE.md.
 
+- **Speed decisions after the implementation (user, 2026-11-29)** — after
+  the lead's measurement of the live suite's time (evidence.notes, first
+  paragraph): "Pace 0 before the dispatch (Recommended)" — the live job's
+  `EHEM_TEST_PACE_MS` is `'0'` (done, 08087d7); and, asked about a low
+  client-side PBKDF2 count on the job's own module, "Now, before the
+  dispatch", then the §6.2 report "Approve as written (Recommended)":
+  REQ-BUILD-012 rev 3 — the job sets `EHEM_TEST_KDF_ITERS: '1000'`
+  job-wide; `tests/support/integration_env.h` applies it to every live-test
+  context through `ehem_auth_test_set_kdf_iters` (src/proto_auth.c:94),
+  compiled only under a guard macro the SDK's own test targets define (so
+  encedo-hem-tool's suites are unchanged); a malformed value fails before
+  any request; with the variable set the firmware gate refuses a firmware
+  not ending in `-sim` (exit 1) before any sign-in; `playground_init`
+  applies the same count after its guard; test_auth_live's raw derivation
+  (test_auth_live.c:341) uses the harness count; ci.yml, the offline check
+  and tests/README follow. REQ-AUTH-001's 600 000 pin is unchanged.
 - **The detail approved 2026-11-29** (the user's answers to four questions
   on this Goal / Notes / DoD, asked after the review of these edits):
   - "Approve both (Recommended)" — this detail, the bullets and criteria of
@@ -713,7 +729,14 @@ step).
       (the list in evidence.notes), plus the new "Running disposable tests"
       section and the TLDR's Build bullet; both gates green on every local
       leg (evidence.tests[0]).
-- [x] Verification matrix on the step's last commit: `./dev ci` (gcc, clang)
+- [ ] REQ-BUILD-012 rev 3, the KDF count (Notes, "Speed decisions"): the
+      harness hook, the helper, test_auth_live, ci.yml, the offline check
+      and tests/README as there; its new criterion proven (malformed values,
+      the `-sim` refusal with a stub, no change without the variable, the
+      header without the guard macro compiling as encedo-hem-tool sees it);
+      the local replay at `'1000'` green on both legs with the time per leg.
+- [ ] Verification matrix on the step's last commit (re-opened 2026-11-29
+      for the rev-3 change; the earlier runs below): `./dev ci` (gcc, clang)
       and `./dev ci --openssl`, `./dev test asan`, every gate (export_symbols,
       public_headers_dep_free, docs_coverage, ascii_strings,
       tests_backend_free, consumer_interface, subdir_consumer, ci_workflow);

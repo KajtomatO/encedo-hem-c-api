@@ -8,20 +8,17 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-29 (STEP-M14-287 DONE — chore: the unit suite green on the Windows wolfSSL legs and in "
-    "the release job's Release builds: test_hpke_ref runs ehem_global_init() (MSYS2 wolfSSL 5.9.4's RNG crashed "
-    "without wolfCrypt_Init), the wolfSSL shim's ECDSA verify answers a curve the build lacks with "
-    "EHEM_ERR_UNSUPPORTED (MSYS2's and the release prefix's wolfSSL have no secp256k1; test_crypto accepts that "
-    "for secp256k1 only), test_secret_wire's harness survives -O3 (-fno-builtin-* and volatile wrapper state). "
-    "Proof: CI run 46277243834 (the user's push of 7a3cf34) — every unit leg green, the three Windows wolfSSL "
-    "legs included; locally scripts/release/package.sh on Linux, both variants, the Release unit runs green; "
-    "./dev ci, ASan, GCC 16, the MinGW cross builds. No status change; REQ-OPS-001 rev 4 and REQ-BUILD-012 rev 2 "
-    "record only. Same day: the user's dispatch 46277961234 green (the live job at pace 150); the user's "
-    "decision: the live job unpaced (EHEM_TEST_PACE_MS '0', 791 -> 483 s per leg locally); STEP-M14-288 (OpenSSL "
-    "4.x, REQ-BUILD-007 verified), STEP-M14-289, the §6.2 addendum (REQ-TEST-010 rev 2, REQ-BUILD-007 rev 6), "
-    "STEP-M14-290 detailed. Earlier: on 2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, "
-    "280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, "
-    "030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-29 (§6.2 approved by the user — REQ-BUILD-012 rev 3: the CI live job initialises its own "
+    "module and runs every live test at a reduced client-side PBKDF2 count (EHEM_TEST_KDF_ITERS '1000' job-wide, "
+    "through the hidden seam ehem_auth_test_set_kdf_iters; the harness refuses a non--sim firmware when it is "
+    "set); status kept (approved, STEP-M14-290 in doing); REQ-AUTH-001's 600 000 pin unchanged. Same day: the "
+    "live job unpaced (EHEM_TEST_PACE_MS '0', the user's decision; 791 -> 483 s per leg locally); STEP-M14-287 "
+    "done (the Windows wolfSSL unit legs and the release job's Release unit runs: CI run 46277243834 all green), "
+    "the user's dispatch 46277961234 green (the job at pace 150); STEP-M14-288 (REQ-BUILD-007 verified), "
+    "STEP-M14-289, the §6.2 addendum (REQ-TEST-010 rev 2, REQ-BUILD-007 rev 6), STEP-M14-290 detailed. Earlier: "
+    "on 2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, "
+    "210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the "
+    "decomposition (below).)"
 )
 
 TOTALS_NOTE = (
