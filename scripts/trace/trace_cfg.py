@@ -8,21 +8,23 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-29 (STEP-M14-290 DETAILED — the user's CI decisions (module per job, all api.encedo.com "
-    "traffic, REQ-TEST-007 option (b), trigger workflow_dispatch + v* tags) and the §6.2 report approved ('OK'); "
-    "the detail approved with REQ-SYS-022 rev 3, the proxy rule of the guard, ubuntu-latest, the RC / release gates "
-    "checking the tag's live legs. Status changes: REQ-TEST-002, REQ-TEST-007 (rev 3, meaning change) → "
-    "needs-reverify, REQ-BUILD-002 and REQ-SYS-022 (rev 3) → needs-reverify; new REQ-TEST-010 (the "
-    "disposable-module guard) and REQ-BUILD-012 (the live CI job) approved; REQ-SYS-014 rev 5 and REQ-AUTH-011 rev 6 "
-    "rationale only. ARCHITECTURE §1, §9, §11 M14 phase 6 record the decisions. Earlier: on 2026-11-28 STEP-M14-270, "
-    "230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, "
-    "220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-11-29 (§6.2 ADDENDUM of the STEP-M14-290 review, approved by the user — REQ-TEST-010 rev 2: the "
+    "guard's no-proxy rule stated as libcurl's (`*` only as the whole value, an address matched exactly, no_proxy "
+    "before NO_PROXY, an entry with a blank inside ends the list), status kept (approved); REQ-BUILD-007 rev 6: MSYS2 "
+    "ships OpenSSL 4.1.0 since 2026-11-15, so the shim also builds on 4.x and the Windows leg's link assertion accepts "
+    "any libcrypto major — support stays 3.x — verified → needs-reverify; STEP-M14-288 inserted to do it. Earlier the "
+    "same day: STEP-M14-290 detailed (the user's CI decisions and the §6.2 report approved; REQ-TEST-002, REQ-TEST-007 "
+    "rev 3, REQ-BUILD-002 and REQ-SYS-022 rev 3 → needs-reverify; new REQ-TEST-010 and REQ-BUILD-012). Earlier: on "
+    "2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, "
+    "195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition "
+    "(below).)"
 )
 
 TOTALS_NOTE = (
     "M14 is open (its steps are listed in the scan inputs above). Approved REQs are new M14 requirements whose "
-    "step is not done yet; needs-reverify REQs are §6.2 revisions — of the M14 decomposition (2026-11-26) or of the "
-    "STEP-M14-290 CI decisions (2026-11-29) — each until the step that reworks it is done; implemented REQs either wait for a criterion a later step carries "
+    "step is not done yet; needs-reverify REQs are §6.2 revisions — of the M14 decomposition (2026-11-26), of the "
+    "STEP-M14-290 CI decisions (2026-11-29) or of its review (REQ-BUILD-007 rev 6, 2026-11-29) — each until the step "
+    "that reworks it is done; implemented REQs either wait for a criterion a later step carries "
     "(each listed in that step's implements) or are the CI/script-proven build REQs without a `verifies:` test "
     "(BUILD-004, BUILD-006; BUILD-002 is a needs-reverify revision until STEP-M14-290 adds its YAML check). Superseded rows: the hem-tool requirements (27 + REQ-TOOL-026), "
     "REQ-BUILD-005/009 → REQ-BUILD-010, and from M14 REQ-API-008 → REQ-API-012 and REQ-OPS-002 → REQ-OPS-010, "
@@ -61,6 +63,7 @@ CONVENTIONS_NOTE = (
 
 # Used only while a REQ is in needs-reverify.
 REVERIFY_NOTE = (
-    "They are the §6.2 revisions of the M14 decomposition (2026-11-26), each reworked by the step named in its "
-    "Steps column."
+    "They are §6.2 revisions — of the M14 decomposition (2026-11-26), of the STEP-M14-290 CI decisions "
+    "(2026-11-29: REQ-TEST-002, REQ-TEST-007, REQ-BUILD-002, REQ-SYS-022) and of the STEP-M14-290 review "
+    "(2026-11-29: REQ-BUILD-007 rev 6, MSYS2's OpenSSL 4.1) — each reworked by the step named in its Steps column."
 )

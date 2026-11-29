@@ -3,8 +3,8 @@ id: REQ-TEST-010
 title: Disposable-module guard — init / wipe live tests and the CI init helper run only against a loopback module with an explicit opt-in
 status: approved
 priority: must
-revision: 1   # 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK'). The proxy condition was added the same day by the user's answer on the STEP-M14-290 detail ("Guard refuses on proxy").
-source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 3 — REQ-TEST-007 option (b), "a new class: live init / wipe tests are allowed only against a disposable module the run itself created (a parsed loopback host plus an explicit opt-in variable); attended-only stays for hosted and physical modules"; decision 1 — a self-hosted hem-playground module per CI job with an in-job init behind a loopback guard); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-TEST-010 (approved)", its text as this statement; ARCHITECTURE.md §9 (the disposable-module class) and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: the hosted virtual HEM also reports a `-sim` firmware, so the firmware string cannot tell a local module from the hosted one; the review of the prototype helper found an exact-prefix guard bypassed by userinfo / query / fragment URLs — workplan/done/STEP-M14-280-playground-experiment.md evidence.tests[6]); libcurl URL API (curl/urlapi.h: `curl_url`, `curl_url_set(CURLUPART_URL)`, `curl_url_get(CURLUPART_HOST)`), behaviour checked on the dev host's libcurl 8.5.0 (Ubuntu 24.04) on 2026-11-29 with a scratch probe — IPv6 hosts come back bracketed (`[::1]`), userinfo is split off (`https://localhost:x@evil/` → host `evil`), case and a trailing dot are preserved, numeric IPv4 forms are normalised (`127.1` → `127.0.0.1`), a percent-encoded host is decoded; user decision 2026-11-29 on the STEP-M14-290 detail ("Guard refuses on proxy (Recommended)": the guard refuses when a proxy variable is set and NO_PROXY does not cover the host — the review found that libcurl honours proxy variables for a loopback name too)
+revision: 2   # 2026-11-29: rev 2 (§6.2, approved by the user 2026-11-29: "Approve rev 2") — the "Proxies" bullet states libcurl's no-proxy matching as the guard implements it (`*` only as the whole value, an address matched exactly, `no_proxy` before `NO_PROXY`, an entry with a blank inside ends the list), found by the STEP-M14-290 review; criterion 1 gains those vectors; not yet implemented, status kept. Rev 1 = 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK'). The proxy condition was added the same day by the user's answer on the STEP-M14-290 detail ("Guard refuses on proxy").
+source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 3 — REQ-TEST-007 option (b), "a new class: live init / wipe tests are allowed only against a disposable module the run itself created (a parsed loopback host plus an explicit opt-in variable); attended-only stays for hosted and physical modules"; decision 1 — a self-hosted hem-playground module per CI job with an in-job init behind a loopback guard); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-TEST-010 (approved)", its text as this statement; ARCHITECTURE.md §9 (the disposable-module class) and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: the hosted virtual HEM also reports a `-sim` firmware, so the firmware string cannot tell a local module from the hosted one; the review of the prototype helper found an exact-prefix guard bypassed by userinfo / query / fragment URLs — workplan/done/STEP-M14-280-playground-experiment.md evidence.tests[6]); libcurl URL API (curl/urlapi.h: `curl_url`, `curl_url_set(CURLUPART_URL)`, `curl_url_get(CURLUPART_HOST)`), behaviour checked on the dev host's libcurl 8.5.0 (Ubuntu 24.04) on 2026-11-29 with a scratch probe — IPv6 hosts come back bracketed (`[::1]`), userinfo is split off (`https://localhost:x@evil/` → host `evil`), case and a trailing dot are preserved, numeric IPv4 forms are normalised (`127.1` → `127.0.0.1`), a percent-encoded host is decoded; user decision 2026-11-29 on the STEP-M14-290 detail ("Guard refuses on proxy (Recommended)": the guard refuses when a proxy variable is set and NO_PROXY does not cover the host — the review found that libcurl honours proxy variables for a loopback name too); libcurl's no-proxy matching, lib/noproxy.c (Curl_check_noproxy) and lib/url.c (the no_proxy / NO_PROXY lookup) of libcurl 8.10.1 read by the STEP-M14-290 review and probed against 8.10.1 and the dev host's 8.5.0 (2026-11-29: from 8.9 a blank not followed by a comma ends the list); user decision 2026-11-29 on the §6.2 report of that review ("Approve rev 2 (Recommended)")
 depends_on: ["REQ-TEST-002", "REQ-TEST-008"]
 supersedes: null
 superseded_by: null
@@ -48,14 +48,21 @@ request, a test skips (exit 77) and the helper refuses (non-zero exit).
   the proxy), and the SDK sets neither `CURLOPT_PROXY` nor
   `CURLOPT_NOPROXY`. So a proxy variable applies to the host — and the
   guard refuses — when any of `http_proxy`, `HTTP_PROXY`, `https_proxy`,
-  `HTTPS_PROXY`, `ALL_PROXY`, `all_proxy` is set and non-empty and
-  `NO_PROXY` / `no_proxy` does not cover the host. It covers the host
-  when, split at commas with spaces trimmed, an entry is `*`, or an
-  entry (one leading dot ignored; an IPv6 entry without brackets) equals
-  the host or is a domain suffix of it (`localhost` covers
-  `test.localhost`), ASCII case-insensitive — libcurl's own matching.
-  The check is a pure function of the host and the variables' values, so
-  the unit test needs no `setenv`.
+  `HTTPS_PROXY`, `ALL_PROXY`, `all_proxy` is set and non-empty and the
+  no-proxy list libcurl reads — `no_proxy` when it is set (even empty),
+  else `NO_PROXY` — does not cover the host. The list covers it when its
+  whole value is `*` (a `*` among other entries is no wildcard, for
+  libcurl neither), or when, split at commas with blanks trimmed from
+  each entry, an entry equals the host (an IPv6 entry without brackets)
+  or — for a host name, never an address — is a domain suffix of it (one
+  leading dot ignored; `localhost` covers `test.localhost`), ASCII
+  case-insensitive. An entry that still holds a blank after the trim ends
+  the scan uncovered: libcurl 8.9 and later (the CI runner's, MSYS2's)
+  end the list at such a blank, earlier versions split at it. This is
+  libcurl's matching (rev 2) or narrower: where libcurl would match more
+  (CIDR entries, a trailing dot, an address spelt otherwise), the guard
+  refuses. The check is a pure function of the host and the variables'
+  values, so the unit test needs no `setenv`.
 - **Why not the firmware string:** the hosted virtual HEM reports a
   `-sim` firmware as well, so `fwv` cannot tell a local module from the
   hosted one; only the loopback host can. A physical device is not on a
@@ -119,6 +126,12 @@ firmware string was ruled out by the experiment (the hosted module is
       the same with `NO_PROXY` `*`, `localhost`, `.localhost`,
       `test.localhost` or `example.com, LOCALHOST` → accepted; an empty
       `http_proxy` → accepted; host `[::1]` with `no_proxy=::1` → accepted.
+      Rev 2 vectors (`http_proxy` set): `NO_PROXY` `example.com, *` →
+      refused; `foo bar,localhost` → refused (a blank inside an entry ends
+      the list); `no_proxy` empty with `NO_PROXY=localhost` → refused
+      (`no_proxy` is read first); host `127.0.0.1` with `NO_PROXY`
+      `127.0.0.1` → accepted, with `0.0.1` → refused (an address is never
+      suffix-matched).
       It pins the libcurl behaviour the rule relies on: the parsed
       host of `https://[::1]/` is `[::1]`, of `https://localhost:x@evil/`
       is `evil`, of `https://LOCALHOST/` is `LOCALHOST`, of
@@ -136,9 +149,9 @@ firmware string was ruled out by the experiment (the hosted module is
       the guard accepts while libcurl 8.10.1 or 8.5.0 sends the request to
       the proxy (STEP-M14-290 evidence); the MinGW cross build links it
       against MSYS2's libcurl 8.23.0 (not run: no Windows host). The guard's
-      no-proxy rule is stricter than the "Proxies" bullet's wording — a
-      statement change for the lead (STEP-M14-290 evidence.notes,
-      deviation 4). Open until the CI legs of the pushed branch run it.)*
+      no-proxy rule was stricter than the rev-1 "Proxies" wording; rev 2
+      (2026-11-29, approved) states it, and the rev-2 vectors are in the
+      same test. Open until the CI legs of the pushed branch run it.)*
 - [x] Refusal before any request (STEP-M14-290; scratch stub logged in the
       step evidence): a local HTTP stub on `127.0.0.2:<port>` (loopback
       range, not an accepted host) logs every request; with

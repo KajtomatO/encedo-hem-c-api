@@ -1,10 +1,10 @@
 ---
 id: REQ-BUILD-007
 title: OpenSSL 3.x crypto backend behind the unchanged crypto shim — EHEM_CRYPTO_BACKEND=wolfssl|openssl
-status: verified
+status: needs-reverify
 priority: must
-revision: 5   # 2026-11-26 (M14): record only — tests/support/crypto_ref grows for the 1.3.1 live cross-checks (HKDF-SHA256/384/512, HMAC with a hash selector incl. SHA-1, digests, AES-CBC, ChaCha20-Poly1305, key wrap with an IV, the ML-KEM / ML-DSA / X-Wing / HPKE interop primitives; CRYPTO_REF_UNSUPPORTED where a backend lacks a primitive) and the shim's local ECDSA verify takes raw r||s (decision D6); the live criterion's evidence is fw 1.2.2; no meaning change, status kept. Rev 4 = 2026-10-14 (STEP-M12-090 done): the CI-legs criterion ticked (CI run 38482938701) — every criterion checked; the classifier under an OpenSSL libcurl is REQ-BUILD-009's (STEP-M12-120). No meaning change. Rev 3 = 2026-10-13 (STEP-M12-090): the header-gate criterion ticked, crypto_ref + live-suite evidence recorded; rev 2 (STEP-M12-080): OPEN criterion (compressed-point ECDSA) resolved, four criteria ticked
-source: user decision 2026-10-12 (M12 planning: the alternative library is OpenSSL 3.x — Apache-2.0, so it may be linked statically; static packages use OpenSSL, never wolfSSL); ARCHITECTURE.md §1 (crypto backend switch, wolfSSL the default), §11 M12 part D, §12 risk 1; REQ-AUTH-001 (the shim's contract), REQ-AUTH-012 (PBKDF2-SHA512, SHA-256), REQ-SYS-006 (X.509 leaf parse), REQ-OPS-001 (local ECDSA/EdDSA verify), REQ-TEST-006 (AES-128-CBC); approved 2026-10-12 (M12 decomposition, user: "approve"); rev 5 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — user decisions D6 (the crypto shim's local ehem_ecdsa_verify takes raw r||s) and D13 (tests/support/crypto_ref gains HKDF-SHA256/384/512 and whatever the live cross-checks need, CRYPTO_REF_UNSUPPORTED where a backend lacks a primitive) of the M14 decomposition; OAS 1.3.1 436 (ECDSA signatures raw r || s), 6008-6009 (cipher HKDF-SHA512 "encedo-encrypt:v1:"), 6313-6314 (wrap HKDF-SHA512 "encedo-wrap:v1:"), 5154-5161 (derive HKDF-SHA512 "encedo-derive:v1:") (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); the M14 classic-crypto study 2026-11-26 (item crypto-ref-gains) and the M14 PQC study 2026-11-26 (item crypto-ref-pqc-hpke)
+revision: 6   # 2026-11-29 (§6.2, approved by the user 2026-11-29: "Builds on 4.x, supports 3.x"): MSYS2 ships OpenSSL 4.1.0 since 2026-11-15, so the Windows OpenSSL CI leg builds against 4.x — the Tooling bullet says so, the shim builds deprecation-free on 3.x and 4.x, the leg's link assertion accepts any libcrypto major; support stays 3.x, the packages keep the 3.5 LTS pin; a new criterion (STEP-M14-288); needs-reverify until the pushed branch's OpenSSL legs are green. Rev 5 = 2026-11-26 (M14): record only — tests/support/crypto_ref grows for the 1.3.1 live cross-checks (HKDF-SHA256/384/512, HMAC with a hash selector incl. SHA-1, digests, AES-CBC, ChaCha20-Poly1305, key wrap with an IV, the ML-KEM / ML-DSA / X-Wing / HPKE interop primitives; CRYPTO_REF_UNSUPPORTED where a backend lacks a primitive) and the shim's local ECDSA verify takes raw r||s (decision D6); the live criterion's evidence is fw 1.2.2; no meaning change, status kept. Rev 4 = 2026-10-14 (STEP-M12-090 done): the CI-legs criterion ticked (CI run 38482938701) — every criterion checked; the classifier under an OpenSSL libcurl is REQ-BUILD-009's (STEP-M12-120). No meaning change. Rev 3 = 2026-10-13 (STEP-M12-090): the header-gate criterion ticked, crypto_ref + live-suite evidence recorded; rev 2 (STEP-M12-080): OPEN criterion (compressed-point ECDSA) resolved, four criteria ticked
+source: user decision 2026-10-12 (M12 planning: the alternative library is OpenSSL 3.x — Apache-2.0, so it may be linked statically; static packages use OpenSSL, never wolfSSL); ARCHITECTURE.md §1 (crypto backend switch, wolfSSL the default), §11 M12 part D, §12 risk 1; REQ-AUTH-001 (the shim's contract), REQ-AUTH-012 (PBKDF2-SHA512, SHA-256), REQ-SYS-006 (X.509 leaf parse), REQ-OPS-001 (local ECDSA/EdDSA verify), REQ-TEST-006 (AES-128-CBC); approved 2026-10-12 (M12 decomposition, user: "approve"); rev 5 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — user decisions D6 (the crypto shim's local ehem_ecdsa_verify takes raw r||s) and D13 (tests/support/crypto_ref gains HKDF-SHA256/384/512 and whatever the live cross-checks need, CRYPTO_REF_UNSUPPORTED where a backend lacks a primitive) of the M14 decomposition; OAS 1.3.1 436 (ECDSA signatures raw r || s), 6008-6009 (cipher HKDF-SHA512 "encedo-encrypt:v1:"), 6313-6314 (wrap HKDF-SHA512 "encedo-wrap:v1:"), 5154-5161 (derive HKDF-SHA512 "encedo-derive:v1:") (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); the M14 classic-crypto study 2026-11-26 (item crypto-ref-gains) and the M14 PQC study 2026-11-26 (item crypto-ref-pqc-hpke); MSYS2 UCRT64 package mingw-w64-ucrt-x86_64-openssl 4.1.0 (built 2026-11-15; libcrypto-4-x64.dll; its include/openssl/asn1.h: ASN1_STRING_length OSSL_DEPRECATEDIN_4_1_FOR("use ASN1_STRING_get_length()"), x509.h: X509_NAME_get_text_by_NID OSSL_DEPRECATEDIN_4_0), found by the STEP-M14-290 MinGW cross build 2026-11-29; user decision 2026-11-29 on the §6.2 report ("Builds on 4.x, supports 3.x (Recommended)")
 depends_on: ["REQ-AUTH-001", "REQ-API-002", "REQ-API-010", "REQ-BUILD-006"]
 supersedes: null
 superseded_by: null
@@ -65,7 +65,13 @@ use.
   `check-expired-classifier.sh`).
 - **Tooling:** `./dev build --openssl` (REQ-BUILD-004); `ci.yml` gains a
   Linux and a Windows leg with `EHEM_CRYPTO_BACKEND=openssl` against the
-  distro / MSYS2 OpenSSL 3 (unit suite + gates on every push).
+  distro / MSYS2 OpenSSL (unit suite + gates on every push). The distro's
+  is 3.x; MSYS2 ships 4.x since 2026-11-15 (4.1.0), so (rev 6) the shim
+  also builds against OpenSSL 4.x, without a deprecation warning under
+  `-Werror` (version-guarded where 4.x replaces a call, the same result on
+  both), and the Windows leg's link assertion accepts any libcrypto
+  major. OpenSSL 4.x is that leg's build environment, not a supported
+  line: support stays 3.x and the packages keep the 3.5 LTS pin.
 - **Version line:** every OpenSSL 3.x works for development; the release
   pin (REQ-BUILD-009) is the **3.5 LTS line** — 3.0 LTS reached end of
   life on 2026-09-07 (openssl.org release policy), so a 3.0 pin would
@@ -193,3 +199,12 @@ move with firmware 1.3.1:
       compressed (both prefixes seen) and the uncompressed point — valid —
       and a tampered message — clean invalid — on every curve; test_crypto's
       device vector (compressed P-256) verifies too. No decompression code.)*
+- [ ] Rev 6 (STEP-M14-288): `src/crypto_shim_openssl.c` and every other
+      OpenSSL translation unit compile without a warning under `-Werror`
+      against the dev host's OpenSSL 3.0.13 and against MSYS2's OpenSSL
+      4.1.0 (a MinGW cross build); on 3.x the X.509 leaf fields are
+      unchanged (`./dev ci --openssl` gcc + clang, ASan); the pushed
+      branch's 'Windows (MinGW, OpenSSL)' leg green against MSYS2's OpenSSL
+      4.x — `ctest -L unit` and the link assertion (libencedo-hem.dll
+      imports a libcrypto, never libwolfssl) — and both Linux OpenSSL legs
+      green (run id).
