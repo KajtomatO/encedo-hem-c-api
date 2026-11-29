@@ -2,6 +2,14 @@
 # EHEM_TEST_URL is set (REQ-TEST-002). See tests/README.md. Every test here
 # carries TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT} (tests/CMakeLists.txt) — the
 # helper sets it, the directly declared ones below set it themselves.
+#
+# Every target of this directory compiles the harness's KDF hook
+# (tests/support/integration_env.h, EHEM_TEST_KDF_SEAM; REQ-BUILD-012 rev 3):
+# EHEM_TEST_KDF_ITERS, when set, is the PBKDF2 count of every sign-in. Each
+# links the static SDK, where the hidden seam lives: the public-API tests
+# through ehem_add_integration_test (the static target itself, include/ only),
+# the internal-linking ones below through ehem_test_support.
+add_compile_definitions(EHEM_TEST_KDF_SEAM=1)
 
 ehem_add_integration_test(test_system_live SOURCES test_system_live.c)
 

@@ -16,8 +16,9 @@
  *           logged in → EHEM_ERR_AUTH_FAILED, http_status 401, the "log in
  *           first" detail, buf zero)
  *
- * PUBLIC API only (shared library). Skips (exit 77) without
- * EHEM_TEST_URL / EHEM_TEST_PASSPHRASE. EHEMTEST key hygiene per
+ * PUBLIC API only (ehem_add_integration_test: the static SDK target, public
+ * headers only). Skips (exit 77) without EHEM_TEST_URL /
+ * EHEM_TEST_PASSPHRASE. EHEMTEST key hygiene per
  * REQ-TEST-003 (tracked cleanup, pass-or-fail). The no-token success on an
  * UNINITIALISED device is not run here (it needs a wiped module): the
  * disposable-class wipe tests run it on a module the run itself created

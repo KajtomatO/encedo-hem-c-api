@@ -3,8 +3,8 @@ id: REQ-BUILD-012
 title: The live CI job — a fresh hem-playground module per job, integration / disruptive / disposable labels, on dispatch and v* tags
 status: approved
 priority: must
-revision: 3   # 2026-11-29 (§6.2, approved by the user 2026-11-29: "Approve as written"): the job runs at a reduced client-side PBKDF2 count — the statement, the new 'KDF count' bullet, criteria 1 and 2, a new criterion; meaning change; status kept (approved until STEP-M14-290 is done). Rev 2: 2026-11-29 (STEP-M14-290, record only): the locally provable criteria ticked with dated evidence (the offline ci.yml check, the init helper, the local replay of the committed job, tests/README) and the replay of record re-run after STEP-M14-288 / 289 / 287 changed code (last: tree identity c07c2def…a174f); the push / dispatch / rc1 criteria open; no meaning change, status kept (approved until STEP-M14-290 is done). Rev 1: 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
-source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 1 — "a self-hosted hem-playground module per CI job (Linux, gcc/wolfSSL; matrix policy 0x0 / 0x7; an in-job init with a loopback guard; Windows stays unit only). The hosted module stays the developers' target; no pool"; decision 2 — api.encedo.com: "ALL of it — the init's check-in and every cloud-contacting test, the disruptive ones included"; decision 4 — trigger: workflow_dispatch and release-candidate / release tags (v*), ordinary pushes stay unit only); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-BUILD-012 (approved)", its text as this statement; ARCHITECTURE.md §1, §9 and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: hem-playground f475f49 in Docker Compose, Caddy on 127.0.0.1:80/443, the module `test.localhost` unseeded with the RTC unset, Caddy's local CA, the self-signed attestation pair, the check-in before `auth/init`) and the lead's prototype `playground-experiment.yml` with its local replay (development d40cb3d, 2026-11-28/29: policy 0x0 integration 29 / 29 + disruptive 4 / 4, policy 0x7 29 / 29 + 4 / 4, about 12.5 min per policy job, no passphrase in the ctest logs; scratch, input to STEP-M14-290); .github/workflows/ci.yml (on: push without filters — tag pushes included —, pull_request, workflow_dispatch; workflow-level `concurrency` group `ci-${{ github.ref }}` with cancel-in-progress) and .github/workflows/release.yml (on: push to main and `v*` tags, workflow_dispatch) as of 2026-11-29; the lead's measurement of the live suite's time on local modules (2026-11-29, scratchpad perf/: of a 667 s integration leg ~270 s request pacing, 196 s the client's PBKDF2 — 600 000 rounds, ~0.56 s × 348 sign-ins — and 184 s the module's 500 ms sign-in delay) and the user's decisions on it: 'Pace 0 before the dispatch (Recommended)' and, asked whether the job's own module may use a low client-side KDF count, 'Now, before the dispatch', then the §6.2 report 'Approve as written (Recommended)' (2026-11-29); src/proto_auth.c:86-97 (the hidden seam ehem_auth_test_set_kdf_iters; init :1767-1769 and login :778-780 derive with the same count)
+revision: 4   # 2026-11-29 (the user's decision on the review of the rev-3 implementation, 'ANY_FIRMWARE wins'): EHEM_TEST_ANY_FIRMWARE=1 switches the whole firmware gate off, the -sim check of a set EHEM_TEST_KDF_ITERS included (REQ-TEST-008 unchanged) — the 'KDF count' bullet and the rev-3 criterion say so; status kept (approved). Rev 3: 2026-11-29 (§6.2, approved by the user 2026-11-29: "Approve as written"): the job runs at a reduced client-side PBKDF2 count — the statement, the new 'KDF count' bullet, criteria 1 and 2, a new criterion; meaning change; status kept (approved until STEP-M14-290 is done). Rev 2: 2026-11-29 (STEP-M14-290, record only): the locally provable criteria ticked with dated evidence (the offline ci.yml check, the init helper, the local replay of the committed job, tests/README) and the replay of record re-run after STEP-M14-288 / 289 / 287 changed code (last: tree identity c07c2def…a174f); the push / dispatch / rc1 criteria open; no meaning change, status kept (approved until STEP-M14-290 is done). Rev 1: 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
+source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 1 — "a self-hosted hem-playground module per CI job (Linux, gcc/wolfSSL; matrix policy 0x0 / 0x7; an in-job init with a loopback guard; Windows stays unit only). The hosted module stays the developers' target; no pool"; decision 2 — api.encedo.com: "ALL of it — the init's check-in and every cloud-contacting test, the disruptive ones included"; decision 4 — trigger: workflow_dispatch and release-candidate / release tags (v*), ordinary pushes stay unit only); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-BUILD-012 (approved)", its text as this statement; ARCHITECTURE.md §1, §9 and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: hem-playground f475f49 in Docker Compose, Caddy on 127.0.0.1:80/443, the module `test.localhost` unseeded with the RTC unset, Caddy's local CA, the self-signed attestation pair, the check-in before `auth/init`) and the lead's prototype `playground-experiment.yml` with its local replay (development d40cb3d, 2026-11-28/29: policy 0x0 integration 29 / 29 + disruptive 4 / 4, policy 0x7 29 / 29 + 4 / 4, about 12.5 min per policy job, no passphrase in the ctest logs; scratch, input to STEP-M14-290); .github/workflows/ci.yml (on: push without filters — tag pushes included —, pull_request, workflow_dispatch; workflow-level `concurrency` group `ci-${{ github.ref }}` with cancel-in-progress) and .github/workflows/release.yml (on: push to main and `v*` tags, workflow_dispatch) as of 2026-11-29; the lead's measurement of the live suite's time on local modules (2026-11-29, scratchpad perf/: of a 667 s integration leg ~270 s request pacing, 196 s the client's PBKDF2 — 600 000 rounds, ~0.56 s × 348 sign-ins — and 184 s the module's 500 ms sign-in delay) and the user's decisions on it: 'Pace 0 before the dispatch (Recommended)' and, asked whether the job's own module may use a low client-side KDF count, 'Now, before the dispatch', then the §6.2 report 'Approve as written (Recommended)' (2026-11-29); src/proto_auth.c:86-97 (the hidden seam ehem_auth_test_set_kdf_iters; init :1767-1769 and login :778-780 derive with the same count); the user's answers 2026-11-29 on the review of the rev-3 implementation: REQ-TEST-008's override vs the -sim check — 'ANY_FIRMWARE wins'; ./dev passing EHEM_TEST_KDF_ITERS through — 'No need to add README warning' (no ./dev guard); the 13 live targets moved from the shared to the static SDK — 'Accept, all static (Recommended)'
 depends_on: ["REQ-BUILD-002", "REQ-TEST-002", "REQ-TEST-007", "REQ-TEST-008", "REQ-TEST-010"]
 supersedes: null
 superseded_by: null
@@ -80,8 +80,10 @@ passphrase.
   value that is not a positive decimal integer fails the test or the helper
   before any request (exit 1); when the variable is set, the firmware gate
   also requires a firmware ending in `-sim` and exits 1 before any sign-in
-  otherwise, so a physical device never receives a run of wrong-key
-  sign-ins. `./dev`, the unit legs and release.yml never set it. The
+  otherwise, so a physical device does not receive a run of wrong-key
+  sign-ins by accident — unless `EHEM_TEST_ANY_FIRMWARE=1` switches the
+  whole gate off, this check included (rev 4: REQ-TEST-008 as it stands,
+  the user's decision 2026-11-29). `./dev`, the unit legs and release.yml never set it. The
   600 000-round derivation stays proven by test_auth.c's fixture test
   (REQ-AUTH-001), by `./dev` runs on the hosted module and by the physical
   run (STEP-M14-310); test_auth_live's independent derivation uses the
@@ -158,7 +160,30 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       and a ctest step without the skip check) and three copies pass (the
       `-L integration` commented out, full-line and trailing; the word in a
       comment; a `max-parallel` beside the matrix)
-      (step-m14-290/ci_check/negatives.py, negatives2.log).
+      (step-m14-290/ci_check/negatives.py, negatives2.log). Rev 3,
+      2026-11-29: the check also asserts `EHEM_TEST_KDF_ITERS` as one entry
+      of the live job's own `env:` block with a count of 1..4294967295
+      (quoted or not; the final ci.yml: '1000'), and nowhere else — not in a
+      step, another job, the workflow-level `env` or release.yml; the job
+      must set it. 53 copies as meant (ci_check/negatives3.py, a copy of
+      negatives.py with the current anchors; negatives3.log): the 33 above
+      and 16 new failing ones — on a linux step, a Windows step, the
+      workflow env, moved onto a live step, inside a live `run:` line, the
+      values `0`, `x`, 4294967296, `-1`, `'10 '`, `${{ vars.KDF }}`, removed,
+      twice, under another job-level key, in a release.yml copy — each with
+      its message; 4 new passing ones (unquoted, double-quoted with a
+      comment, 4294967295, the name in a comment). After the review of the
+      rev-3 diff (2026-11-29): the check also reads the key orders YAML
+      allows — it took a line's regex groups after the step flush had reset
+      them, so the live job's `env:` after its `steps:` was refused and a
+      job or top-level key after `live` was named '' (fixed); 60 copies as
+      meant (ci_check/negatives4.py, a copy of negatives3.py; negatives4.log):
+      the 53 above and 7 new — the live `env:` after its steps passes, with
+      `'0'` or without the KDF entry fails with the KDF message, a job
+      `extra` after `live` with the KDF env or a `-L integration` call fails
+      naming job 'extra', a top-level `env:` after `jobs:` fails naming
+      'env', a unit-only job after `live` passes (on the pre-fix rule 5 of
+      the 7 misread).
 - [x] The init helper (STEP-M14-290) is built with the tests (not a
       CTest), is guarded as REQ-TEST-010 requires (verified there), and on
       a fresh local
@@ -182,7 +207,13 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       version read → exit 1; no sanitizer report on any path
       (step-m14-290/asan-live/, stub/asan_refusals.sh). Its output names the
       firmware, the steps and the policy only; the passphrase file's value
-      is in none of the logs (fixed-string search).
+      is in none of the logs (fixed-string search). Rev 3, 2026-11-29: with
+      the job's `EHEM_TEST_KDF_ITERS: '1000'` the helper applies the count
+      after its guard ('[kdf-count] EHEM_TEST_KDF_ITERS=1000: init and
+      sign-ins derive with 1000 PBKDF2 rounds …'), initialises and reads the
+      policy back at it (exit 0, ~5 s, both legs of the rev-3 replay below);
+      a malformed value → exit 1 with no request (stub runs, STEP-M14-290
+      evidence).
 - [x] Local replay of the committed job on the dev host (STEP-M14-290):
       a fresh module per policy, both legs — `integration`, `disruptive`
       and `disposable` all green, the leak check clean; per-label results
@@ -227,16 +258,86 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       (ci.yml unchanged), the tree of the STEP-M14-287 fix commit: 0x0 in
       791 s — 7 s, 29 / 29 (669 s), 4 / 4 (75 s), 2 / 2 (25 s); 0x7 in
       793 s — 7 s, 29 / 29 (671 s), 4 / 4 (76 s), 2 / 2 (25 s); no skipped
-      test, the leak check clean.
-- [ ] Rev 3, the KDF count (STEP-M14-290): unit or stub tests show that a
+      test, the leak check clean. Rev 3, 2026-11-29 17:46:42-17:55:41Z,
+      the replay of record at the KDF count: identity
+      3db9ca124765f55f98917f5f8199980b19b979e7eab38a29e53f699774270e6d
+      (200 non-Markdown files; ci.yml sha256
+      92a9137073202be45479396e3eee20d767e289f1fc21892229b9462dfef8d8cc) —
+      policy 0x0 green in 264 s (init 5 s, 29 / 29 208 s, 4 / 4 21 s,
+      2 / 2 13 s), 0x7 in 275 s (5 s, 29 / 29 212 s, 4 / 4 21 s, 2 / 2
+      13 s); no skipped test, the leak check clean (criterion below).
+      Re-run 18:35:04-18:44:03Z after the review fixes of the rev-3 diff —
+      the replay of record: identity
+      05b7cb1009b9cf5ff7c1b9f4173745a2cad8541d976a9403f2e4627ac89a24a6
+      (200 non-Markdown files; ci.yml sha256
+      d9d7fcdbc983958479a55bbd46a7c53a6bdeca426cddab492a4b7de985369039) —
+      policy 0x0 green in 274 s (init 5 s, 29 / 29 213 s, 4 / 4 21 s,
+      2 / 2 13 s), 0x7 in 265 s (5 s, 29 / 29 209 s, 4 / 4 22 s, 2 / 2
+      13 s); no skipped test, the leak check clean, the same digests.
+- [x] Rev 3, the KDF count (STEP-M14-290): unit or stub tests show that a
       malformed `EHEM_TEST_KDF_ITERS` (empty, `0`, `-1`, `1e3`, `10x`, a
       value above 2^32 - 1) fails before any request, that with the
       variable set a firmware not ending in `-sim` exits 1 before any
-      sign-in (a stub logs only the version read), and that without the
+      sign-in (a stub logs only the version read) — with
+      `EHEM_TEST_ANY_FIRMWARE` unset; with it `=1` the gate sends nothing
+      (rev 4, REQ-TEST-008) —, and that without the
       variable nothing changes (the 600 000 default); the local replay at
       `'1000'` green on both legs with the time per leg recorded; the
       SDK's test build of encedo-hem-tool's view of `integration_env.h`
-      (the header without the guard macro) compiles unchanged.
+      (the header without the guard macro) compiles unchanged. —
+      2026-11-29 (STEP-M14-290): the unit test `test_kdf_env` (label
+      `unit`, built with `EHEM_TEST_KDF_SEAM`; green on `./dev ci` gcc /
+      clang, `--openssl`, ASan, linked on the four MinGW legs) — unset →
+      600 000; `1000`, `1`, `600000`, `4294967295`, `0010` valid; `""`,
+      `0`, `00`, `-1`, `+5`, `1e3`, `10x`, `' 10'`, `'10 '`, `1 0`, a tab,
+      a newline, `0x10`, `1.5`, `1,000`, 4294967296, 4294967300, a 20-digit
+      and 2^64 + 1 malformed. Logging stubs on 127.0.0.1
+      (step-m14-290/rev3/stub/run_stubs3.sh, Release and ASan builds):
+      `''`, `0`, `-1`, `1e3`, `10x`, `4294967296`, `' 10'`, `+5` →
+      test_system_live, test_auth_live, test_storage_live, both disposable
+      tests and playground_init exit 1 ('[kdf-count] … is not a count of
+      1..4294967295 … - nothing sent'), 0 requests in all 48 runs; `1000`
+      on a stub reporting 'Encedo nGINE FW v1.3.1' → the three live tests
+      exit 1 ('[firmware-gate] EHEM_TEST_KDF_ITERS is set, but the target
+      firmware … is not a -sim build …; nothing signed in') after exactly
+      one `GET /api/system/version`, also with `EHEM_TEST_ANY_FIRMWARE=1`
+      (the disposable tests skip 77 at their REQ-TEST-010 -sim read and
+      playground_init exits 2 at its own, one version GET each — no
+      sign-in either); unset → no '[kdf-count]' line, the seam never
+      called, the gate passes a 1.3.1 target as before; `1000` on a -sim
+      stub → the gate passes. The tool's view: a TU including only
+      `integration_env.h`, compiled with `-Iinclude -Itests/support` and no
+      `src/` (gcc, clang, MinGW; `-std=c99 -Wall -Wextra -Wpedantic
+      -Werror`), clean; built against the shared SDK with HEAD's header and
+      with the new one, the same exit, stderr and requests on the stubs
+      for the variable `x` / `1000` / unset / with `EHEM_TEST_ANY_FIRMWARE=1`
+      (it is ignored there). The local replay at `'1000'`
+      (step-m14-290/rev3/replay, under the pg-local lock, identity
+      3db9ca12…270e6d): policy 0x0 green in 264 s, 0x7 in 275 s (at pace
+      0 and 600 000 rounds: 483 s / 473 s), every label green, no skip,
+      the leak check clean (STEP-M14-290 evidence.tests). Re-proven
+      2026-11-29 after the review fixes of the rev-3 diff (STEP-M14-290
+      evidence, step-m14-290/rev3-fix/): the public-API live targets link
+      the static SDK target itself (no `src/` on their include path) and
+      the harness declares the seam itself, with test_kdf_env.c checking
+      that its prototype is the SDK's; the same stub results (48 malformed
+      runs exit 1 with 0 requests; `1000` + a non-`-sim` firmware exit 1
+      after one version read, also with `EHEM_TEST_ANY_FIRMWARE=1`; unset
+      unchanged); the tool's view compiles without `src/` (now with the
+      macro as well) and behaves byte for byte as HEAD's header; the replay
+      of record at `'1000'`, identity 05b7cb10…24a6: 0x0 green in 274 s,
+      0x7 in 265 s.
+      Rev 4 (2026-11-29, the user's decision 'ANY_FIRMWARE wins'; the
+      ANY_FIRMWARE result above is superseded): re-proven on the tree
+      d8ef25af59f7db189d3155844ec69eebf41ce66f94db2d8ef046e7d6c377f2fe
+      (STEP-M14-290 evidence, scratchpad step-m14-290/rev4/) — the stubs:
+      malformed values exit 1 with 0 requests; `1000` + a non-`-sim`
+      firmware exit 1 after the version read only; `1000` +
+      `EHEM_TEST_ANY_FIRMWARE=1`: the gate prints REQ-TEST-008's note and
+      sends nothing; unset unchanged; the tool's view identical to HEAD in
+      all six cases; the matrix, GCC 16, the release script, the MinGW
+      builds green; the replay at `'1000'`: 262 s / 262 s per leg, every
+      label green, no skip, the leak check clean.
 - [ ] A push of the branch carrying the job (STEP-M14-290): the `live` job
       is shown skipped, every `unit` leg green (run id).
 - [ ] The dispatched run (STEP-M14-290 — the lead commits on a branch, the

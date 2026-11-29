@@ -58,20 +58,27 @@ if(NOT EHEM_LIVE_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
 endif()
 
 # ehem_add_integration_test(<name> SOURCES ...)
-# Links the shared library (public API only) — the static SDK when the build has
-# no shared variant (EHEM_BUILD_SHARED=OFF, REQ-BUILD-006) — and carries the
+# A live test whose source uses the public API only, carrying the
 # `integration` label. Gating is shared infra (tests/support/integration_env.h): the test
 # main() exits EHEM_SKIP_EXIT (77) when EHEM_TEST_URL is unset, and
 # SKIP_RETURN_CODE makes CTest report that as "Skipped", not a failure
 # (REQ-TEST-002). TIMEOUT: EHEM_LIVE_TEST_TIMEOUT.
+# It links the STATIC SDK target itself (${EHEM_STATIC_TARGET}) — not
+# ehem_test_support, whose PUBLIC include path holds src/: the static
+# target's PUBLIC include path is include/ only (src/ is PRIVATE to it), so
+# the compiler still keeps these sources on the public API. Static, not the
+# shared library (which these tests linked until STEP-M14-290's rev-3
+# change): the harness's KDF count (REQ-BUILD-012 rev 3, EHEM_TEST_KDF_SEAM —
+# defined for every target of tests/integration, tests/disruptive and
+# tests/disposable by their CMakeLists.txt) calls the hidden seam
+# ehem_auth_test_set_kdf_iters, which the shared library does not export, and
+# every sign-in of the live job must derive at the count its module was
+# initialised with. No live test runs on the shared library since; its
+# exports stay checked by the export_symbols and consumer_interface gates.
 function(ehem_add_integration_test name)
   cmake_parse_arguments(A "" "" "SOURCES" ${ARGN})
   add_executable(${name} ${A_SOURCES})
-  if(TARGET encedo-hem)
-    target_link_libraries(${name} PRIVATE encedo-hem::encedo-hem cmocka::cmocka)
-  else()
-    target_link_libraries(${name} PRIVATE ${EHEM_STATIC_TARGET} cmocka::cmocka)
-  endif()
+  target_link_libraries(${name} PRIVATE ${EHEM_STATIC_TARGET} cmocka::cmocka)
   # PROJECT_SOURCE_DIR (not CMAKE_CURRENT_SOURCE_DIR) because this runs in the
   # caller's scope; the shared gating header lives under tests/support.
   target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)

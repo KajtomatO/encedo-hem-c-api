@@ -247,12 +247,20 @@ void ehem_auth_test_set_clock(int64_t (*fn)(void));
 
 /*
  * Test-only override for the PBKDF2 iteration count (never exported; hidden
- * visibility). When `iters` is non-zero the login derivation uses it instead of
- * the pinned 600 000 rounds, so the cache / retry / bearer tests — which do not
- * depend on the exact derived bytes — run fast (a 600 000-round PBKDF2 is ~0.5 s
- * each, and the suite performs ~20 acquisitions). Pass 0 to restore the
- * production value. The byte-exact fixture test keeps 600 000. Not thread-safe —
- * unit-test use only.
+ * visibility). When `iters` is non-zero both passphrase derivations — every
+ * passphrase sign-in (acquire_token: ehem_login and the session engine's
+ * acquisitions) and the device init (ehem_device_init) — use it instead of
+ * the pinned 600 000 rounds, process-wide. Pass 0 to restore the
+ * production value. The byte-exact fixture test keeps 600 000. Two callers:
+ * the unit tests, so the cache / retry / bearer tests — which do not depend
+ * on the exact derived bytes — run fast (a 600 000-round PBKDF2 is ~0.5 s
+ * each, and the suite performs ~20 acquisitions); and the SDK's own live-test
+ * harness (tests/support/integration_env.h under EHEM_TEST_KDF_SEAM,
+ * REQ-BUILD-012 rev 3), which passes EHEM_TEST_KDF_ITERS once per process
+ * before its first context, for a virtual HEM the run initialised at the
+ * same count (the live CI job). That header declares this prototype itself;
+ * tests/unit/test_kdf_env.c checks that the two agree. Not thread-safe —
+ * set it before any context is in use; never from production code.
  */
 void ehem_auth_test_set_kdf_iters(uint32_t iters);
 

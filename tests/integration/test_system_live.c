@@ -10,7 +10,8 @@
  *           fw_major 1 / fw_minor 3).
  *
  * Skipped (exit 77 → CTest "Skipped") unless EHEM_TEST_URL is set. Uses only
- * the public API through the shared library. See tests/README.md to run.
+ * the public API (ehem_add_integration_test: the static SDK target, public
+ * headers only). See tests/README.md to run.
  * Asserts only what every 1.3.x build returns (REQ-TEST-009): the bootloader
  * fields, the release CIDs and the PPA-only storage are read from the device
  * and printed; an assertion on them is conditional on their presence.

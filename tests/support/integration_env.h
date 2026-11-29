@@ -7,11 +7,13 @@
  *           refused), REQ-TEST-009 (no device identity beyond what the
  *           target reports: the optional EHEM_TEST_HOSTNAME)
  *
- * Header-only and PUBLIC-API-only (integration tests link the shared library
- * and must not reach into internals; encedo-hem-tool's live suites include
- * this header from their SDK submodule, so they inherit everything here). One
- * place decides how an integration test finds the device, checks it and
- * skips — no per-test copy-paste.
+ * Header-only and PUBLIC-API-only (live tests must not reach into internals;
+ * encedo-hem-tool's live suites include this header from their SDK
+ * submodule, so they inherit everything here). One place decides how an
+ * integration test finds the device, checks it and skips — no per-test
+ * copy-paste. The one exception is the KDF hook below, compiled only under
+ * EHEM_TEST_KDF_SEAM: it declares and calls one hidden SDK seam (no src/
+ * header is included, so the include path stays include/ + tests/support).
  *
  * Environment:
  *   EHEM_TEST_URL          device base URL; UNSET → the test skips (exit 77).
@@ -25,7 +27,9 @@
  *                          is non-empty and print it. Never derived from
  *                          EHEM_TEST_URL: a module can sit behind a front end
  *                          with another host, or be reached by IP address.
- *   EHEM_TEST_ANY_FIRMWARE=1  disable the firmware gate below (no probe).
+ *   EHEM_TEST_ANY_FIRMWARE=1  disable the firmware gate below (no probe) —
+ *                          with EHEM_TEST_KDF_ITERS set (below) its -sim
+ *                          check too.
  *   EHEM_TEST_REBOOT_EACH=1  reboot the device before each test binary
  *                          (REQ-TEST-005; a diagnostic, needs the passphrase,
  *                          never on a shared module; see
@@ -44,6 +48,37 @@
  * check-in; the version GET is the only request a refused run sends. The
  * gate is deliberately stricter than ehem_system_check_firmware (newer
  * minors are a contract this suite has not been checked against).
+ *
+ * The KDF count (REQ-BUILD-012 rev 3) — only where the build defines
+ * EHEM_TEST_KDF_SEAM: the SDK's own live-test targets (tests/integration,
+ * tests/disruptive, tests/disposable — playground_init included) define it
+ * and link the static SDK, whose hidden seam ehem_auth_test_set_kdf_iters it
+ * calls (declared below with src/proto_auth.h's prototype; the unit test
+ * test_kdf_env.c includes both, so the compiler checks that they agree);
+ * encedo-hem-tool's suites do not, and for them this header behaves as
+ * before (no seam, the variable ignored).
+ *   EHEM_TEST_KDF_ITERS    the client-side PBKDF2-HMAC-SHA256 count of every
+ *                          init and sign-in of the process, instead of
+ *                          REQ-AUTH-001's 600 000: ASCII decimal digits
+ *                          only, 1..4294967295; anything else (empty, a
+ *                          sign, a blank, "1e3", 0, a larger value) ends the
+ *                          test with exit 1 before any request. The module
+ *                          stores only the X25519 public key its init
+ *                          derived, so a module initialised at a count
+ *                          accepts sign-ins at that count only — for a
+ *                          virtual HEM the run initialised itself (the live
+ *                          CI job sets 1000). With it set, the firmware
+ *                          gate also requires a firmware ending in "-sim"
+ *                          (exit 1 otherwise, before any sign-in), so a
+ *                          physical device does not receive a run of
+ *                          wrong-key sign-ins — unless
+ *                          EHEM_TEST_ANY_FIRMWARE=1 switches the whole gate
+ *                          off (REQ-TEST-008 unchanged; the user's decision
+ *                          2026-11-29).
+ * It is applied once per process from ehem_require_test_url() (every live
+ * test's first call) and from ehem_test_options() (every context the
+ * harness builds, so the helper and the disposable tests' first read are
+ * covered too); the seam is process-global, so it holds for every context.
  */
 #ifndef EHEM_INTEGRATION_ENV_H
 #define EHEM_INTEGRATION_ENV_H
@@ -57,8 +92,144 @@
 #include "ehem/auth.h"
 #include "ehem/system.h"
 
+#ifdef EHEM_TEST_KDF_SEAM
+#include <stdint.h>
+
+/*
+ * The SDK's hidden test seam (src/proto_auth.h, src/proto_auth.c:94; not
+ * exported from the shared library, so only a static-SDK target links it):
+ * a non-zero count replaces REQ-AUTH-001's 600 000 rounds in both the init
+ * and the login derivation, process-wide. Declared here rather than by
+ * including proto_auth.h, so that the public-API live targets keep src/ off
+ * their include path; tests/unit/test_kdf_env.c includes both declarations.
+ */
+void ehem_auth_test_set_kdf_iters(uint32_t iters);
+#endif
+
 /* CTest is told (SKIP_RETURN_CODE) that this exit status means "skipped". */
 #define EHEM_SKIP_EXIT 77
+
+#ifdef EHEM_TEST_KDF_SEAM
+/*
+ * The KDF count (REQ-BUILD-012 rev 3; see the header comment). The default
+ * is REQ-AUTH-001's pinned count, AUTH_PBKDF2_ITERS of src/proto_auth.c:34 —
+ * the count the SDK derives with when the seam is never called.
+ */
+#define EHEM_TEST_KDF_DEFAULT   600000u
+#define EHEM_TEST_KDF_UNSET     0      /* the variable is not set */
+#define EHEM_TEST_KDF_VALID     1      /* a count in 1..4294967295 */
+#define EHEM_TEST_KDF_MALFORMED (-1)   /* set, but not such a count */
+
+/*
+ * The strict parser of EHEM_TEST_KDF_ITERS, a pure function of the value `s`
+ * (NULL = unset): EHEM_TEST_KDF_UNSET for NULL; EHEM_TEST_KDF_VALID with
+ * *count set when `s` is one or more ASCII decimal digits and nothing else
+ * (no sign, no blank, no exponent, no base prefix; leading zeros are digits)
+ * whose value is 1..4294967295; else EHEM_TEST_KDF_MALFORMED ("", "0",
+ * "-1", "+5", "1e3", "10x", " 10", "10 ", "4294967296"), *count untouched.
+ */
+static inline int ehem_test_kdf_parse(const char *s, uint32_t *count)
+{
+    uint32_t v = 0;
+    const char *p;
+
+    if (s == NULL) {
+        return EHEM_TEST_KDF_UNSET;
+    }
+    if (s[0] == '\0') {
+        return EHEM_TEST_KDF_MALFORMED;
+    }
+    for (p = s; *p != '\0'; p++) {
+        uint32_t d;
+        if (*p < '0' || *p > '9') {
+            return EHEM_TEST_KDF_MALFORMED;
+        }
+        d = (uint32_t)(*p - '0');
+        if (v > (UINT32_MAX - d) / 10u) {
+            return EHEM_TEST_KDF_MALFORMED;      /* above 4294967295 */
+        }
+        v = v * 10u + d;
+    }
+    if (v == 0) {
+        return EHEM_TEST_KDF_MALFORMED;
+    }
+    *count = v;
+    return EHEM_TEST_KDF_VALID;
+}
+
+/*
+ * The effective count for the value `s` of EHEM_TEST_KDF_ITERS, pure: 1 with
+ * *count = the parsed value, or EHEM_TEST_KDF_DEFAULT when `s` is NULL; 0
+ * when `s` is malformed (*count untouched).
+ */
+static inline int ehem_test_kdf_effective(const char *s, uint32_t *count)
+{
+    uint32_t v = EHEM_TEST_KDF_DEFAULT;
+
+    if (ehem_test_kdf_parse(s, &v) == EHEM_TEST_KDF_MALFORMED) {
+        return 0;
+    }
+    *count = v;
+    return 1;
+}
+
+/*
+ * Read EHEM_TEST_KDF_ITERS once (idempotent; later calls return the first
+ * answer) and, when it is set, pass the count to the SDK's process-global
+ * seam ehem_auth_test_set_kdf_iters (one stderr line names it); unset → the
+ * seam is never called and the SDK keeps its 600 000. Returns 1 when the
+ * variable is set, 0 when not, and stores the effective count for
+ * ehem_test_kdf_iters(). Malformed → the reason on stderr and exit(1): no
+ * request has been sent by then (every caller runs before its first one).
+ */
+static inline int ehem_test_kdf_state(uint32_t *count_out)
+{
+    static int set = -1;                       /* -1: not read yet */
+    static uint32_t count = EHEM_TEST_KDF_DEFAULT;
+
+    if (set < 0) {
+        const char *s = getenv("EHEM_TEST_KDF_ITERS");
+        uint32_t v = EHEM_TEST_KDF_DEFAULT;
+
+        if (!ehem_test_kdf_effective(s, &v)) {
+            fprintf(stderr, "[kdf-count] EHEM_TEST_KDF_ITERS=\"%s\" is not a "
+                            "count of 1..4294967295 (ASCII decimal digits "
+                            "only) - nothing sent\n", s);
+            exit(1);
+        }
+        count = v;
+        set = (s != NULL);
+        if (set) {
+            ehem_auth_test_set_kdf_iters(count);
+            fprintf(stderr, "[kdf-count] EHEM_TEST_KDF_ITERS=%lu: init and "
+                            "sign-ins derive with %lu PBKDF2 rounds, not "
+                            "%lu (REQ-BUILD-012; a -sim target only)\n",
+                    (unsigned long)count, (unsigned long)count,
+                    (unsigned long)EHEM_TEST_KDF_DEFAULT);
+        }
+    }
+    if (count_out != NULL) {
+        *count_out = count;
+    }
+    return set;
+}
+
+/* Apply EHEM_TEST_KDF_ITERS (ehem_test_kdf_state); 1 when it is set. */
+static inline int ehem_test_kdf_apply(void)
+{
+    return ehem_test_kdf_state(NULL);
+}
+
+/* The count every init and sign-in of this process derives with: the
+ * variable's value, else EHEM_TEST_KDF_DEFAULT (applies it first). */
+static inline uint32_t ehem_test_kdf_iters(void)
+{
+    uint32_t count = EHEM_TEST_KDF_DEFAULT;
+
+    (void)ehem_test_kdf_state(&count);
+    return count;
+}
+#endif /* EHEM_TEST_KDF_SEAM */
 
 static inline const char *ehem_test_url(void)        { return getenv("EHEM_TEST_URL"); }
 static inline const char *ehem_test_passphrase(void) { return getenv("EHEM_TEST_PASSPHRASE"); }
@@ -145,13 +316,18 @@ static inline void ehem_test_apply_pace(ehem_options *opts)
  * TLS mode the environment asks for (EHEM_TEST_INSECURE=1, else
  * EHEM_TEST_CACERT, else system trust) and the optional pace
  * (EHEM_TEST_PACE_MS). ehem_test_ctx(), ehem_test_ctx_timeout() and the
- * firmware gate's probe share it.
+ * firmware gate's probe share it. Under EHEM_TEST_KDF_SEAM it first applies
+ * EHEM_TEST_KDF_ITERS (once per process; malformed → exit 1), so no context
+ * of the harness is created before the count is set.
  */
 static inline void ehem_test_options(ehem_options *opts)
 {
     const char *cacert   = getenv("EHEM_TEST_CACERT");
     const char *insecure = getenv("EHEM_TEST_INSECURE");
 
+#ifdef EHEM_TEST_KDF_SEAM
+    (void)ehem_test_kdf_apply();
+#endif
     ehem_options_init(opts);
     if (insecure != NULL && insecure[0] == '1') {
         opts->tls_mode = EHEM_TLS_INSECURE;
@@ -251,6 +427,25 @@ static inline int ehem_test_fw_is_13x(const char *fwv)
 }
 
 /*
+ * Pure: 1 when `fwv` ends in "-sim" and has something before it (the
+ * virtual HEM's "Encedo nGINE FW v1.3.1-sim" / "... v1.3.2-sim"), else 0 —
+ * "1.3.1", "1.3.1-simx", "-sim", "" and NULL are 0. Case-sensitive. The rule
+ * of the disposable-module guard's -sim read (disposable_env.h,
+ * REQ-TEST-010) and of the KDF count's firmware condition (REQ-BUILD-012).
+ */
+static inline int ehem_test_fw_is_sim(const char *fwv)
+{
+    static const char suffix[] = "-sim";
+    size_t n, s = sizeof suffix - 1;
+
+    if (fwv == NULL) {
+        return 0;
+    }
+    n = strlen(fwv);
+    return n > s && strcmp(fwv + n - s, suffix) == 0;
+}
+
+/*
  * The firmware gate (REQ-TEST-008), run by ehem_require_test_url() once
  * EHEM_TEST_URL is known to be set and BEFORE anything else talks to the
  * device: one ehem_system_version() (no token — the request is
@@ -266,6 +461,15 @@ static inline int ehem_test_fw_is_13x(const char *fwv)
  * exit(1) with the reason. EHEM_TEST_ANY_FIRMWARE=1 disables it (a note on
  * stderr, no request).
  *
+ * Under EHEM_TEST_KDF_SEAM with EHEM_TEST_KDF_ITERS set (REQ-BUILD-012 rev
+ * 4), the same read must also report a firmware ending in "-sim"
+ * (ehem_test_fw_is_sim), else exit 1 — before any sign-in, and checked
+ * first. EHEM_TEST_ANY_FIRMWARE=1 switches the whole gate off, that check
+ * included (REQ-TEST-008 as it stands; the user's decision 2026-11-29). A
+ * malformed EHEM_TEST_KDF_ITERS still ends the test before that (exit 1, no
+ * request). Without the macro check_sim stays 0 and the gate is the one
+ * above.
+ *
  * implements: REQ-TEST-008
  */
 static inline void ehem_test_require_firmware(void)
@@ -275,8 +479,15 @@ static inline void ehem_test_require_firmware(void)
     ehem_ctx *ctx = NULL;
     ehem_version_info *ver = NULL;
     ehem_rc rc;
+    int check_sim = 0;   /* REQ-BUILD-012 rev 4 (EHEM_TEST_KDF_SEAM only) */
 
+#ifdef EHEM_TEST_KDF_SEAM
+    check_sim = ehem_test_kdf_apply();   /* malformed: exit 1 here, no request */
+#endif
     if (any != NULL && strcmp(any, "1") == 0) {
+        /* The override switches the whole gate off — the -sim check of a set
+         * EHEM_TEST_KDF_ITERS included (REQ-TEST-008; user decision
+         * 2026-11-29). */
         fprintf(stderr, "[firmware-gate] disabled by EHEM_TEST_ANY_FIRMWARE\n");
         return;
     }
@@ -303,6 +514,17 @@ static inline void ehem_test_require_firmware(void)
                             "EHEM_TEST_ANY_FIRMWARE=1 for a target known to "
                             "be on 1.3.x\n");
         }
+        ehem_ctx_destroy(ctx);
+        exit(1);
+    }
+    if (check_sim && !ehem_test_fw_is_sim(ver->fwv)) {
+        fprintf(stderr, "[firmware-gate] EHEM_TEST_KDF_ITERS is set, but the "
+                        "target firmware \"%s\" is not a -sim build - a "
+                        "reduced client-side KDF count is only for a virtual "
+                        "HEM the run initialised itself (REQ-BUILD-012); "
+                        "nothing signed in\n",
+                ver->fwv != NULL ? ver->fwv : "");
+        ehem_system_version_free(ver);
         ehem_ctx_destroy(ctx);
         exit(1);
     }
@@ -441,9 +663,12 @@ static inline void ehem_test_reboot_if_requested(void)
  *   1. no device URL configured → print why and exit with the skip code, so
  *      CTest reports the test as skipped rather than failed (REQ-TEST-002;
  *      no request is sent);
- *   2. the firmware gate (REQ-TEST-008): exit 1 unless the target reports a
- *      1.3.x firmware (or EHEM_TEST_ANY_FIRMWARE=1);
- *   3. with EHEM_TEST_REBOOT_EACH=1, the per-test reboot above
+ *   2. under EHEM_TEST_KDF_SEAM, EHEM_TEST_KDF_ITERS applied (REQ-BUILD-012
+ *      rev 3): malformed → exit 1, no request;
+ *   3. the firmware gate (REQ-TEST-008): exit 1 unless the target reports a
+ *      1.3.x firmware (or EHEM_TEST_ANY_FIRMWARE=1) — and, with
+ *      EHEM_TEST_KDF_ITERS set, a firmware ending in "-sim";
+ *   4. with EHEM_TEST_REBOOT_EACH=1, the per-test reboot above
  *      (REQ-TEST-005) — once per binary; callers do not repeat it.
  */
 static inline void ehem_require_test_url(void)
@@ -454,6 +679,9 @@ static inline void ehem_require_test_url(void)
                 "(set it to a HEM device URL to run)\n");
         exit(EHEM_SKIP_EXIT);
     }
+#ifdef EHEM_TEST_KDF_SEAM
+    (void)ehem_test_kdf_apply();
+#endif
     ehem_test_require_firmware();
     ehem_test_reboot_if_requested();
 }

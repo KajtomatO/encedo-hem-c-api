@@ -183,6 +183,13 @@ ehem_add_unit_test(test_init SOURCES test_init.c)
 # certificate-name rule. Offline: no request, no environment.
 ehem_add_unit_test(test_live_gate SOURCES test_live_gate.c)
 
+# REQ-BUILD-012 rev 3: the live harness's KDF count (integration_env.h under
+# EHEM_TEST_KDF_SEAM, as the SDK's live-test targets compile it) — the strict
+# EHEM_TEST_KDF_ITERS parser, the effective count (600 000 when unset) and
+# the -sim rule. Pure functions of the value: no environment, no request.
+ehem_add_unit_test(test_kdf_env SOURCES test_kdf_env.c)
+target_compile_definitions(test_kdf_env PRIVATE EHEM_TEST_KDF_SEAM=1)
+
 # REQ-TEST-010: the disposable-module guard's pure functions in
 # tests/support/disposable_env.h — the URL / opt-in / proxy vectors and the
 # libcurl URL-parser facts the host rule relies on (curl_url, no request), so a

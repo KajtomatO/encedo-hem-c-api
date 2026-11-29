@@ -22,7 +22,8 @@
 # Linux, on `workflow_dispatch` and on `v*` tag pushes — every other push and
 # every pull request shows it skipped: it starts a fresh hem-playground module
 # on the runner's loopback interface, initialises it with a passphrase it
-# generates, runs `integration`, then `disruptive`, then `disposable` against
+# generates (and a reduced client-side PBKDF2 count, EHEM_TEST_KDF_ITERS),
+# runs `integration`, then `disruptive`, then `disposable` against
 # it and removes it — never a hosted or physical module. The Windows legs
 # never run a live label. See ARCHITECTURE.md §1, §9 and tests/README.md
 # ("Live tests in CI").
@@ -237,9 +238,21 @@ jobs:
     # limit: 3000 requests / min / module; the unpaced suite averages ~265).
     # Measured 2026-11-29 on local modules: 767 -> 469 s of tests per leg,
     # all green (user decision 2026-11-29). ./dev and physical runs keep 150.
+    # A reduced client-side PBKDF2 count (REQ-BUILD-012 rev 3, user decision
+    # 2026-11-29): playground_init initialises the job's own module, and the
+    # SDK's live tests sign in, at 1000 rounds instead of REQ-AUTH-001's
+    # 600 000 — the module stores only the X25519 public key its init
+    # derived, so the two agree. The harness and the helper refuse a
+    # malformed value (exit 1, nothing sent) and, with it set, a firmware
+    # that is not a -sim build (the harness exit 1, the helper's own -sim
+    # read exit 2; nothing signed in). The 600 000-round derivation stays
+    # covered by test_auth.c's fixture test, ./dev runs on the hosted module
+    # and the physical run (STEP-M14-310). Saves ~0.56 s per sign-in, ~350
+    # per leg.
     env:
       EHEM_TEST_URL: https://test.localhost
       EHEM_TEST_PACE_MS: '0'
+      EHEM_TEST_KDF_ITERS: '1000'
     steps:
       - name: Start the clock
         run: |

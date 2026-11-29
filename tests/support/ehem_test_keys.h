@@ -6,7 +6,8 @@
  *           a prefix sweep clears leftovers from interrupted runs)
  *
  * Header-only and PUBLIC-API-only (like integration_env.h) so it works for
- * integration tests that link the shared library. A test:
+ * live tests that see the public headers only (ehem_add_integration_test's
+ * targets: the static SDK target, include/ on the path, no src/). A test:
  *   1. mints labels with ehem_test_label() (always EHEMTEST-prefixed),
  *   2. registers each created kid with ehem_test_track(),
  *   3. calls ehem_test_cleanup() from its teardown (runs whether the body

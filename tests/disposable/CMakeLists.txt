@@ -6,19 +6,21 @@
 # (exit 77). In CI they run last in the live job (REQ-BUILD-012), in a
 # `ctest -L disposable` of their own, because they wipe the module.
 #
-# Declared like an integration test — public API on the shared SDK (the static
-# one when EHEM_BUILD_SHARED=OFF), cmocka — plus CURL::libcurl for the guard's
+# Declared like an integration test — public API, the static SDK target
+# itself (its PUBLIC include path is include/ only, src/ stays PRIVATE; static
+# because the harness's KDF hook reaches the hidden seam
+# ehem_auth_test_set_kdf_iters: EHEM_TEST_KDF_SEAM, defined for every target
+# of this directory — the helper playground_init included —, REQ-BUILD-012
+# rev 3), cmocka — plus CURL::libcurl for the guard's
 # URL parser; RUN_SERIAL keeps each of them from running beside any other test
 # under `ctest -j` (CTest keeps the declaration order only in a serial run, so
 # they run after the other labels in a plain serial `ctest`, never in a
 # parallel one — tests/README.md).
+add_compile_definitions(EHEM_TEST_KDF_SEAM=1)
+
 function(ehem_disposable_target name)
   add_executable(${name} ${ARGN})
-  if(TARGET encedo-hem)
-    target_link_libraries(${name} PRIVATE encedo-hem::encedo-hem CURL::libcurl)
-  else()
-    target_link_libraries(${name} PRIVATE ${EHEM_STATIC_TARGET} CURL::libcurl)
-  endif()
+  target_link_libraries(${name} PRIVATE ${EHEM_STATIC_TARGET} CURL::libcurl)
   target_include_directories(${name} PRIVATE
     ${PROJECT_SOURCE_DIR}/tests/support ${CMAKE_CURRENT_SOURCE_DIR})
   target_compile_options(${name} PRIVATE ${EHEM_WARNING_FLAGS})

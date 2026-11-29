@@ -270,7 +270,9 @@ static void test_proxy_vectors(void **state)
     assert_non_null(proxy_verdict(NULL, V_http, p, V_NO, "*"));
 }
 
-/* ehem_test_fw_is_sim (the -sim read's rule). */
+/* ehem_test_fw_is_sim (the -sim read's rule; defined in integration_env.h,
+ * which disposable_env.h includes — the KDF count's firmware condition,
+ * REQ-BUILD-012 rev 3, shares it). */
 static void test_fw_is_sim(void **state)
 {
     (void)state;

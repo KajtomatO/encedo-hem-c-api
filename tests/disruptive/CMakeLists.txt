@@ -4,6 +4,11 @@
 # `EHEM_ALLOW_DISRUPTIVE=1 ctest -L disruptive`. In CI only the live job runs
 # them, against the module that job created (REQ-BUILD-012). Every test here
 # carries TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT} (tests/CMakeLists.txt).
+#
+# Every target of this directory compiles the harness's KDF hook
+# (tests/support/integration_env.h, EHEM_TEST_KDF_SEAM; REQ-BUILD-012 rev 3)
+# and links the static SDK (ehem_test_support), where the hidden seam lives.
+add_compile_definitions(EHEM_TEST_KDF_SEAM=1)
 
 # hem-tool's live cert-install test (test_cert_install_live) moved to
 # encedo-hem-tool with the tool — M13, 2026-10-28. This directory is added

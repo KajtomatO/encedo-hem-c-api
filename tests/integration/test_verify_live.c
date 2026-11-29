@@ -19,9 +19,10 @@
  *           signature with ECDSA + the digest. The per-KID token count is
  *           pinned by the unit suite)
  *
- * PUBLIC API only (shared library), like test_keymgmt_mutate_live. Skips
- * (exit 77) without EHEM_TEST_URL/PASSPHRASE. EHEMTEST key hygiene per
- * REQ-TEST-003 (tracked cleanup, pass-or-fail).
+ * PUBLIC API only (ehem_add_integration_test: the static SDK target, public
+ * headers only). Skips (exit 77) without EHEM_TEST_URL/PASSPHRASE. EHEMTEST
+ * key hygiene per REQ-TEST-003 (tracked cleanup, pass-or-fail), like
+ * test_keymgmt_mutate_live.
  */
 #include <stdarg.h>
 #include <stddef.h>

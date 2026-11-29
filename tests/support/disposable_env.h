@@ -48,7 +48,10 @@
  * alone. EHEM_TEST_ANY_FIRMWARE does not switch this check off.
  *
  * Placement: test support, PUBLIC API + libcurl only — no SDK-internal and
- * no crypto-backend header (the tests_backend_free gate). Not inside
+ * no crypto-backend header (the tests_backend_free gate); the one internal
+ * symbol in reach is the seam ehem_auth_test_set_kdf_iters, which
+ * integration_env.h declares (no src/ header) under EHEM_TEST_KDF_SEAM only
+ * (the KDF count, REQ-BUILD-012 rev 3). Not inside
  * integration_env.h: encedo-hem-tool's live suites include that header from
  * their SDK submodule and would then need libcurl headers for nothing.
  * Binaries that include this header link CURL::libcurl.
@@ -356,22 +359,8 @@ static inline const char *ehem_test_disposable_guard(void)
     return ehem_test_proxy_refusal(host, vars);
 }
 
-/*
- * Pure: 1 when `fwv` ends in "-sim" and has something before it (the
- * virtual HEM's "Encedo nGINE FW v1.3.1-sim" / "... v1.3.2-sim"), else 0 —
- * "1.3.1", "1.3.1-simx", "-sim", "" and NULL are 0. Case-sensitive.
- */
-static inline int ehem_test_fw_is_sim(const char *fwv)
-{
-    static const char suffix[] = "-sim";
-    size_t n, s = sizeof suffix - 1;
-
-    if (fwv == NULL) {
-        return 0;
-    }
-    n = strlen(fwv);
-    return n > s && strcmp(fwv + n - s, suffix) == 0;
-}
+/* The -sim rule itself, ehem_test_fw_is_sim, lives in integration_env.h:
+ * the KDF count's firmware condition (REQ-BUILD-012 rev 3) uses it too. */
 
 /*
  * The -sim read after the guard (REQ-TEST-010, "Why not the firmware
@@ -449,10 +438,13 @@ static inline const char *ehem_test_disposable_sim_refusal(int *read_failed)
  *      loopback host, the proxy variables) — a refusal prints
  *      "[disposable-guard] skipped: <reason>" on stderr and exits 77, no
  *      request;
- *   2. the -sim read — not -sim: the same skip line and exit 77; a failed
+ *   2. under EHEM_TEST_KDF_SEAM (the SDK's own targets), EHEM_TEST_KDF_ITERS
+ *      applied (integration_env.h, REQ-BUILD-012 rev 3): malformed → exit
+ *      1, no request;
+ *   3. the -sim read — not -sim: the same skip line and exit 77; a failed
  *      read: exit 1 (the configured target is unusable, as at the firmware
  *      gate);
- *   3. ehem_require_test_url() — the REQ-TEST-002 skip, the REQ-TEST-008
+ *   4. ehem_require_test_url() — the REQ-TEST-002 skip, the REQ-TEST-008
  *      firmware gate (and the optional reboot-each, never set for these).
  * Never prints a passphrase.
  */
@@ -465,6 +457,9 @@ static inline void ehem_require_disposable(void)
         fprintf(stderr, EHEM_DISPOSABLE_TAG " skipped: %s\n", why);
         exit(EHEM_SKIP_EXIT);
     }
+#ifdef EHEM_TEST_KDF_SEAM
+    (void)ehem_test_kdf_apply();
+#endif
     why = ehem_test_disposable_sim_refusal(&read_failed);
     if (why != NULL) {
         if (read_failed) {

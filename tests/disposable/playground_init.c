@@ -20,6 +20,10 @@
  *   EHEM_TEST_PACE_MS     optional request pace
  *   EHEM_TEST_PASSPHRASE  the passphrase the job generated (never printed)
  *   EHEM_TEST_DISPOSABLE  must be exactly 1 (REQ-TEST-010)
+ *   EHEM_TEST_KDF_ITERS   optional: the client-side PBKDF2 count of the init
+ *                         and the read-back sign-in (REQ-BUILD-012 rev 3; the
+ *                         live job sets 1000, the tests then sign in at the
+ *                         same count); unset → REQ-AUTH-001's 600 000
  * `--policy <n>`: EHEM_POLICY_* bits, any base strtoul accepts (0x7, 7,
  * 07); a bit outside the three EHEM_POLICY_* ones is a usage error.
  *
@@ -27,6 +31,9 @@
  *   1. the guard (disposable_env.h ehem_test_disposable_guard: the opt-in,
  *      the parsed loopback host, the proxy variables) — no request before
  *      it; a refusal exits 2;
+ *   1a. EHEM_TEST_KDF_ITERS applied (integration_env.h ehem_test_kdf_apply,
+ *      the seam ehem_auth_test_set_kdf_iters): malformed → exit 1, no
+ *      request; the -sim read below already refuses a non-virtual target;
  *   2. one unauthenticated version read (ehem_test_disposable_sim_check):
  *      the firmware must end in "-sim" (defence in depth against a physical
  *      device behind a loopback forward) and be 1.3.x
@@ -55,6 +62,12 @@
 #include "integration_env.h"
 #include "disposable_env.h"
 #include "disposable_init.h"
+
+/* tests/disposable/CMakeLists.txt defines it for every target there: the
+ * helper must initialise at the count the live tests sign in with. */
+#ifndef EHEM_TEST_KDF_SEAM
+#error "playground_init needs EHEM_TEST_KDF_SEAM (the KDF count, REQ-BUILD-012)"
+#endif
 
 #define TAG "[playground-init]"
 
@@ -176,6 +189,9 @@ int main(int argc, char **argv)
                         "cfg.hostname takes\n");
         return 2;
     }
+    /* 1a. The KDF count (REQ-BUILD-012 rev 3): before the passphrase is
+     * used and before the first request; malformed → exit 1. */
+    (void)ehem_test_kdf_apply();
     pass = ehem_test_passphrase();
     if (pass == NULL || pass[0] == '\0') {
         fprintf(stderr, TAG " EHEM_TEST_PASSPHRASE is not set\n");

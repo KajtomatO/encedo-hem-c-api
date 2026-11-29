@@ -9,7 +9,8 @@
  *           device policy array; instanceid and the policy printed).
  *           REQ-TEST-009 (the host name rule). Unlike test_auth_live this
  *           uses ONLY the public API (ehem_login + ehem_system_config), so it
- *           links the shared library like the other integration tests.
+ *           is declared with ehem_add_integration_test (the static SDK
+ *           target, public headers only) like the other public-API tests.
  *           REQ-SYS-007 (live selftest: fls_state==0, repo_stats present,
  *           the 1.3.x cc_mode / fls_raw / selftests printed, a 409 (another
  *           on-demand run on the shared module) retried once after a

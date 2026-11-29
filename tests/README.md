@@ -179,13 +179,24 @@ ctest --test-dir build -L integration --output-on-failure
 | `EHEM_TEST_REBOOT_EACH=1` | reboot the device before each test binary (REQ-TEST-005; `./dev test it --reboot-each`) |
 | `EHEM_ALLOW_DISRUPTIVE=1` | run the `disruptive` tests (below) |
 | `EHEM_TEST_DISPOSABLE=1` | run the `disposable` tests — exactly `1`, and only against a loopback module the run created (REQ-TEST-010, below) |
+| `EHEM_TEST_KDF_ITERS` | the client-side PBKDF2 count of every init and sign-in of the SDK's own live tests and of `playground_init`, instead of REQ-AUTH-001's 600 000 (REQ-BUILD-012 rev 4) — only for a virtual HEM **initialised at the same count** (the module keeps only the public key its init derived): the live CI job sets `1000`; `./dev`, the `unit` legs and release.yml never set it. ASCII decimal digits, 1..4294967295, else exit 1 before any request; when set, the firmware gate also requires a `-sim` firmware (exit 1, nothing signed in) unless `EHEM_TEST_ANY_FIRMWARE=1` switches the gate off. encedo-hem-tool's suites ignore it (below) |
 
 The gating and device-context setup live in
 `tests/support/integration_env.h` (one helper, not copy-pasted per test;
 encedo-hem-tool's live suites include it from their SDK submodule):
 `ehem_require_test_url()` performs the skip, the firmware gate and the
 optional reboot, in that order; `ehem_test_ctx()` builds a context from the
-environment.
+environment. Its KDF hook (`EHEM_TEST_KDF_ITERS`) is compiled only where the
+build defines `EHEM_TEST_KDF_SEAM` — every target of `tests/integration`,
+`tests/disruptive` and `tests/disposable`, which therefore link the static
+SDK: the hook declares and calls the hidden seam
+`ehem_auth_test_set_kdf_iters`, which the shared library does not export
+(no `src/` header — the public-API tests link the static SDK target itself,
+whose include path is `include/` only; the internal-linking ones link
+`ehem_test_support` as before; so no live test runs on the shared library,
+whose exports the `export_symbols` and `consumer_interface` gates check).
+encedo-hem-tool's suites include the header without the macro and see it as
+before.
 
 **Firmware gate (REQ-TEST-008).** Before anything else talks to the device,
 every live binary reads `GET /api/system/version` (no token, any device
@@ -210,7 +221,13 @@ be on 1.3.x. That one unauthenticated, read-only GET is the only request a
 refused run sends. `EHEM_TEST_ANY_FIRMWARE=1` prints
 `[firmware-gate] disabled by EHEM_TEST_ANY_FIRMWARE` and skips the probe. The
 gate is deliberately stricter than `ehem_system_check_firmware()`: a later
-minor is a contract this suite has not been checked against.
+minor is a contract this suite has not been checked against. With
+`EHEM_TEST_KDF_ITERS` set, the same read must also report a firmware ending
+in `-sim`, else exit 1 before any sign-in (`[firmware-gate]
+EHEM_TEST_KDF_ITERS is set, but the target firmware "…" is not a -sim
+build …`), so a physical device does not receive a run of sign-ins with a
+wrongly derived key; `EHEM_TEST_ANY_FIRMWARE=1` switches the whole gate off,
+this check included.
 
 **No device identity (REQ-TEST-009).** A live test asserts nothing about the
 device that the device has not reported in the same run: no host name pin,
@@ -366,7 +383,8 @@ added last), a parallel one does not guarantee it, so run them in a
   model publishes on `127.0.0.1` only (Caddy's ports, nothing else, no host
   networking), builds and starts it with Docker Compose, takes Caddy's local
   root as `EHEM_TEST_CACERT`, and reaches the module as
-  `https://test.localhost`. It generates a passphrase into a 0600 file
+  `https://test.localhost`. The job's `env:` sets `EHEM_TEST_KDF_ITERS:
+  '1000'` (below). It generates a passphrase into a 0600 file
   under `$RUNNER_TEMP` (masked, never in `$GITHUB_ENV` or a log),
   initialises the fresh module with `tests/disposable/playground_init`
   (`--policy <leg>`; the guard above, the check-in a fresh module needs,
@@ -394,6 +412,24 @@ added last), a parallel one does not guarantee it, so run them in a
   (`ctest-logs-policy-<policy>`, 7 days) — after a step that searches them
   for the passphrase (a fixed-string match) and fails the job, uploading
   nothing, on a hit.
+- **The KDF count** (REQ-BUILD-012 rev 3): `playground_init` initialises
+  the module, and every live test signs in, with PBKDF2-HMAC-SHA256 at
+  `EHEM_TEST_KDF_ITERS` = 1000 rounds instead of REQ-AUTH-001's 600 000
+  (the hidden seam `ehem_auth_test_set_kdf_iters`, applied by the harness
+  once per process before the first request; `test_auth_live`'s own raw
+  derivation uses the same count). That works because the module stores
+  only the X25519 public key its init derived: init and sign-ins agree as
+  long as they use one count, and the module is the job's own. Only the
+  job sets it — `./dev`, the `unit` legs and release.yml never do — and
+  with it set the harness refuses a firmware that is not a `-sim` build
+  (exit 1 before any sign-in; the helper's own `-sim` read refuses with
+  exit 2), a malformed value before any request, so a physical device
+  does not receive a run of wrong-key sign-ins (`EHEM_TEST_ANY_FIRMWARE=1`
+  switches the harness's gate off, this check included).
+  The 600 000-round derivation stays proven by `test_auth.c`'s byte-exact
+  fixture test (every leg), by `./dev` runs on the hosted module and by the
+  physical run (STEP-M14-310). It removes the client's ~0.56 s per sign-in,
+  about 350 sign-ins per leg.
 - **Timeouts:** the job 45 min; each live test its CTest `TIMEOUT` (below).
 - **Windows:** no live leg (the playground is Linux containers); the
   Windows legs and the other Linux legs run `-L unit` only.
@@ -403,7 +439,9 @@ checks those rules on ci.yml and release.yml as text on every leg: only
 `live` runs a live label or sets `EHEM_TEST_URL` (to
 `https://test.localhost`), its `if:`, runner, matrix (the `policy:` line
 only — no `include:` / `exclude:`), pinned playground commit, permissions,
-step order, the skip check of each label's step, variables, upload path
+step order, the skip check of each label's step, variables (the KDF count
+only in the live job's own `env:`, a count of 1..4294967295, nowhere else —
+release.yml included), upload path
 and leak gate, the concurrency group, no `secrets` context (in any form),
 no `if:` that starts with an unquoted `!` (write `${{ !cancelled() }}` — a
 bare `!` is a YAML tag).
@@ -417,21 +455,28 @@ HTTPS), write the `.env` as the job does, `docker compose up -d` (it binds
 then with every other `EHEM_*` variable unset:
 
 ```sh
-export EHEM_TEST_URL=https://test.localhost EHEM_TEST_CACERT=$PWD/root.crt
-export EHEM_TEST_PASSPHRASE="$(openssl rand -base64 24)" EHEM_TEST_PACE_MS=0
-EHEM_TEST_DISPOSABLE=1 ./build/tests/disposable/playground_init --policy 0x7
-ctest --test-dir build -L integration --output-on-failure
-EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
-EHEM_TEST_DISPOSABLE=1 ctest --test-dir build -L disposable --output-on-failure
+(   # a subshell: none of these variables outlives the replay
+  export EHEM_TEST_URL=https://test.localhost EHEM_TEST_CACERT=$PWD/root.crt
+  export EHEM_TEST_PASSPHRASE="$(openssl rand -base64 24)" EHEM_TEST_PACE_MS=0
+  export EHEM_TEST_KDF_ITERS=1000   # the init and every sign-in: one count
+  EHEM_TEST_DISPOSABLE=1 ./build/tests/disposable/playground_init --policy 0x7
+  ctest --test-dir build -L integration --output-on-failure
+  EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
+  EHEM_TEST_DISPOSABLE=1 ctest --test-dir build -L disposable --output-on-failure
+)
 docker compose down -v -t 1      # the module and Caddy's CA go with it
 ```
 
-A fresh module per policy: the policy is set once at init. The job runs
+A fresh module per policy: the policy is set once at init, and so is the
+KDF count — a module initialised at one count accepts sign-ins at that
+count only, so keep `EHEM_TEST_KDF_ITERS` the same for the helper and every
+`ctest` call (or unset for all of them). The job runs
 unpaced (`EHEM_TEST_PACE_MS=0`): the 150 ms default of `./dev` answers a fw
 1.2.2 device stall the playground does not emulate; unpaced, a leg's tests
 take about 8 minutes instead of about 13 (measured locally 2026-11-29). Most
-of the rest is sign-ins: the client's PBKDF2 (600 000 rounds, ~0.56 s on the
-dev host) and the module's 500 ms sign-in delay, about 350 sign-ins per run.
+of the rest was sign-ins: the client's PBKDF2 (600 000 rounds, ~0.56 s on the
+dev host) — 1000 rounds since REQ-BUILD-012 rev 3 — and the module's 500 ms
+sign-in delay, about 350 sign-ins per run.
 
 ### Live-test timeouts
 

@@ -299,8 +299,9 @@ static void test_live_checkin_on_login(void **state)
 
 /*
  * One raw passphrase login that bypasses the client scope check: the
- * challenge GET, the REQ-AUTH-001 derivation (PBKDF2-HMAC-SHA256 600 000
- * rounds, salt = eid; X25519; ECDH with spk), an eJWT built with the internal
+ * challenge GET, the REQ-AUTH-001 derivation (PBKDF2-HMAC-SHA256 at the
+ * harness count — 600 000 rounds, or EHEM_TEST_KDF_ITERS where the run set
+ * it, REQ-BUILD-012 rev 3 —, salt = eid; X25519; ECDH with spk), an eJWT built with the internal
  * signer in the login builder's claim order (jti, aud, exp, iat, iss, scope)
  * whose `scope` claim is `scope_json` VERBATIM (a JSON string or array), and
  * the token POST. Returns the POST's rc (last-error on ctx); *get_ms and
@@ -336,9 +337,14 @@ static ehem_rc raw_login(ehem_ctx *ctx, const char *scope_json, long *get_ms,
     assert_int_equal(ehem_b64_std_decode(spk, strlen(spk), peer, sizeof peer),
                      EHEM_X25519_KEYSIZE);
 
+    /* The count the SDK's own sign-ins of this process use (the harness's
+     * ehem_test_kdf_iters: 600 000, or EHEM_TEST_KDF_ITERS): the module was
+     * initialised at it, so only it derives the key the module knows. The
+     * 600 000-round bytes themselves are test_auth.c's fixture test. */
     assert_int_equal(ehem_kdf_pbkdf2_sha256((const uint8_t *)pw, strlen(pw),
                                             (const uint8_t *)eid, strlen(eid),
-                                            600000, seed, sizeof seed),
+                                            ehem_test_kdf_iters(), seed,
+                                            sizeof seed),
                      EHEM_OK);
     assert_int_equal(ehem_x25519_keypair_from_seed(seed, priv, pub), EHEM_OK);
     assert_int_equal(ehem_x25519_shared(priv, peer, shared), EHEM_OK);
