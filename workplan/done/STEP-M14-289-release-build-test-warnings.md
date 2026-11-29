@@ -7,7 +7,7 @@ traces:
   architecture: ["ARCHITECTURE.md#9-testing-policy", "ARCHITECTURE.md#11-milestones"]
 depends_on: []
 evidence:
-  commits: []
+  commits: ["348aa35", "38047f4", "f649925"]   # inserted; start; the two test fixes (test_kdf's checked snprintf, test_keymgmt_search_live's descr fill) and the final STEP-M14-290 replay recorded; the done commit (statuses + TRACE) follows
   tests:
     - "2026-11-29, before the fix (scratchpad gcc16/, conda-forge gcc 16.2.0-7 via micromamba; gcc16_check.py replays every compile command): GCC 16 over a Release configure (-O3 -DNDEBUG, the project's -Werror) of both backends — 134 compiles each, 2 failing: tests/unit/test_kdf.c:114 (-Werror=format-truncation=, '%s' directive output may be truncated writing up to 199 bytes into a region of size 120) and tests/integration/test_keymgmt_search_live.c:146 (-Werror=stringop-overflow=, writing 16 bytes into a region of size 10, offset [118, 128] into descr128); the host GCC 13 fails both files the same way; GCC 16 over the Debug configures: test_kdf.c fails at -O2 only, -fsyntax-only clean."
     - "2026-11-29 12:55-12:59Z, after the fix (scratchpad step-m14-289/verify.sh, verify.out): GCC 16.2.0 and GCC 13 over the Release configure, wolfSSL and OpenSSL — 134 / 134 compiles each, 0 with a warning or error; GCC 16 over the Debug configures (-fsyntax-only and -O2) — 268 / 268 each, 0; ./dev ci gcc 53/53 + clang 53/53, ./dev ci --openssl gcc 53/53 + clang 53/53, ./dev test asan 53/53 (test_kdf green); MinGW cross build in Release against the MSYS2 packages (OpenSSL 4.1.0): the default, shared-only, static-only and OpenSSL legs each link 84 executables with 0 warnings."
@@ -62,4 +62,4 @@ at the push; a candidate for the user — BACKLOG, not this step).
       executable links under `-Werror`.
 - [x] `test_keymgmt_search_live` green on a local hem-playground module
       (the STEP-M14-290 replay of the final tree, both policies).
-- [ ] TRACE regenerated.
+- [x] TRACE regenerated.

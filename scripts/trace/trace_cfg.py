@@ -8,17 +8,20 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-29 (§6.2 ADDENDUM of the STEP-M14-290 review, approved by the user — REQ-TEST-010 rev 2: the "
-    "guard's no-proxy rule stated as libcurl's (`*` only as the whole value, an address matched exactly, no_proxy "
-    "before NO_PROXY, an entry with a blank inside ends the list), status kept (approved); REQ-BUILD-007 rev 6: MSYS2 "
-    "ships OpenSSL 4.1.0 since 2026-11-15, so the shim also builds on 4.x and the Windows leg's link assertion accepts "
-    "any libcrypto major — support stays 3.x — verified → needs-reverify; STEP-M14-288 inserted to do it; STEP-M14-289 "
-    "inserted (chore: two M14 tests fail -Werror in a Release configure — the release job's unit build). Earlier the "
-    "same day: STEP-M14-290 detailed (the user's CI decisions and the §6.2 report approved; REQ-TEST-002, REQ-TEST-007 "
-    "rev 3, REQ-BUILD-002 and REQ-SYS-022 rev 3 → needs-reverify; new REQ-TEST-010 and REQ-BUILD-012). Earlier: on "
-    "2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, "
-    "195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition "
-    "(below).)"
+    "Generated: 2026-11-29 (STEP-M14-289 DONE — chore: tests/unit/test_kdf.c checks its snprintf and "
+    "tests/integration/test_keymgmt_search_live.c fills its 128-byte descr before copying the prefix, so every "
+    "translation unit builds under -Werror in a Release configure (-O3 -DNDEBUG) with GCC 13 and GCC 16.2.0 — the "
+    "release workflow's package jobs build the unit suite in Release; found by the lead's GCC 16 pre-check before "
+    "the push of ci-live. Proof: GCC 16 and GCC 13 over every Release compile command of both backends clean, GCC "
+    "16 over the Debug ones clean, ./dev ci gcc + clang on both backends, ASan, the MinGW cross build of the four "
+    "Windows legs in Release; test_keymgmt_search_live green in the final STEP-M14-290 replay on both policies. "
+    "No status change. Same day, earlier: the §6.2 addendum of the STEP-M14-290 review (REQ-TEST-010 rev 2, "
+    "approved, status kept; REQ-BUILD-007 rev 6, verified → needs-reverify; STEP-M14-288 inserted, its fix "
+    "verified locally, open until the push run); STEP-M14-290 detailed (the user's CI decisions; REQ-TEST-002, "
+    "REQ-TEST-007 rev 3, REQ-BUILD-002 and REQ-SYS-022 rev 3 → needs-reverify; new REQ-TEST-010 and "
+    "REQ-BUILD-012). Earlier: on 2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, "
+    "070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, "
+    "020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
