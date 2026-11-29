@@ -8,17 +8,18 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-11-29 (§6.2 approved by the user — REQ-BUILD-012 rev 3: the CI live job initialises its own "
-    "module and runs every live test at a reduced client-side PBKDF2 count (EHEM_TEST_KDF_ITERS '1000' job-wide, "
-    "through the hidden seam ehem_auth_test_set_kdf_iters; the harness refuses a non--sim firmware when it is "
-    "set); status kept (approved, STEP-M14-290 in doing); REQ-AUTH-001's 600 000 pin unchanged. Same day: the "
-    "live job unpaced (EHEM_TEST_PACE_MS '0', the user's decision; 791 -> 483 s per leg locally); STEP-M14-287 "
-    "done (the Windows wolfSSL unit legs and the release job's Release unit runs: CI run 46277243834 all green), "
-    "the user's dispatch 46277961234 green (the job at pace 150); STEP-M14-288 (REQ-BUILD-007 verified), "
-    "STEP-M14-289, the §6.2 addendum (REQ-TEST-010 rev 2, REQ-BUILD-007 rev 6), STEP-M14-290 detailed. Earlier: "
-    "on 2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, "
-    "210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the "
-    "decomposition (below).)"
+    "Generated: 2026-11-29 (STEP-M14-290, REQ-BUILD-012 rev 3 / rev 4 implemented in the step's tree, not yet "
+    "done: the CI live job at EHEM_TEST_KDF_ITERS '1000' — the SDK's live-test harness (integration_env.h under "
+    "EHEM_TEST_KDF_SEAM) and playground_init pass it to the hidden seam ehem_auth_test_set_kdf_iters; with it set "
+    "the firmware gate refuses a non--sim firmware unless EHEM_TEST_ANY_FIRMWARE=1 switches the whole gate off "
+    "(rev 4, the user's decision 'ANY_FIRMWARE wins'; REQ-TEST-008 unchanged); the 13 public-API live tests link "
+    "the static SDK (accepted by the user); a new unit test test_kdf_env; the replay of record 262 s per leg (791 "
+    "s at pace 150 and 600 000 rounds). Status unchanged (REQ-BUILD-012 approved until STEP-M14-290 is done). "
+    "Same day: the live job unpaced; STEP-M14-287 done; the user's dispatch 46277961234 green; STEP-M14-288 "
+    "(REQ-BUILD-007 verified), STEP-M14-289, the §6.2 addendum (REQ-TEST-010 rev 2, REQ-BUILD-007 rev 6), "
+    "STEP-M14-290 detailed. Earlier: on 2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, "
+    "280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, "
+    "030, 020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
