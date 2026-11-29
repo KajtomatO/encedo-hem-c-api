@@ -144,6 +144,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   ehem_add_unit_test(test_secret_wire SOURCES test_secret_wire.c)
   target_link_options(test_secret_wire PRIVATE
     "LINKER:--wrap=free" "LINKER:--wrap=realloc")
+  # The test's own malloc / realloc / free calls must stay ordinary calls:
+  # as builtins the optimizer (-O2 / -O3 — the release job builds the suite
+  # in Release) deletes the marker copy into a block that is freed next (a
+  # dead store), and the harness self-check then sees nothing. The other
+  # half — glibc's `leaf` free hiding the wrappers' state — is the volatile
+  # state in test_secret_wire.c.
+  target_compile_options(test_secret_wire PRIVATE
+    -fno-builtin-malloc -fno-builtin-realloc -fno-builtin-free)
 endif()
 
 # REQ-OPS-010: ehem_random over GET /api/crypto/random/<n> — the chunks, the

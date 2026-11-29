@@ -399,9 +399,18 @@ static void test_ecdsa_verify_raw_curves(void **state)
         pub_c[0] = (uint8_t)(0x02 | (pub_u[2 * v->half] & 0x01));
         memcpy(pub_c + 1, pub_u + 1, v->half);
 
-        assert_int_equal(ehem_ecdsa_verify(v->curve, pub_u, 1 + 2 * v->half,
-                                           msg, msg_len, sig, 2 * v->half,
-                                           &valid), EHEM_OK);
+        ehem_rc rc = ehem_ecdsa_verify(v->curve, pub_u, 1 + 2 * v->half,
+                                       msg, msg_len, sig, 2 * v->half,
+                                       &valid);
+        /* secp256k1 is an optional curve of wolfSSL (HAVE_ECC_KOBLITZ; the
+         * MSYS2 package lacks it): a build without it says so. The NIST
+         * curves are required everywhere. */
+        if (rc == EHEM_ERR_UNSUPPORTED && v->curve == EHEM_ECDSA_SECP256K1) {
+            print_message("NOTE: secp256k1 is not compiled into this crypto "
+                          "backend build - skipped\n");
+            continue;
+        }
+        assert_int_equal(rc, EHEM_OK);
         assert_int_equal(valid, 1);
 
         valid = -1;

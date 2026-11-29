@@ -72,12 +72,16 @@ void *__real_realloc(void *p, size_t n);
 void __wrap_free(void *p);
 void *__wrap_realloc(void *p, size_t n);
 
-static int g_armed;
+/* The wrappers' state is volatile: glibc declares free / realloc __THROW
+ * (GCC's `leaf` — no access to this file's statics), so in a Release build
+ * GCC drops the window's arm store before a direct free() and keeps a
+ * g_log_len of 0 across it; the harness self-check then sees nothing. */
+static volatile int g_armed;
 static unsigned char g_log[8u << 20];
-static size_t g_log_len;
-static int g_log_overflow;
-static size_t g_released;
-static size_t g_moved;
+static volatile size_t g_log_len;
+static volatile int g_log_overflow;
+static volatile size_t g_released;
+static volatile size_t g_moved;
 
 static void log_block(const void *p)
 {

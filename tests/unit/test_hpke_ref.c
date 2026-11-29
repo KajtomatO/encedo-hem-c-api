@@ -43,6 +43,8 @@
 #include <string.h>
 #include <cmocka.h>
 
+#include "ehem/ehem.h"   /* ehem_global_init: wolfCrypt's global init */
+
 #include "crypto_ref.h"
 #include "hpke_ref.h"
 
@@ -1016,5 +1018,14 @@ int main(void)
         cmocka_unit_test(test_sizes_and_limits),
     };
     printf("[test_hpke_ref] crypto backend: %s\n", ref_backend());
-    return cmocka_run_group_tests(tests, NULL, NULL);
+    /* wolfCrypt's process-global init: the reference's RNG, X25519
+     * (blinding) and ECC (timing resistance) use wolfCrypt's RNG, whose
+     * global mutex exists only after wolfCrypt_Init() — without it these
+     * cases crash on Windows (MSYS2 wolfSSL 5.9.4), as test_crypto notes. */
+    if (ehem_global_init() != EHEM_OK) {
+        return 1;
+    }
+    int failed = cmocka_run_group_tests(tests, NULL, NULL);
+    ehem_global_cleanup();
+    return failed;
 }

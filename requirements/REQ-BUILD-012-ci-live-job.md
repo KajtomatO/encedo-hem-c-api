@@ -3,7 +3,7 @@ id: REQ-BUILD-012
 title: The live CI job — a fresh hem-playground module per job, integration / disruptive / disposable labels, on dispatch and v* tags
 status: approved
 priority: must
-revision: 1   # 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
+revision: 2   # 2026-11-29 (STEP-M14-290, record only): the locally provable criteria ticked with dated evidence (the offline ci.yml check, the init helper, the local replay of the committed job, tests/README) and the replay of record re-run after STEP-M14-288 / 289 / 287 changed code (last: tree identity c07c2def…a174f); the push / dispatch / rc1 criteria open; no meaning change, status kept (approved until STEP-M14-290 is done). Rev 1: 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
 source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 1 — "a self-hosted hem-playground module per CI job (Linux, gcc/wolfSSL; matrix policy 0x0 / 0x7; an in-job init with a loopback guard; Windows stays unit only). The hosted module stays the developers' target; no pool"; decision 2 — api.encedo.com: "ALL of it — the init's check-in and every cloud-contacting test, the disruptive ones included"; decision 4 — trigger: workflow_dispatch and release-candidate / release tags (v*), ordinary pushes stay unit only); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-BUILD-012 (approved)", its text as this statement; ARCHITECTURE.md §1, §9 and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: hem-playground f475f49 in Docker Compose, Caddy on 127.0.0.1:80/443, the module `test.localhost` unseeded with the RTC unset, Caddy's local CA, the self-signed attestation pair, the check-in before `auth/init`) and the lead's prototype `playground-experiment.yml` with its local replay (development d40cb3d, 2026-11-28/29: policy 0x0 integration 29 / 29 + disruptive 4 / 4, policy 0x7 29 / 29 + 4 / 4, about 12.5 min per policy job, no passphrase in the ctest logs; scratch, input to STEP-M14-290); .github/workflows/ci.yml (on: push without filters — tag pushes included —, pull_request, workflow_dispatch; workflow-level `concurrency` group `ci-${{ github.ref }}` with cancel-in-progress) and .github/workflows/release.yml (on: push to main and `v*` tags, workflow_dispatch) as of 2026-11-29
 depends_on: ["REQ-BUILD-002", "REQ-TEST-002", "REQ-TEST-007", "REQ-TEST-008", "REQ-TEST-010"]
 supersedes: null
@@ -195,6 +195,13 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       green in 795 s — init 8 s, 29 / 29 (667 s), 4 / 4 (75 s), 2 / 2
       (25 s); 0x7 in 788 s — 7 s, 29 / 29 (666 s), 4 / 4 (75 s), 2 / 2
       (26 s); no skipped test, the leak check clean, the same digests.
+      Re-run again 14:19-14:46Z after STEP-M14-287 (the wolfSSL shim's
+      curve check, three unit tests) — the replay of record: identity
+      c07c2defccca1121fc1f5e7c1f21f27c4c04414e58d86d571bda715d9efa174f
+      (ci.yml unchanged), the tree of the STEP-M14-287 fix commit: 0x0 in
+      791 s — 7 s, 29 / 29 (669 s), 4 / 4 (75 s), 2 / 2 (25 s); 0x7 in
+      793 s — 7 s, 29 / 29 (671 s), 4 / 4 (76 s), 2 / 2 (25 s); no skipped
+      test, the leak check clean.
 - [ ] A push of the branch carrying the job (STEP-M14-290): the `live` job
       is shown skipped, every `unit` leg green (run id).
 - [ ] The dispatched run (STEP-M14-290 — the lead commits on a branch, the

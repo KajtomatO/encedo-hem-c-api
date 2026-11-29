@@ -319,6 +319,14 @@ ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
     }
     *valid_out = 0;
 
+    /* A curve this wolfSSL build does not have is "this build can't", not
+     * bad input — as for a compressed point without HAVE_COMP_KEY below:
+     * secp256k1 needs HAVE_ECC_KOBLITZ, which the MSYS2 package (5.9.4)
+     * is built without (its import would fail as a protocol error). */
+    if (wc_ecc_get_curve_idx(curve_id) < 0) {
+        return EHEM_ERR_UNSUPPORTED;
+    }
+
     /* Library-side allocation: the DLL sizes its own ecc_key, so a prebuilt
      * wolfSSL with layout-changing options cannot overrun our stack (the
      * lesson of the M2 curve25519 investigation). */
