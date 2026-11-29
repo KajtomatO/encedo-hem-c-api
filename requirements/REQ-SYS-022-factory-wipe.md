@@ -93,7 +93,16 @@ body is fixed.
       — factory wipe → back uninitialised → check-in → init → verify — green
       on a fresh local hem-playground module for policy 0x0 and 0x7 and in
       both `live` legs of the dispatched CI run (run id); the guard
-      (REQ-TEST-010) refuses it against any other target.
+      (REQ-TEST-010) refuses it against any other target. *(2026-11-29,
+      STEP-M14-290 — local half: green on fresh local modules, policy 0x0
+      and 0x7 (the replay, 10:06-10:33Z, and its re-run after the review
+      fixes, 11:05-11:32Z) and 0x7 under ASan (10:04Z):
+      `{"wipeout":"factory"}` → 200 → `EHEM_OK`, back uninitialised with the
+      RTC unset, `https` false over `http://`, check-in, re-init, the policy
+      read back, `https` true; the guard refuses it on 127.0.0.2, a
+      userinfo URL, a proxy and a missing opt-in (exit 77, no request), and
+      its -sim read a non-sim firmware (exit 77). Open until the dispatched
+      CI run.)*
 - [ ] Attended run (REQ-TEST-007; on the virtual HEM in a session where
       the user grants the wipe, as decision D28 did for the decomposition
       session, or on a physical device only when the user decides — it

@@ -3,6 +3,9 @@
 #   ctest -L integration  real device, gated on EHEM_TEST_URL (STEP-M1-080)
 #   ctest -L disruptive   real device, mutates + reboots it; gated on
 #                         EHEM_TEST_URL + EHEM_ALLOW_DISRUPTIVE=1 (STEP-M2-060)
+#   ctest -L disposable   device wipe + init on a module the run itself
+#                         created; gated on EHEM_TEST_DISPOSABLE=1 + a loopback
+#                         EHEM_TEST_URL (REQ-TEST-010, STEP-M14-290)
 #
 # implements: REQ-BUILD-001 (CTest labels wired from the start)
 
@@ -40,13 +43,27 @@ function(ehem_add_unit_test name)
   set_tests_properties(${name} PROPERTIES LABELS unit)
 endfunction()
 
+# The CTest TIMEOUT (seconds) of every live test — the `integration`,
+# `disruptive` and `disposable` labels, set on each such test (unit tests keep
+# CTest's default). A property, not `ctest --timeout`: CTest applies the
+# command-line value only to tests WITHOUT the property, so a slower target
+# needs a configure with a larger value (e.g. the physical 1.3.1 device of
+# STEP-M14-310: -DEHEM_LIVE_TEST_TIMEOUT=<n>). 300 s: the slowest binary took
+# 101 s on the hosted virtual HEM, 72 s on a local one (STEP-M14-290 Notes 4).
+set(EHEM_LIVE_TEST_TIMEOUT 300 CACHE STRING
+  "CTest TIMEOUT (seconds) of every integration / disruptive / disposable test")
+if(NOT EHEM_LIVE_TEST_TIMEOUT MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR
+    "EHEM_LIVE_TEST_TIMEOUT must be a positive number of seconds, not '${EHEM_LIVE_TEST_TIMEOUT}'")
+endif()
+
 # ehem_add_integration_test(<name> SOURCES ...)
 # Links the shared library (public API only) — the static SDK when the build has
 # no shared variant (EHEM_BUILD_SHARED=OFF, REQ-BUILD-006) — and carries the
 # `integration` label. Gating is shared infra (tests/support/integration_env.h): the test
 # main() exits EHEM_SKIP_EXIT (77) when EHEM_TEST_URL is unset, and
 # SKIP_RETURN_CODE makes CTest report that as "Skipped", not a failure
-# (REQ-TEST-002).
+# (REQ-TEST-002). TIMEOUT: EHEM_LIVE_TEST_TIMEOUT.
 function(ehem_add_integration_test name)
   cmake_parse_arguments(A "" "" "SOURCES" ${ARGN})
   add_executable(${name} ${A_SOURCES})
@@ -60,7 +77,8 @@ function(ehem_add_integration_test name)
   target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
   target_compile_options(${name} PRIVATE ${EHEM_WARNING_FLAGS})
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+  set_tests_properties(${name} PROPERTIES LABELS integration SKIP_RETURN_CODE 77
+                                           TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 endfunction()
 
 # Disruptive live tests (label `disruptive`; MUTATE + REBOOT the device; gated
@@ -138,3 +156,9 @@ endif()
 # EHEM_ALLOW_DISRUPTIVE=1). Until M13 they hid behind the hem-tool target and
 # would have vanished silently with it (ARCHITECTURE.md §11 M13, plan risk 5).
 add_subdirectory(disruptive)
+# Disposable-class live tests (label `disposable`, REQ-TEST-007 rev 3): device
+# wipe + init on a module the run itself created, behind the REQ-TEST-010
+# guard; and the live CI job's init helper `playground_init` (REQ-BUILD-012,
+# not a CTest). Declared after `disruptive`, so a serial plain `ctest` runs
+# them last.
+add_subdirectory(disposable)

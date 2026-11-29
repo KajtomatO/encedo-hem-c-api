@@ -1,5 +1,7 @@
 # Integration tests (label `integration`). Real device; skipped unless
-# EHEM_TEST_URL is set (REQ-TEST-002). See tests/README.md.
+# EHEM_TEST_URL is set (REQ-TEST-002). See tests/README.md. Every test here
+# carries TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT} (tests/CMakeLists.txt) — the
+# helper sets it, the directly declared ones below set it themselves.
 
 ehem_add_integration_test(test_system_live SOURCES test_system_live.c)
 
@@ -21,7 +23,7 @@ target_link_libraries(test_attest_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_attest_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_attest_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_attest_live COMMAND test_attest_live)
-set_tests_properties(test_attest_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_attest_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-SYS-016: live key-storage reclaim report (defrag/check — a dry run,
 # nothing written, not audited; public API only). The reclaim itself is the
@@ -43,7 +45,7 @@ target_link_libraries(test_keymgmt_mutate_live PRIVATE ehem_test_support cmocka:
 target_include_directories(test_keymgmt_mutate_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_keymgmt_mutate_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_keymgmt_mutate_live COMMAND test_keymgmt_mutate_live)
-set_tests_properties(test_keymgmt_mutate_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_keymgmt_mutate_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-KEY-002: live descr prefix search (hit + no-match); REQ-KEY-011: the
 # type / mode filters and with_pubkey against the module's policy (public API
@@ -64,7 +66,7 @@ target_link_libraries(test_keymgmt_get_live PRIVATE ehem_test_support cmocka::cm
 target_include_directories(test_keymgmt_get_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_keymgmt_get_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_keymgmt_get_live COMMAND test_keymgmt_get_live)
-set_tests_properties(test_keymgmt_get_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_keymgmt_get_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-KEY-007/008: live update round-trip + import→ECDH cross-check + the
 # unknown-kid / label-required / dedup / type-support probes. Internal-linking
@@ -74,7 +76,7 @@ target_link_libraries(test_update_import_live PRIVATE ehem_test_support cmocka::
 target_include_directories(test_update_import_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_update_import_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_update_import_live COMMAND test_update_import_live)
-set_tests_properties(test_update_import_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_update_import_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-009: live wrap/unwrap — direct round-trip + tamper + width +
 # alignment probes + the ECDH-KEK byte-exact local wc_AesKeyWrap cross-check.
@@ -84,7 +86,7 @@ target_link_libraries(test_wrap_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_wrap_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_wrap_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_wrap_live COMMAND test_wrap_live)
-set_tests_properties(test_wrap_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_wrap_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-AUTH-008: live broker session probe (GET + POST-with-eid) — the one
 # notify endpoint under the plain integration label (REQ-TEST-006).
@@ -94,7 +96,7 @@ target_link_libraries(test_notify_session_live PRIVATE ehem_test_support cmocka:
 target_include_directories(test_notify_session_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_notify_session_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_notify_session_live COMMAND test_notify_session_live)
-set_tests_properties(test_notify_session_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_notify_session_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-AUTH-006, REQ-TEST-006: live ExtAuth pairing via the simulated
 # authenticator (init → reply → validate → code check → dedup 406 → mac).
@@ -104,7 +106,7 @@ target_link_libraries(test_ext_pair_live PRIVATE ehem_test_support cmocka::cmock
 target_include_directories(test_ext_pair_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_ext_pair_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_ext_pair_live COMMAND test_ext_pair_live)
-set_tests_properties(test_ext_pair_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_ext_pair_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-AUTH-007, REQ-TEST-006: live ExtAuth login round-trip via the simulated
 # authenticator (request → decrypt scheme-A entry → authreply → token → bearer
@@ -114,7 +116,7 @@ target_link_libraries(test_ext_login_live PRIVATE ehem_test_support cmocka::cmoc
 target_include_directories(test_ext_login_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_ext_login_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_ext_login_live COMMAND test_ext_login_live)
-set_tests_properties(test_ext_login_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_ext_login_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-SYS-009, REQ-SYS-021: live logger — the key triple checked with
 # ehem_logger_key_verify (the labelled proof; a flipped copy fails), the
@@ -135,7 +137,7 @@ target_link_libraries(test_derive_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_derive_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_derive_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_derive_live COMMAND test_derive_live)
-set_tests_properties(test_derive_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_derive_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-001 (+ REQ-KEY-006 live cross-check): live sign → local verify
 # through the crypto shim, either backend (the M4 gate criterion) + the sign
@@ -146,7 +148,7 @@ target_link_libraries(test_sign_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_sign_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_sign_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_sign_live COMMAND test_sign_live)
-set_tests_properties(test_sign_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_sign_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-003: live sign → device-side verify + tamper negatives (public API).
 ehem_add_integration_test(test_verify_live SOURCES test_verify_live.c)
@@ -158,7 +160,7 @@ target_link_libraries(test_ecdh_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_ecdh_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_ecdh_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_ecdh_live COMMAND test_ecdh_live)
-set_tests_properties(test_ecdh_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_ecdh_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-005: live HMAC round-trips + the derived-key HKDF-conflict probe.
 # Internal-linking (crypto shim X25519/HMAC), like test_ecdh_live.
@@ -167,7 +169,7 @@ target_link_libraries(test_hmac_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_hmac_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_hmac_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_hmac_live COMMAND test_hmac_live)
-set_tests_properties(test_hmac_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_hmac_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-006: live cipher matrix + HKDF-info probe. Internal-linking (shim
 # X25519 + crypto_ref HKDF/AES-GCM), like test_ecdh_live.
@@ -176,7 +178,7 @@ target_link_libraries(test_cipher_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_cipher_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_cipher_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_cipher_live COMMAND test_cipher_live)
-set_tests_properties(test_cipher_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_cipher_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-007/008: live ML-KEM/ML-DSA round trips, key rules, the ML-DSA modes,
 # the statuses and — on OpenSSL >= 3.5 — the external interop checks (crypto_ref
@@ -187,7 +189,7 @@ target_link_libraries(test_pqc_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_pqc_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_pqc_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_pqc_live COMMAND test_pqc_live)
-set_tests_properties(test_pqc_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_pqc_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-014: live X-Wing on an MLKEM768 + CURVE25519 pair — round trip with
 # one login for the scope set, implicit rejection, the low-order ct_X 406, the
@@ -198,7 +200,7 @@ target_link_libraries(test_xwing_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_xwing_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_xwing_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_xwing_live COMMAND test_xwing_live)
-set_tests_properties(test_xwing_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_xwing_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-015 / 016: live HPKE seal / open — every KEM on an HPKE-mode key and
 # the X-Wing pair, the 3 x 3 suites, the boundaries, the refusals and 406s, the
@@ -210,7 +212,7 @@ target_link_libraries(test_hpke_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_hpke_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_hpke_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_hpke_live COMMAND test_hpke_live)
-set_tests_properties(test_hpke_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_hpke_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-011: live crypto/kdf — the SP800-108 / ehem_hmac cross-check on a
 # created key, HKDF and SP800-108 byte-exact on SHA2-256 / SHA2-512 keys
@@ -222,7 +224,7 @@ target_link_libraries(test_kdf_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_kdf_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_kdf_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_kdf_live COMMAND test_kdf_live)
-set_tests_properties(test_kdf_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_kdf_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-OPS-012: live hmac/otp — HOTP / TOTP generate byte-exact on a SHA1 key
 # derived from a local ECDH (the seed known locally), verify matches and the
@@ -233,7 +235,7 @@ target_link_libraries(test_otp_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_otp_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_otp_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_otp_live COMMAND test_otp_live)
-set_tests_properties(test_otp_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_otp_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-AUTH-001/002/003: live authenticated token acquisition. Exception to the
 # public-API-only rule for integration tests — no public authenticated binding
@@ -245,7 +247,7 @@ target_link_libraries(test_auth_live PRIVATE ehem_test_support cmocka::cmocka)
 target_include_directories(test_auth_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_auth_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_auth_live COMMAND test_auth_live)
-set_tests_properties(test_auth_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77)
+set_tests_properties(test_auth_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # The two live tests of hem-tool's `random` and `keys rm` (test_random_live,
 # test_keys_rm_live) moved to encedo-hem-tool with the tool — M13, 2026-10-28

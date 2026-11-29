@@ -39,20 +39,53 @@ creates, on dispatch and `v*` tags only; the skip rule itself does not
 change.
 
 **Acceptance criteria:**
-- [ ] With `EHEM_TEST_URL` unset, `ctest` (all labels) exits green with the
+- [x] With `EHEM_TEST_URL` unset, `ctest` (all labels) exits green with the
       integration tests reported as skipped. *(Rev 1 criterion, still
       valid; never ticked — re-proven with the evidence by STEP-M14-290.)*
-- [ ] With `EHEM_TEST_URL` set, `ctest -L integration` runs the M1
+      — 2026-11-29 (STEP-M14-290): `ctest --test-dir build` (gcc / wolfSSL,
+      no label filter) with EHEM_TEST_URL, EHEM_TEST_PASSPHRASE,
+      EHEM_TEST_DISPOSABLE and EHEM_ALLOW_DISRUPTIVE unset → exit 0, "100%
+      tests passed, 0 tests failed out of 88": the 53 unit tests passed, the
+      35 live tests (integration 29, disruptive 4, disposable 2) reported
+      "Skipped" (test_system_live among them), no request sent.
+- [x] With `EHEM_TEST_URL` set, `ctest -L integration` runs the M1
       status/version round-trip against the real device. *(Rev 1 criterion,
       still valid — today `test_system_live` against the virtual HEM;
-      never ticked — re-proven by STEP-M14-290.)*
-- [ ] The gating mechanism is shared infrastructure (one helper), not
+      never ticked — re-proven by STEP-M14-290.)* — 2026-11-29
+      (STEP-M14-290): the local replay of the live job (10:06-10:33Z) set
+      `EHEM_TEST_URL=https://test.localhost` (a fresh local hem-playground
+      module, `v1.3.1-sim`) and ran `ctest --test-dir build -L integration`:
+      `test_system_live` Passed (0.8 s) on both legs, 29 / 29 each (the
+      uploaded `ctest-integration.log` of policy 0x0 and 0x7); the same in
+      the re-run after the review fixes (11:05-11:32Z; 0.79 s / 0.78 s).
+- [x] The gating mechanism is shared infrastructure (one helper), not
       copy-pasted per test. *(Rev 1 criterion, still valid —
       `ehem_require_test_url()` in `tests/support/integration_env.h`;
-      never ticked — re-proven by STEP-M14-290.)*
-- [ ] Rev 2: in CI, `EHEM_TEST_URL` is set only in the live job of
+      never ticked — re-proven by STEP-M14-290.)* — 2026-11-29
+      (STEP-M14-290): every `main()` under tests/integration calls
+      `ehem_require_test_url()` (29 of 29), every one under tests/disruptive
+      `ehem_require_disruptive()` (4 of 4, which calls
+      `ehem_require_test_url()`), and the disposable tests
+      `ehem_require_disposable()` (tests/support/disposable_env.h, which
+      ends in `ehem_require_test_url()`). The URL-unset skip (message, exit
+      77) lives in the shared test-support headers only, and no test copies
+      it: integration_env.h's `ehem_require_test_url()` for the integration
+      and disruptive tests; for the disposable ones the REQ-TEST-010 guard
+      in disposable_env.h, which must run before any request and so checks
+      the URL itself ("EHEM_TEST_URL is not set" → exit 77 before
+      `ehem_require_test_url()` is reached).
+- [x] Rev 2: in CI, `EHEM_TEST_URL` is set only in the live job of
       REQ-BUILD-012, to the loopback URL of the module that job started
       (`https://test.localhost`); no other job of ci.yml and nothing in
       release.yml sets it — asserted by the offline check of ci.yml
       (REQ-BUILD-002; STEP-M14-290), with release.yml searched by the same
-      check.
+      check. — 2026-11-29 (STEP-M14-290): tests/unit/check_ci_workflow.cmake
+      (CTest `ci_workflow`, label `unit`; green on `./dev ci` gcc + clang,
+      `--openssl` gcc + clang, ASan) fails on any EHEM_TEST_URL outside the
+      live job or in release.yml, and on a live-job assignment other than
+      `https://test.localhost`; ci.yml sets it once, in the live job's
+      `env:`. Negative copies (step-m14-290/ci_check/negatives.py):
+      EHEM_TEST_URL in a Windows step → "EHEM_TEST_URL outside the live job
+      (job 'windows-mingw')" + "the Windows job 'windows-mingw' runs a live
+      label or names EHEM_TEST_URL"; the live value changed to another host →
+      "the live job sets EHEM_TEST_URL to '…' - only https://test.localhost".

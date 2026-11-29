@@ -70,7 +70,7 @@ the error model and the device status table are docs/API-GUIDE.md
 | GET | `/api/auth/token` | 633 | All | BOUND | the passphrase login: `ehem_login` (lazy — the first authenticated call or `ehem_auth_prefetch` runs the exchange), the drift / RTC recoveries | REQ-AUTH-001, REQ-AUTH-003, REQ-AUTH-004, REQ-AUTH-005 |
 | POST | `/api/auth/token` | 702 | All | BOUND | the same exchange (the signed eJWT → the bearer); `ehem_auth_prefetch` for a scope set | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-013, REQ-AUTH-014 |
 | GET | `/api/auth/init` | 853 | All | BOUND | `ehem_device_init` (the challenge) | REQ-AUTH-011 |
-| POST | `/api/auth/init` | 920 | All | BOUND | `ehem_device_init`, `ehem_init_params_init`, `ehem_init_info_free`; the master secret from `ehem_mnemonic_generate` / `ehem_master_secret_from_mnemonic`; attended-only verification (REQ-TEST-007) | REQ-AUTH-011, REQ-AUTH-012 |
+| POST | `/api/auth/init` | 920 | All | BOUND | `ehem_device_init`, `ehem_init_params_init`, `ehem_init_info_free`; the master secret from `ehem_mnemonic_generate` / `ehem_master_secret_from_mnemonic`; verified attended on hosted and physical modules, by disposable-class tests on a module the run created (REQ-TEST-007 rev 3) | REQ-AUTH-011, REQ-AUTH-012 |
 | POST | `/api/auth/ext/init` | 1059 | All | BOUND | `ehem_ext_init` | REQ-AUTH-006 |
 | POST | `/api/auth/ext/validate` | 1134 | All | BOUND | `ehem_ext_validate` | REQ-AUTH-006 |
 | POST | `/api/auth/ext/mac` | 1234 | All | BOUND | `ehem_ext_mac` | REQ-AUTH-006 |
@@ -164,10 +164,11 @@ What firmware 1.3.1 changed on the bound routes:
   (`ehem_system_wipeout(ctx, mode)`: `{"wipeout":true}` classic, or
   `{"wipeout":"factory"}`, REQ-SYS-022). A 1.3.1 wipe also runs in an FLS
   state and over `http://` (the upgrade path, OAS 452-463); a PPA classic
-  wipe keeps the `/tmp` TLS files (OAS 46, 540-543); verified attended
-  only (REQ-TEST-007). The other writes — `user`, `email`, `origin`, the
-  option booleans, `storage_*`, `userkey*`, `gen_csr` — stay unbound: no
-  consumer requirement needs device administration; the passphrase change
+  wipe keeps the `/tmp` TLS files (OAS 46, 540-543); verified attended on
+  hosted and physical modules, by disposable-class tests on a module the
+  run created (REQ-TEST-007 rev 3). The other writes — `user`, `email`,
+  `origin`, the option booleans, `storage_*`, `userkey*`, `gen_csr` — stay
+  unbound: no consumer requirement needs device administration; the passphrase change
   (`userkey` with the 1.3.1 proof of the current password, OAS 490-496) is
   BACKLOG item 13, the rest BACKLOG candidates. The POST reply's `csr` /
   `genuine` are not parsed (tolerant policy).

@@ -123,8 +123,23 @@ firmware string was ruled out by the experiment (the hosted module is
       host of `https://[::1]/` is `[::1]`, of `https://localhost:x@evil/`
       is `evil`, of `https://LOCALHOST/` is `LOCALHOST`, of
       `https://127.1/` is `127.0.0.1` (accepted). Green on every CI leg
-      (Linux and Windows libcurl).
-- [ ] Refusal before any request (STEP-M14-290; scratch stub logged in the
+      (Linux and Windows libcurl). *(2026-11-29, STEP-M14-290 — local
+      half: tests/unit/test_disposable_guard.c (8 cmocka tests: every
+      vector above, the wrong opt-ins plus `" 1"` and `"11"`, the four
+      pinned facts, the proxy vectors with each of the six proxy variables,
+      `no_proxy` read before `NO_PROXY`, IPv4 exact-only, an entry with a
+      blank inside ending the list uncovered — `foo bar,localhost`,
+      `a b,::1`, `a b,127.0.0.1`: libcurl 8.9 and later stop there and use
+      the proxy, found by the review —, and `ehem_test_fw_is_sim`) green on
+      libcurl 8.5.0 under `./dev ci` gcc + clang, `./dev ci --openssl` gcc +
+      clang and `./dev test asan`; a scratch probe found no no-proxy value
+      the guard accepts while libcurl 8.10.1 or 8.5.0 sends the request to
+      the proxy (STEP-M14-290 evidence); the MinGW cross build links it
+      against MSYS2's libcurl 8.23.0 (not run: no Windows host). The guard's
+      no-proxy rule is stricter than the "Proxies" bullet's wording — a
+      statement change for the lead (STEP-M14-290 evidence.notes,
+      deviation 4). Open until the CI legs of the pushed branch run it.)*
+- [x] Refusal before any request (STEP-M14-290; scratch stub logged in the
       step evidence): a local HTTP stub on `127.0.0.2:<port>` (loopback
       range, not an accepted host) logs every request; with
       `EHEM_TEST_URL=http://127.0.0.2:<port>` and
@@ -136,12 +151,48 @@ firmware string was ruled out by the experiment (the hosted module is
       non-zero; with the
       stub on `127.0.0.1:<port>`, `EHEM_TEST_URL=http://127.0.0.1:<port>`
       and the opt-in unset, the same; the stub logs no request in any of
-      these runs.
-- [ ] Every test under `tests/disposable/` and the init helper call the
+      these runs. — 2026-11-29 (STEP-M14-290): scratch stubs
+      (step-m14-290/stub/run_stubs.sh, a logging Python HTTP server on
+      `127.0.0.2:<port>` and one on `127.0.0.1:<port>`, a dummy passphrase
+      set): with `EHEM_TEST_URL=http://127.0.0.2:<port>` +
+      `EHEM_TEST_DISPOSABLE=1`, with `http://localhost:x@127.0.0.2:<port>/`,
+      with `http://test.localhost:<port>` + `http_proxy=http://127.0.0.2:<port>`
+      (`NO_PROXY` unset), and with the stub on `http://127.0.0.1:<port>` and
+      the opt-in unset, `test_wipe_classic_disposable` and
+      `test_wipe_factory_disposable` exit 77 (`[disposable-guard] skipped:
+      the host of EHEM_TEST_URL is not a loopback host` / `a proxy variable
+      applies to the host of EHEM_TEST_URL` / `EHEM_TEST_DISPOSABLE is not
+      exactly 1`) and `playground_init --policy 0x0` exits 2 (`REFUSED: …`,
+      the same reasons); `ctest -L disposable` reports both Skipped; both
+      stubs logged 0 requests. The ASan build: the same refusals and nine
+      more (usage, `yes`, the URL unset, the passphrase unset) with no
+      sanitizer report (step-m14-290/stub/asan_refusals.sh).
+- [x] Every test under `tests/disposable/` and the init helper call the
       guard before their first device request (code review of the files;
-      `git grep` evidence in STEP-M14-290).
+      `git grep` evidence in STEP-M14-290). — 2026-11-29 (STEP-M14-290):
+      `tests/disposable/` = test_wipe_classic_disposable.c and
+      test_wipe_factory_disposable.c (each `main()` is `wipe_main()`, whose
+      first call is `ehem_require_disposable()`: the guard, then the -sim
+      read, then `ehem_require_test_url()`), playground_init.c (argument
+      parsing, then `ehem_test_disposable_guard()` — the same function — before
+      the passphrase is read, `ehem_global_init()` and the first request);
+      disposable_init.h / disposable_wipe.h hold the shared sequence and send
+      nothing at include time. `git grep --untracked -n
+      'ehem_require_disposable()\|ehem_test_disposable_guard()' tests/disposable`
+      → disposable_wipe.h:445, playground_init.c:165. The refusal-before-any-
+      request runs above confirm it on the wire.
 - [ ] In the live CI job (REQ-BUILD-012) the `disposable` tests run — not
       skipped — on both policy legs (the dispatched run, STEP-M14-290; run
-      id).
-- [ ] tests/README.md documents `EHEM_TEST_DISPOSABLE`, the host rule and
-      the `disposable` label (STEP-M14-290).
+      id). *(2026-11-29, STEP-M14-290 — local half: the job's disposable
+      step fails when its ctest log shows CTest's `***Skipped` /
+      `(Skipped)` mark — ctest itself exits 0 on a skip, found by the
+      review — and `ci_workflow` fails a copy without that check; the
+      local replay of the job ran both tests, not skipped, on both legs.
+      Open until the dispatched run.)*
+- [x] tests/README.md documents `EHEM_TEST_DISPOSABLE`, the host rule and
+      the `disposable` label (STEP-M14-290). — 2026-11-29: the label table
+      (`disposable` row), the variable table (`EHEM_TEST_DISPOSABLE=1`), the
+      new section "Running disposable tests" (the guard: opt-in, the host
+      rule on libcurl's parsed host with the refused forms, the proxy
+      condition, then the -sim read; RUN_SERIAL and the run order) and "Live
+      tests in CI".

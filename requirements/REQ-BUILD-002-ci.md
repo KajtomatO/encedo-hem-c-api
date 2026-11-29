@@ -46,7 +46,17 @@ STEP-M14-290 placeholder, 63d6def of 2026-11-27) and confirmed absent on
       Windows job runs a live label — asserted by an offline check of
       ci.yml run as a `unit`-label CTest on every leg (STEP-M14-290), whose
       negative case (a scratch copy of ci.yml with `-L integration` in a
-      `linux` step) fails the check.
+      `linux` step) fails the check. *(2026-11-29, STEP-M14-290 — local
+      half: the check is tests/unit/check_ci_workflow.cmake, CTest
+      `ci_workflow`, label `unit`; green under `./dev ci` gcc + clang,
+      `./dev ci --openssl` gcc + clang and `./dev test asan`; the negative
+      copy → "job 'linux' runs ctest with -L integration - every ctest call
+      outside the live job runs -L unit and no other -L", a Windows step
+      with `-L integration` → also "the Windows job 'windows-mingw' runs a
+      live label …", `cmake --build build --target test` → "runs the CTest
+      suite through the build tool"; ci.yml's two unit steps and the live
+      job's three label steps are the only ctest calls. Open until the CI
+      legs of the pushed branch — Windows MSYS2 CMake included — run it.)*
 
 **History (rev 1):**
 - [x] Integration and disruptive (né dangerous) labels are never executed in CI. *(only

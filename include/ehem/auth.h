@@ -201,8 +201,11 @@ EHEM_API ehem_rc ehem_auth_prefetch(ehem_ctx *ctx, const char *scopes);
 
 /* ==========================================================================
  * Device initialisation (REQ-AUTH-011) and the Manager-compatible master
- * secret (REQ-AUTH-012). Both are verified ATTENDED-ONLY (ARCHITECTURE.md §9):
- * no live test exists for them; hem-tool init-device drives them by hand.
+ * secret (REQ-AUTH-012). Against hosted and physical modules both are
+ * verified in ATTENDED runs only (ARCHITECTURE.md §9; encedo-hem-tool's
+ * init-device drives them by hand); their live tests are the disposable class
+ * (tests/disposable/), which runs only on a module the run itself created
+ * (REQ-TEST-007 rev 3).
  * implements: REQ-AUTH-011, REQ-AUTH-012
  * ========================================================================== */
 

@@ -6,8 +6,9 @@ CTest labels partition the suites (ARCHITECTURE.md §9):
 |-------|------|--------------|
 | `unit` | Offline, fake transport, no network | Every build, both platforms, CI |
 | `integration` | Real HEM device (firmware 1.3.x) over HTTPS | Only when `EHEM_TEST_URL` is set (REQ-TEST-002); a target not on 1.3.x fails the firmware gate (REQ-TEST-008) |
-| `disruptive` | Mutates device availability/state (reboot / firmware) | Never automatically; needs `EHEM_TEST_URL` **and** `EHEM_ALLOW_DISRUPTIVE=1` |
-| *(none — attended-only)* | Device wipe and device initialisation (`ehem_system_wipeout`, `ehem_device_init`; encedo-hem-tool's commands over them likewise) | **No CTest at all**, not even `disruptive` (REQ-TEST-007, user decision 2026-10-07): attended runs only, recorded in the owning REQ and step; their fake-transport unit tests still run under `unit` |
+| `disruptive` | Mutates device availability/state (reboot / firmware) | Never automatically against a real device; needs `EHEM_TEST_URL` **and** `EHEM_ALLOW_DISRUPTIVE=1`; in CI only in the live job, against its own module ([Live tests in CI](#live-tests-in-ci)) |
+| `disposable` | Live device wipe and initialisation (`ehem_system_wipeout`, `ehem_device_init`) on a module the run itself created (`tests/disposable/`, REQ-TEST-007 rev 3) | Only with `EHEM_TEST_DISPOSABLE=1` **and** a loopback `EHEM_TEST_URL` (REQ-TEST-010, [the guard](#running-disposable-tests)); in CI last in the live job |
+| *(none — attended-only)* | Device wipe and initialisation of a **hosted or physical** module (the developers' virtual HEM, a real device; encedo-hem-tool's commands over them likewise) | **No CTest reaches them**, whatever the label (REQ-TEST-007, user decision 2026-10-07, narrowed 2026-11-29): attended runs only, recorded in the owning REQ and step; the fake-transport unit tests still run under `unit` |
 
 ## Running unit tests
 
@@ -45,7 +46,9 @@ SDK objects). The switch and OpenSSL legs then install the build and assert
 what it links (`ci.yml`, "Assert the link result"). `./dev build
 --static-only|--shared-only|--deps …|--openssl` builds the same sets
 locally, each in its own directory. Every leg also compiles `examples/`
-(REQ-API-007) and `tests/release/tls-probe`. The Linux legs run on
+(REQ-API-007), `tests/release/tls-probe` and the live job's init helper
+`tests/disposable/playground_init`, and runs the `ci_workflow` check of the
+workflow files ([Live tests in CI](#live-tests-in-ci)). The Linux legs run on
 `ubuntu-latest` and the Windows legs on MSYS2's current packages, so a new
 compiler reaches the matrix before the dev host has it: MSYS2's GCC 16
 (2026-10-13, `-Wunterminated-string-initialization`) and Ubuntu 26.04's
@@ -174,6 +177,8 @@ ctest --test-dir build -L integration --output-on-failure
 | `EHEM_TEST_HOSTNAME` | the host name the device is configured with, when the run wants it checked (REQ-TEST-009) |
 | `EHEM_TEST_ANY_FIRMWARE=1` | disable the firmware gate (REQ-TEST-008) |
 | `EHEM_TEST_REBOOT_EACH=1` | reboot the device before each test binary (REQ-TEST-005; `./dev test it --reboot-each`) |
+| `EHEM_ALLOW_DISRUPTIVE=1` | run the `disruptive` tests (below) |
+| `EHEM_TEST_DISPOSABLE=1` | run the `disposable` tests — exactly `1`, and only against a loopback module the run created (REQ-TEST-010, below) |
 
 The gating and device-context setup live in
 `tests/support/integration_env.h` (one helper, not copy-pasted per test;
@@ -264,10 +269,173 @@ The four disruptive tests and why each is gated (firmware 1.3.x):
 | `test_defrag_start_live` | REQ-SYS-017 | the key-storage reclaim request: when the module has something to reclaim it **reboots** and rewrites its key storage — every token of every user ends; the test waits for the restart and checks that its `EHEMTEST` key keeps its KID and label |
 
 To run one of them alone, call its binary with `EHEM_ALLOW_DISRUPTIVE=1`
-(`./dev test it -d` runs all four). Device wipe and initialisation have no
-live test at all (attended-only, REQ-TEST-007), not even here. hem-tool's
+(`./dev test it -d` runs all four). Device wipe and initialisation are not
+in this label: against a hosted or physical module they are attended only,
+and their live tests are the `disposable` class below, which runs only
+against a module the run itself created (REQ-TEST-007 rev 3). hem-tool's
 `cert-install` live test moved to encedo-hem-tool with the tool.
 
 > Disposable-device policy (ARCHITECTURE.md §9): from M3, tests that create
 > keys must use the `EHEMTEST` label prefix and must never touch the protected
 > set (device TLS material, paired phone authenticators).
+
+## Running disposable tests
+
+`tests/disposable/` holds the live tests of device wipe and device
+initialisation (label `disposable`): `test_wipe_classic_disposable` and
+`test_wipe_factory_disposable` each read the module's personalisation,
+wipe it (`EHEM_WIPE_CLASSIC` / `EHEM_WIPE_FACTORY`), wait until it reports
+itself uninitialised, probe the uninitialised module on contexts that never
+logged in (`ehem_random` without a token; `ehem_hpke_seal` to a public key
+→ 409; `ehem_device_init` before the check-in → `EHEM_ERR_DEVICE` / 403
+"device RTC not set"), check in, re-initialise it with the same passphrase,
+policy, user and host name, and verify (the policy read back, a second init
+→ `EHEM_ERR_STATE` / 409). The factory test also prints the `https` member
+of the status read over `http://`. Both leave the module initialised as they
+found it, so their order does not matter.
+
+They destroy the module's identity, so they are for a module **the run
+itself created** — the live CI job's, or one you start on your own machine
+(below) — never the hosted virtual HEM or a physical device. Before its
+first request each test passes the guard of `tests/support/disposable_env.h`
+(REQ-TEST-010), else it skips (exit 77, no request) and names the failed
+condition on stderr (`[disposable-guard] skipped: …`):
+
+- `EHEM_TEST_DISPOSABLE` is exactly `1` (`0`, `yes`, `true`, `1 ` refuse);
+- the **host of `EHEM_TEST_URL`, as libcurl's URL parser returns it**
+  (`curl_url`, the parser behind the SDK's requests) is a loopback host:
+  `127.0.0.1`, `[::1]`, `localhost`, or a name ending in `.localhost`
+  (ASCII case-insensitive; `test.localhost` is the playground module).
+  Everything else is refused — another address, a trailing dot
+  (`localhost.`), the bare `.localhost`, names that only contain a loopback
+  name (`x.localhost.evil`), and URLs whose host is elsewhere: userinfo
+  (`https://localhost:x@evil/` is host `evil`), query or fragment
+  (`https://evil?.localhost`). Numeric IPv4 spellings libcurl turns into
+  `127.0.0.1` (`127.1`) pass. libcurl resolves `localhost` and
+  `*.localhost` itself, without `/etc/hosts` or DNS;
+- no proxy variable applies to that host: when `http_proxy`, `HTTP_PROXY`,
+  `https_proxy`, `HTTPS_PROXY`, `ALL_PROXY` or `all_proxy` is set and
+  non-empty, `no_proxy` (or, when that is unset, `NO_PROXY`) must cover the
+  host — the whole value `*`, or a comma-separated entry equal to the host
+  or a domain suffix of a host name (`localhost` covers `test.localhost`;
+  `::1` covers `[::1]`; an address only exactly). Blanks around an entry
+  are fine; an entry with a blank inside ends the list, uncovered
+  (`foo bar,localhost` covers nothing): libcurl 8.9 and later — the CI
+  runner's, MSYS2's — stop reading the list there and send the request to
+  the proxy, older libcurl splits at the blank; the guard trusts neither.
+
+Then one unauthenticated version read must report a firmware ending in
+`-sim` (a physical device forwarded to a loopback port is refused there —
+skip 77; a failed read is exit 1; `EHEM_TEST_ANY_FIRMWARE` does not switch
+it off), then the usual `ehem_require_test_url()` (the firmware gate). The
+guard's pure functions have a unit test (`test_disposable_guard`) that also
+pins the libcurl parser facts the rule relies on, so a libcurl change shows
+up on every CI leg. `EHEM_TEST_PASSPHRASE` is required (unset → skip).
+
+```sh
+# against a module you started yourself on this machine (see "Live tests in CI")
+EHEM_TEST_URL=https://test.localhost EHEM_TEST_CACERT=<caddy root.crt> \
+EHEM_TEST_PASSPHRASE="..." EHEM_TEST_DISPOSABLE=1 \
+  ctest --test-dir build -L disposable --output-on-failure
+```
+
+Both tests are `RUN_SERIAL`: under `ctest -j` / `CTEST_PARALLEL_LEVEL` no
+other test runs beside them. They must run after every other live label —
+they wipe the module — and CTest keeps the declaration order only in a
+serial run: a plain serial `ctest` runs them last (`tests/disposable` is
+added last), a parallel one does not guarantee it, so run them in a
+`ctest -L disposable` of their own after the others, as the CI job does.
+
+## Live tests in CI
+
+`.github/workflows/ci.yml` has a job `live` (REQ-BUILD-012; ARCHITECTURE
+§1, §9) besides the `unit` legs:
+
+- **When:** only on `workflow_dispatch` and on pushes of `v*` tags
+  (release candidates and releases); every other push and every pull
+  request shows it as skipped. Dispatch it from Actions → CI → Run workflow
+  → the branch, or `gh workflow run ci.yml --ref <branch>` (the branch's own
+  copy of ci.yml is used). The workflow-level concurrency group includes the
+  event name, so a later push to the branch does not cancel a dispatched
+  run.
+- **What:** Linux (`ubuntu-latest`), gcc and wolfSSL, one leg per device
+  policy `0x0` and `0x7`. Each leg checks out
+  [hem-playground](https://github.com/encedo/hem-playground) at the commit
+  pinned in the file, generates its `.env` (session secret, data key, a
+  self-signed P-256 attestation pair), stops unless the resolved Compose
+  model publishes on `127.0.0.1` only (Caddy's ports, nothing else, no host
+  networking), builds and starts it with Docker Compose, takes Caddy's local
+  root as `EHEM_TEST_CACERT`, and reaches the module as
+  `https://test.localhost`. It generates a passphrase into a 0600 file
+  under `$RUNNER_TEMP` (masked, never in `$GITHUB_ENV` or a log),
+  initialises the fresh module with `tests/disposable/playground_init`
+  (`--policy <leg>`; the guard above, the check-in a fresh module needs,
+  the init, the format wait, the policy read back; it refuses a module that
+  is already initialised), then runs `ctest -L integration`, `ctest -L
+  disruptive` (`EHEM_ALLOW_DISRUPTIVE=1`) and `ctest -L disposable`
+  (`EHEM_TEST_DISPOSABLE=1`) — one attempt per test, each label a step that
+  runs even when the one before failed and that also fails when a test of
+  its label skipped (ctest exits 0 on a skip; the job sets every variable
+  the live tests need, so a skip means a test did not run) — and removes
+  the module (`docker compose down -v`) and the generated files.
+- **What it contacts:** github.com (the checkouts), Docker Hub
+  (`node:24-alpine`, `redis:7.4-alpine`, `caddy:2.10-alpine`), the Alpine
+  package mirror (the image's `openssl`), the Ubuntu archive (the SDK's
+  dependencies) and `api.encedo.com` — the init's check-in and every
+  cloud-contacting test (`test_checkin_live`, `test_notify_session_live`,
+  the disruptive `test_notify_register_live`, the check-ins after
+  `test_defrag_start_live`'s restart and after each disposable wipe). No
+  repository secret, no hosted module, no physical device.
+- **What it records:** the playground commit, the resolved digests of the
+  three base images and the app image's `openssl` package version (the
+  commit pins the playground's code only; its images float), and the step
+  timings — in the job summary.
+- **What it uploads:** per leg the ctest logs only
+  (`ctest-logs-policy-<policy>`, 7 days) — after a step that searches them
+  for the passphrase (a fixed-string match) and fails the job, uploading
+  nothing, on a hit.
+- **Timeouts:** the job 45 min; each live test its CTest `TIMEOUT` (below).
+- **Windows:** no live leg (the playground is Linux containers); the
+  Windows legs and the other Linux legs run `-L unit` only.
+
+`tests/unit/check_ci_workflow.cmake` (CTest `ci_workflow`, label `unit`)
+checks those rules on ci.yml and release.yml as text on every leg: only
+`live` runs a live label or sets `EHEM_TEST_URL` (to
+`https://test.localhost`), its `if:`, runner, matrix (the `policy:` line
+only — no `include:` / `exclude:`), pinned playground commit, permissions,
+step order, the skip check of each label's step, variables, upload path
+and leak gate, the concurrency group, no `secrets` context (in any form),
+no `if:` that starts with an unquoted `!` (write `${{ !cancelled() }}` — a
+bare `!` is a YAML tag).
+
+**Replay it locally** before a workflow change is pushed (no `./dev`
+command for it yet — a BACKLOG candidate): on a Linux host with Docker,
+clone hem-playground at the pinned commit (its `manager` submodule over
+HTTPS), write the `.env` as the job does, `docker compose up -d` (it binds
+`127.0.0.1:80` and `:443`), copy Caddy's root
+(`docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt .`),
+then with every other `EHEM_*` variable unset:
+
+```sh
+export EHEM_TEST_URL=https://test.localhost EHEM_TEST_CACERT=$PWD/root.crt
+export EHEM_TEST_PASSPHRASE="$(openssl rand -base64 24)" EHEM_TEST_PACE_MS=150
+EHEM_TEST_DISPOSABLE=1 ./build/tests/disposable/playground_init --policy 0x7
+ctest --test-dir build -L integration --output-on-failure
+EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
+EHEM_TEST_DISPOSABLE=1 ctest --test-dir build -L disposable --output-on-failure
+docker compose down -v -t 1      # the module and Caddy's CA go with it
+```
+
+A fresh module per policy: the policy is set once at init.
+
+### Live-test timeouts
+
+Every `integration`, `disruptive` and `disposable` test carries a CTest
+`TIMEOUT` property of `EHEM_LIVE_TEST_TIMEOUT` seconds (a cache variable,
+default 300; unit tests keep CTest's default). The slowest binary took
+101 s on the hosted virtual HEM and 72 s on a local one, and `./dev test
+it`'s `until-pass` retries get the limit per attempt. CTest applies
+`ctest --timeout` only to tests without the property, so a slower target —
+the physical 1.3.1 device of STEP-M14-310, where the 24-type
+`test_keygen_matrix_live` may take longer — needs a configure with a larger
+value: `cmake -B build -DEHEM_LIVE_TEST_TIMEOUT=900`.

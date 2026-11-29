@@ -175,6 +175,29 @@ ehem_add_unit_test(test_init SOURCES test_init.c)
 # certificate-name rule. Offline: no request, no environment.
 ehem_add_unit_test(test_live_gate SOURCES test_live_gate.c)
 
+# REQ-TEST-010: the disposable-module guard's pure functions in
+# tests/support/disposable_env.h — the URL / opt-in / proxy vectors and the
+# libcurl URL-parser facts the host rule relies on (curl_url, no request), so a
+# libcurl change on any leg (Ubuntu's, MSYS2's) shows up here; and the -sim
+# rule. Offline: no request, no environment.
+ehem_add_unit_test(test_disposable_guard SOURCES test_disposable_guard.c)
+target_link_libraries(test_disposable_guard PRIVATE CURL::libcurl)
+
+# REQ-BUILD-002 rev 2, REQ-BUILD-012, REQ-TEST-002 rev 2: the offline check of
+# .github/workflows/ci.yml (and release.yml) — only the `live` job runs a live
+# label or sets EHEM_TEST_URL, and that job has the shape REQ-BUILD-012 fixes.
+# Plain text rules in a CMake script (no Python, no YAML library), so it runs
+# on every leg, Windows included. Registered only where the workflow files are
+# part of the source tree (a git checkout).
+if(EXISTS ${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml)
+  add_test(NAME ci_workflow
+    COMMAND ${CMAKE_COMMAND}
+      -DEHEM_CI_WORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/ci.yml
+      -DEHEM_RELEASE_WORKFLOW=${PROJECT_SOURCE_DIR}/.github/workflows/release.yml
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/check_ci_workflow.cmake)
+  set_tests_properties(ci_workflow PROPERTIES LABELS unit)
+endif()
+
 # REQ-NET-002 + REQ-AUTH-001 + REQ-BUILD-007: public headers must not reference
 # libcurl, wolfSSL or OpenSSL.
 add_test(NAME public_headers_dep_free

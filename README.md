@@ -40,8 +40,11 @@ module.
 > diagnostics are parked in [BACKLOG.md](BACKLOG.md). 2.0.0 is developed and
 > verified on a **virtual HEM** ([hem-playground](https://github.com/encedo/hem-playground));
 > a **physical 1.3.1 device** validates it before the release
-> (STEP-M14-310), and device initialisation and wipe are verified in
-> attended runs only. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design
+> (STEP-M14-310). Device initialisation and wipe are verified in attended
+> runs on hosted and physical modules, and by disposable-class tests on a
+> module the run itself created (REQ-TEST-007 rev 3) — in CI the `live` job
+> of `ci.yml` starts such a module (hem-playground) on a dispatch or a `v*`
+> tag and runs the live suite against it. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design
 > and [REQUIREMENTS-MANAGEMENT.md](REQUIREMENTS-MANAGEMENT.md) for how the
 > work is tracked.
 >
@@ -231,15 +234,23 @@ ctest --test-dir build -L unit --output-on-failure
   registration, the key-generation matrix (kept here until the physical
   1.3.1 device has run it — it stalled the firmware 1.2.2 unit) and the
   key-storage reclaim (it reboots the device). Run deliberately and
-  attended, never in unattended CI; requires both the label and `EHEM_ALLOW_DISRUPTIVE=1`.
-  Device **wipe and initialisation have no test at all**, not even
-  `disruptive` — they are verified in attended runs only (REQ-TEST-007);
-  their offline unit tests still run under `unit`.
+  attended against a real device; in CI only the `live` job runs it,
+  against the module that job created; requires both the label and
+  `EHEM_ALLOW_DISRUPTIVE=1`.
 
   ```bash
   EHEM_TEST_URL="https://my-hem.example" EHEM_TEST_PASSPHRASE="…" \
       EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive
   ```
+
+- **`disposable`** — device **wipe and initialisation**, live, only on a
+  module the run itself created: `EHEM_TEST_DISPOSABLE=1` and a loopback
+  `EHEM_TEST_URL` (`127.0.0.1`, `[::1]`, `localhost`, `*.localhost`, as
+  libcurl parses the URL), else the tests skip (REQ-TEST-010). On hosted and
+  physical modules wipe and init stay attended (REQ-TEST-007 rev 3); their
+  offline unit tests run under `unit`. See
+  [tests/README.md](tests/README.md#running-disposable-tests) and, for the CI
+  job, [Live tests in CI](tests/README.md#live-tests-in-ci).
 
 ## Developer workflow (`./dev`)
 

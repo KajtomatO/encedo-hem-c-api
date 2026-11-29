@@ -606,7 +606,9 @@ typedef enum ehem_wipe_mode {
  * later authenticated calls fail EHEM_ERR_AUTH_EXPIRED until the next
  * ehem_login(). The library adds no confirmation step: that is the caller's
  * job (encedo-hem-tool's wipe-device asks for the device host name).
- * Verified attended-only (REQ-TEST-007): no live test calls it.
+ * Verified attended on hosted and physical modules (REQ-TEST-007 rev 3); its
+ * live tests are the disposable class (tests/disposable/), on a module the
+ * run itself created only.
  * implements: REQ-SYS-014, REQ-SYS-022
  */
 EHEM_API ehem_rc ehem_system_wipeout(ehem_ctx *ctx, ehem_wipe_mode mode);

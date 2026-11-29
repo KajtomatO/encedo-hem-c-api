@@ -1,7 +1,9 @@
 # Disruptive tests (label `disruptive`). Real device; MUTATES + REBOOTS it, so
 # gated on EHEM_TEST_URL + EHEM_ALLOW_DISRUPTIVE=1 (STEP-M2-060). Excluded from
 # `-L integration`; run with `./dev test it -d` or
-# `EHEM_ALLOW_DISRUPTIVE=1 ctest -L disruptive`.
+# `EHEM_ALLOW_DISRUPTIVE=1 ctest -L disruptive`. In CI only the live job runs
+# them, against the module that job created (REQ-BUILD-012). Every test here
+# carries TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT} (tests/CMakeLists.txt).
 
 # hem-tool's live cert-install test (test_cert_install_live) moved to
 # encedo-hem-tool with the tool — M13, 2026-10-28. This directory is added
@@ -16,7 +18,7 @@ target_link_libraries(test_storage_live PRIVATE ehem_test_support cmocka::cmocka
 target_include_directories(test_storage_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_storage_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_storage_live COMMAND test_storage_live)
-set_tests_properties(test_storage_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77)
+set_tests_properties(test_storage_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-AUTH-008: broker registration probe — register/init + pending polls.
 # Disruptive per REQ-TEST-006 broker gating (creates a dangling broker
@@ -27,7 +29,7 @@ target_link_libraries(test_notify_register_live PRIVATE ehem_test_support cmocka
 target_include_directories(test_notify_register_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_notify_register_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_notify_register_live COMMAND test_notify_register_live)
-set_tests_properties(test_notify_register_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77)
+set_tests_properties(test_notify_register_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-SYS-017: the key-storage reclaim request (defrag/start). Disruptive by
 # decision D17: a 202 reboots the module and rewrites its key storage (keys
@@ -39,7 +41,7 @@ target_link_libraries(test_defrag_start_live PRIVATE ehem_test_support cmocka::c
 target_include_directories(test_defrag_start_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_defrag_start_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_defrag_start_live COMMAND test_defrag_start_live)
-set_tests_properties(test_defrag_start_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77)
+set_tests_properties(test_defrag_start_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
 # REQ-TEST-004: the per-family generation matrix — QUARANTINED into the
 # disruptive label (M8 gate, user decision 2026-08-06): on the current
@@ -52,4 +54,4 @@ target_link_libraries(test_keygen_matrix_live PRIVATE ehem_test_support cmocka::
 target_include_directories(test_keygen_matrix_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
 target_compile_options(test_keygen_matrix_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_keygen_matrix_live COMMAND test_keygen_matrix_live)
-set_tests_properties(test_keygen_matrix_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77)
+set_tests_properties(test_keygen_matrix_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})

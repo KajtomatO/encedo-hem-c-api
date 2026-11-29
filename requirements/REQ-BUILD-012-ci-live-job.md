@@ -99,7 +99,7 @@ the job's own module, which the job creates and discards, and the job
 starts only on a dispatch or a `v*` tag push, both deliberate acts.
 
 **Acceptance criteria:**
-- [ ] The offline check of ci.yml (REQ-BUILD-002; STEP-M14-290) asserts the
+- [x] The offline check of ci.yml (REQ-BUILD-002; STEP-M14-290) asserts the
       job's shape: the `if:` above; a Linux `runs-on` (the image the step
       chose); the policy
       matrix `0x0` / `0x7`; the hem-playground `ref` a 40-hex commit; the
@@ -108,19 +108,84 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       `EHEM_TEST_DISPOSABLE` only on the init and disposable steps;
       `permissions: contents: read`; no `secrets.` in the job; the upload
       paths the ctest logs only; the concurrency setting the step chose,
-      under which no push or pull request cancels a dispatched run.
-- [ ] The init helper (STEP-M14-290) is built with the tests (not a
+      under which no push or pull request cancels a dispatched run. —
+      2026-11-29 (STEP-M14-290): tests/unit/check_ci_workflow.cmake (CTest
+      `ci_workflow`, label `unit`, plain CMake text rules after comment
+      removal) asserts each of these — the `if:` exactly as above,
+      `runs-on: ubuntu-latest` (the user's choice 2026-11-29), `policy:
+      ['0x0', '0x7']` as the only line of the one `strategy.matrix` block
+      (no `include:`, `exclude:` or other key, no matrix expression), one
+      hem-playground checkout with a 40-hex `ref` and
+      `persist-credentials: false`, the init helper before the first ctest,
+      the three calls in order with one label each, each of their steps
+      failing when its ctest log shows a skipped test, the two variables
+      only on their steps, `permissions` exactly `contents: read`, no
+      `secrets` context (the word in any form or case: `secrets.X`,
+      `secrets['X']`, `toJSON(secrets)`), every upload path exactly
+      `${{ runner.temp }}/ctest-*.log` behind a leak-check step (`id:
+      leak`), the workflow-level group containing `github.event_name`
+      (`ci-${{ github.event_name }}-${{ github.ref }}`: a push or pull
+      request supersedes only its own event's runs) — plus no `if:` starting
+      with a bare `!` in ci.yml or release.yml. Green on every local leg;
+      30 negative copies fail with their messages (the six of the step's
+      Notes 6 among them; the review found that the first version let a
+      matrix `include:` / `exclude:` and `secrets['X']` pass — fixed, with
+      copies for them, `toJSON(secrets)`, `SECRETS.X`, a matrix expression
+      and a ctest step without the skip check) and three copies pass (the
+      `-L integration` commented out, full-line and trailing; the word in a
+      comment; a `max-parallel` beside the matrix)
+      (step-m14-290/ci_check/negatives.py, negatives2.log).
+- [x] The init helper (STEP-M14-290) is built with the tests (not a
       CTest), is guarded as REQ-TEST-010 requires (verified there), and on
       a fresh local
       module checks in, initialises with the given policy, waits for the
       format and reads the policy back (exit 0); on an initialised module it
       exits non-zero without an init; no passphrase or mnemonic in its
       output; ASan / LSan clean on its success and refusal paths (scratch
-      logs in the step evidence).
-- [ ] Local replay of the committed job on the dev host (STEP-M14-290):
+      logs in the step evidence). — 2026-11-29 (STEP-M14-290):
+      `playground_init` (tests/disposable/playground_init.c, target of
+      tests/disposable/CMakeLists.txt, not in `ctest -N`). On fresh local
+      hem-playground modules (f475f49, 127.0.0.1:443): the replays' init
+      step for policy 0x0 and 0x7 (fwv `v1.3.1-sim` → "fresh module; RTC
+      unset" → check-in OK ~1 s → `ehem_device_init` OK ~1 s → format done
+      ~4 s → "policy=0x… read back - done", exit 0, ~7 s); the ASan build
+      (10:04Z, policy 0x7): exit 0 with the same lines, then again on the
+      now-initialised module → exit 1 "not a fresh module: it is already
+      initialised - nothing done" (no init), and after the disposable label
+      exit 1 again; usage (no argument, `--policy` alone, `0x8`, `-1`,
+      `0x7x`, an extra argument) and every guard refusal → exit 2, a failed
+      version read → exit 1; no sanitizer report on any path
+      (step-m14-290/asan-live/, stub/asan_refusals.sh). Its output names the
+      firmware, the steps and the policy only; the passphrase file's value
+      is in none of the logs (fixed-string search).
+- [x] Local replay of the committed job on the dev host (STEP-M14-290):
       a fresh module per policy, both legs — `integration`, `disruptive`
       and `disposable` all green, the leak check clean; per-label results
-      and timings recorded.
+      and timings recorded. — 2026-11-29 (STEP-M14-290): the scratch replay
+      step-m14-290/replay/replay290.py executes `jobs.live` of the tree's
+      ci.yml step by step (local substitutions: the two checkouts, the
+      upload as a copy, the dependency install skipped, docker through
+      `sg docker`, COMPOSE_PROJECT_NAME pg-ci-290; every EHEM_* / VIRTUAL_*
+      and proxy variable cleared first), under the pg-local lock,
+      10:06:40-10:33:03Z: policy 0x0 green in 794 s — init 7 s,
+      `integration` 29 / 29 (671 s), `disruptive` 4 / 4 (77 s),
+      `disposable` 2 / 2 (25 s); policy 0x7 green in 789 s — 7 s, 29 / 29
+      (667 s), 4 / 4 (75 s), 2 / 2 (25 s); the leak check "no passphrase in
+      ctest-disposable.log / ctest-disruptive.log / ctest-integration.log"
+      on both legs; the "artifact" the three ctest logs only; the summary
+      the playground commit, the three image digests and `openssl-3.5.9-r1`;
+      the module removed after each leg. (A first replay, 09:37-10:03Z,
+      green too, 798 s / 790 s.) Re-run after the review fixes (the skip
+      check in each label's step, the tightened check, the guard's no-proxy
+      rule), the replay of record: 11:05:26-11:31:56Z, policy 0x0 green in
+      798 s — init 8 s, 29 / 29 (670 s), 4 / 4 (75 s), 2 / 2 (25 s); policy
+      0x7 green in 793 s — 7 s, 29 / 29 (670 s), 4 / 4 (76 s), 2 / 2
+      (26 s); no skipped test, the same leak-check lines, artifact and
+      summary. The replayed tree is identified by the sha256 of the sorted
+      sha256sum lines of its 199 non-Markdown files, 0bb82db895aabd695a21b9185174ef9754f701bd9aa5472fce8dcb5e67572b3d
+      (ci.yml sha256 69dbfaf6dce99e4ac261be61ad99cea809cd8d0cbb9b61755d755624baeb57aa);
+      a commit with another digest needs the replay again
+      (STEP-M14-290 evidence).
 - [ ] A push of the branch carrying the job (STEP-M14-290): the `live` job
       is shown skipped, every `unit` leg green (run id).
 - [ ] The dispatched run (STEP-M14-290 — the lead commits on a branch, the
@@ -132,7 +197,11 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       STEP-M14-300 cites.
 - [ ] The `v2.0.0-rc1` tag push runs both `live` legs green next to the
       release run (STEP-M14-300; ci.yml and release.yml run ids).
-- [ ] tests/README.md documents the job: triggers, how to dispatch (Actions
+- [x] tests/README.md documents the job: triggers, how to dispatch (Actions
       → CI → Run workflow, or `gh workflow run ci.yml --ref <branch>`), what
       it contacts, what it uploads, how to replay it locally
-      (STEP-M14-290).
+      (STEP-M14-290). — 2026-11-29: tests/README.md "Live tests in CI"
+      (when, what, what it contacts — github.com, Docker Hub, the Alpine
+      mirror, the Ubuntu archive, api.encedo.com —, what it records, what it
+      uploads and the leak check, the timeouts, Windows, the `ci_workflow`
+      check, "Replay it locally") and "Live-test timeouts".

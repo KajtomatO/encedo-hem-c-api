@@ -71,14 +71,21 @@ beside them, they do not replace them.
       verified by the §4.3 runs of the same day.)* *(Still valid under
       rev 3 for the hosted and physical modules; REQ-TOOL-021/022 are
       superseded since M13.)*
-- [ ] Rev 3: every file under `tests/` outside `tests/unit/` that calls
+- [x] Rev 3: every file under `tests/` outside `tests/unit/` that calls
       `ehem_device_init` or `ehem_system_wipeout` (or passes
       `EHEM_WIPE_FACTORY`) lives under `tests/disposable/` — the CI init
       helper included (`git grep -n
       'ehem_device_init\|ehem_system_wipeout\|EHEM_WIPE_FACTORY' --
       'tests/*.c' 'tests/*.h' 'tests/*CMakeLists.txt' 'tests/*.cmake'
       ':!tests/unit'` in the STEP-M14-290 evidence; the guard call itself
-      is REQ-TEST-010's criterion).
+      is REQ-TEST-010's criterion). — 2026-11-29 (STEP-M14-290): that grep
+      (with `--untracked`, the files not yet committed) lists only
+      tests/disposable/disposable_init.h (the shared init routine, used by
+      playground_init.c and the tests), tests/disposable/disposable_wipe.h
+      (the shared wipe sequence) and the two test sources
+      test_wipe_classic_disposable.c / test_wipe_factory_disposable.c —
+      nothing under tests/integration, tests/disruptive, tests/support,
+      tests/release or tests/consumer.
 - [ ] Rev 3: REQ-SYS-022 (the factory mode, named by this revision) is
       marked verified only once it carries an attended-run record (date,
       device, outcome) like the four REQs above; the disposable-class tests
@@ -86,14 +93,28 @@ beside them, they do not replace them.
       §4.3 runs leave REQ-SYS-022 at `implemented` (the record itself:
       REQ-SYS-022's "Attended run" criterion — STEP-M14-310, or a lead run
       under a user grant).
-- [ ] Rev 3: every CTest declared in `tests/disposable/` carries the label
+- [x] Rev 3: every CTest declared in `tests/disposable/` carries the label
       `disposable` and no other, with `SKIP_RETURN_CODE 77`
-      (`ctest --show-only=json-v1` in the STEP-M14-290 evidence).
-- [ ] Rev 3: tests/README.md (the label table: a `disposable` row; the
+      (`ctest --show-only=json-v1` in the STEP-M14-290 evidence). —
+      2026-11-29 (STEP-M14-290): `ctest --test-dir build --show-only=json-v1`
+      (step-m14-290/ctest_props.py): `test_wipe_classic_disposable` and
+      `test_wipe_factory_disposable`, LABELS ["disposable"],
+      SKIP_RETURN_CODE 77, RUN_SERIAL true, TIMEOUT 300 — the only tests of
+      the label (88 tests: unit 53, integration 29, disruptive 4,
+      disposable 2); playground_init is built there but is not a CTest.
+- [x] Rev 3: tests/README.md (the label table: a `disposable` row; the
       attended-only row narrowed to hosted and physical modules) and
       ARCHITECTURE §9 (the "Disposable-module class" and "Attended-only"
       bullets) describe both classes. *(ARCHITECTURE §9 written with this
-      revision on 2026-11-29; tests/README.md by STEP-M14-290.)*
+      revision on 2026-11-29; tests/README.md by STEP-M14-290.)* —
+      2026-11-29 (STEP-M14-290): tests/README.md's label table has the
+      `disposable` row and the attended-only row reads "Device wipe and
+      initialisation of a **hosted or physical** module … No CTest reaches
+      them"; the disruptive section's "no live test at all" sentence and the
+      other attended-only texts (README.md, docs/COVERAGE.md,
+      docs/API-GUIDE.md, include/ehem/auth.h and system.h comments,
+      test_random_live.c) reworded to "attended on hosted and physical
+      modules; disposable-class tests on a module the run created".
 
 **History (rev 2):**
 - [x] The `disruptive` label's documentation (tests/README.md,

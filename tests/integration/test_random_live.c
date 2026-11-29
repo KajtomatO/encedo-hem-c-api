@@ -19,8 +19,9 @@
  * PUBLIC API only (shared library). Skips (exit 77) without
  * EHEM_TEST_URL / EHEM_TEST_PASSPHRASE. EHEMTEST key hygiene per
  * REQ-TEST-003 (tracked cleanup, pass-or-fail). The no-token success on an
- * UNINITIALISED device is not run here (it needs a wiped module — an
- * attended run, REQ-TEST-007).
+ * UNINITIALISED device is not run here (it needs a wiped module): the
+ * disposable-class wipe tests run it on a module the run itself created
+ * (tests/disposable/, REQ-TEST-007 rev 3).
  */
 #include <stdarg.h>
 #include <stddef.h>

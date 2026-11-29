@@ -50,9 +50,13 @@ encedo-hem-api-doc spec of firmware 1.2.2).
 - **Test suites** — unit (fake transport, no device), integration (a HEM
   on firmware 1.3.x, enabled by env/config — since M14 a virtual HEM
   during development and a physical device for the release validation, run
-  from the development machine; a virtual HEM in CI is M14 phase 6, not yet
-  decided — §11), and a *disruptive* suite (reboots, the key-storage
-  reclaim, USB exposure) that is never run automatically.
+  from the development machine; in CI one job starts its own virtual HEM —
+  a hem-playground module on the runner — on a dispatch or a `v*` tag push,
+  §1, §9, §11 M14 phase 6), a *disruptive* suite (reboots, the key-storage
+  reclaim, USB exposure) that is never run automatically against a real
+  device (in CI only against that job's own module), and the *disposable*
+  class — live device init / wipe, only on a module the run itself created
+  (§9).
 
 **Technology choices:**
 
@@ -60,7 +64,7 @@ encedo-hem-api-doc spec of firmware 1.2.2).
   friction-free consumption by the PKCS#11 module (also plain C).
 - **Build:** CMake + CTest — the de-facto cross-platform standard for C;
   one build system for all three targets; CTest labels separate
-  unit / integration / disruptive suites.
+  unit / integration / disruptive / disposable suites.
 - **HTTP/TLS:** libcurl — ubiquitous, portable, mature TLS handling on all
   three platforms; wrapped behind the transport vtable so it never leaks
   into the API.
@@ -72,8 +76,10 @@ encedo-hem-api-doc spec of firmware 1.2.2).
 - **Unit tests:** CMocka — pure C, cross-platform, built-in mocking.
 - **CI:** GitHub Actions — build + unit tests on Linux and Windows from
   day one; integration tests run locally — since M14 against the virtual
-  HEM — until CI gets device access (user decision 2026-07-15; M14 phase 6
-  plans a virtual HEM in CI). M10 added a release
+  HEM — and, since M14 phase 6 (user decisions 2026-11-29; until then
+  local only, user decision 2026-07-15), in CI's `live` job against a fresh
+  hem-playground module the job starts itself, on a dispatch or a `v*` tag
+  push (REQ-BUILD-012). M10 added a release
   workflow (artifacts on every push to `main`, GitHub Releases on `v*`
   tags — user decisions 2026-10-07/09); since M13 it publishes the SDK
   library packages only — the static one on OpenSSL, the shared one on a
@@ -106,7 +112,8 @@ the context.
   internal symbols is the safe embedding path; shared for normal apps.
 - **Dangerous operations are API-complete but test-gated** — reboot and
   firmware endpoints ship, their tests exist, but run only on explicit
-  opt-in (goal.txt requirement); never in the default suite or CI.
+  opt-in (goal.txt requirement); never in the default suite, and in CI only
+  in the live job, against the module that job created (§1).
 - **Public prefix `ehem_`** — `hem_` is already taken by the PKCS#11
   backend seam (`hem.h`) that will be implemented *on top of* this SDK;
   distinct prefixes keep the two layers unambiguous in one process.
