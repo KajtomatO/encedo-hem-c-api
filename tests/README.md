@@ -418,7 +418,7 @@ then with every other `EHEM_*` variable unset:
 
 ```sh
 export EHEM_TEST_URL=https://test.localhost EHEM_TEST_CACERT=$PWD/root.crt
-export EHEM_TEST_PASSPHRASE="$(openssl rand -base64 24)" EHEM_TEST_PACE_MS=150
+export EHEM_TEST_PASSPHRASE="$(openssl rand -base64 24)" EHEM_TEST_PACE_MS=0
 EHEM_TEST_DISPOSABLE=1 ./build/tests/disposable/playground_init --policy 0x7
 ctest --test-dir build -L integration --output-on-failure
 EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
@@ -426,7 +426,12 @@ EHEM_TEST_DISPOSABLE=1 ctest --test-dir build -L disposable --output-on-failure
 docker compose down -v -t 1      # the module and Caddy's CA go with it
 ```
 
-A fresh module per policy: the policy is set once at init.
+A fresh module per policy: the policy is set once at init. The job runs
+unpaced (`EHEM_TEST_PACE_MS=0`): the 150 ms default of `./dev` answers a fw
+1.2.2 device stall the playground does not emulate; unpaced, a leg's tests
+take about 8 minutes instead of about 13 (measured locally 2026-11-29). Most
+of the rest is sign-ins: the client's PBKDF2 (600 000 rounds, ~0.56 s on the
+dev host) and the module's 500 ms sign-in delay, about 350 sign-ins per run.
 
 ### Live-test timeouts
 
