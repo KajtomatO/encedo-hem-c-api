@@ -1,9 +1,9 @@
 ---
 id: REQ-BUILD-012
 title: The live CI job — a fresh hem-playground module per job, integration / disruptive / disposable labels, on dispatch and v* tags
-status: approved
+status: implemented
 priority: must
-revision: 4   # 2026-11-29 (the user's decision on the review of the rev-3 implementation, 'ANY_FIRMWARE wins'): EHEM_TEST_ANY_FIRMWARE=1 switches the whole firmware gate off, the -sim check of a set EHEM_TEST_KDF_ITERS included (REQ-TEST-008 unchanged) — the 'KDF count' bullet and the rev-3 criterion say so; status kept (approved). Rev 3: 2026-11-29 (§6.2, approved by the user 2026-11-29: "Approve as written"): the job runs at a reduced client-side PBKDF2 count — the statement, the new 'KDF count' bullet, criteria 1 and 2, a new criterion; meaning change; status kept (approved until STEP-M14-290 is done). Rev 2: 2026-11-29 (STEP-M14-290, record only): the locally provable criteria ticked with dated evidence (the offline ci.yml check, the init helper, the local replay of the committed job, tests/README) and the replay of record re-run after STEP-M14-288 / 289 / 287 changed code (last: tree identity c07c2def…a174f); the push / dispatch / rc1 criteria open; no meaning change, status kept (approved until STEP-M14-290 is done). Rev 1: 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
+revision: 5   # 2026-11-30 (STEP-M14-290 done): approved → implemented — every criterion but the v2.0.0-rc1 one ticked: push run 46328045560 (live skipped, every unit leg green) and dispatch 46328263578 (both live legs green on all three labels, 4 min 59 s / 4 min 54 s, the leak check clean, the artifacts the ctest logs only); the rc1 criterion is STEP-M14-300's (already in its implements and DoD). Rev 4: 2026-11-29 (the user's decision on the review of the rev-3 implementation, 'ANY_FIRMWARE wins'): EHEM_TEST_ANY_FIRMWARE=1 switches the whole firmware gate off, the -sim check of a set EHEM_TEST_KDF_ITERS included (REQ-TEST-008 unchanged) — the 'KDF count' bullet and the rev-3 criterion say so; status kept (approved). Rev 3: 2026-11-29 (§6.2, approved by the user 2026-11-29: "Approve as written"): the job runs at a reduced client-side PBKDF2 count — the statement, the new 'KDF count' bullet, criteria 1 and 2, a new criterion; meaning change; status kept (approved until STEP-M14-290 is done). Rev 2: 2026-11-29 (STEP-M14-290, record only): the locally provable criteria ticked with dated evidence (the offline ci.yml check, the init helper, the local replay of the committed job, tests/README) and the replay of record re-run after STEP-M14-288 / 289 / 287 changed code (last: tree identity c07c2def…a174f); the push / dispatch / rc1 criteria open; no meaning change, status kept (approved until STEP-M14-290 is done). Rev 1: 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
 source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 1 — "a self-hosted hem-playground module per CI job (Linux, gcc/wolfSSL; matrix policy 0x0 / 0x7; an in-job init with a loopback guard; Windows stays unit only). The hosted module stays the developers' target; no pool"; decision 2 — api.encedo.com: "ALL of it — the init's check-in and every cloud-contacting test, the disruptive ones included"; decision 4 — trigger: workflow_dispatch and release-candidate / release tags (v*), ordinary pushes stay unit only); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-BUILD-012 (approved)", its text as this statement; ARCHITECTURE.md §1, §9 and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: hem-playground f475f49 in Docker Compose, Caddy on 127.0.0.1:80/443, the module `test.localhost` unseeded with the RTC unset, Caddy's local CA, the self-signed attestation pair, the check-in before `auth/init`) and the lead's prototype `playground-experiment.yml` with its local replay (development d40cb3d, 2026-11-28/29: policy 0x0 integration 29 / 29 + disruptive 4 / 4, policy 0x7 29 / 29 + 4 / 4, about 12.5 min per policy job, no passphrase in the ctest logs; scratch, input to STEP-M14-290); .github/workflows/ci.yml (on: push without filters — tag pushes included —, pull_request, workflow_dispatch; workflow-level `concurrency` group `ci-${{ github.ref }}` with cancel-in-progress) and .github/workflows/release.yml (on: push to main and `v*` tags, workflow_dispatch) as of 2026-11-29; the lead's measurement of the live suite's time on local modules (2026-11-29, scratchpad perf/: of a 667 s integration leg ~270 s request pacing, 196 s the client's PBKDF2 — 600 000 rounds, ~0.56 s × 348 sign-ins — and 184 s the module's 500 ms sign-in delay) and the user's decisions on it: 'Pace 0 before the dispatch (Recommended)' and, asked whether the job's own module may use a low client-side KDF count, 'Now, before the dispatch', then the §6.2 report 'Approve as written (Recommended)' (2026-11-29); src/proto_auth.c:86-97 (the hidden seam ehem_auth_test_set_kdf_iters; init :1767-1769 and login :778-780 derive with the same count); the user's answers 2026-11-29 on the review of the rev-3 implementation: REQ-TEST-008's override vs the -sim check — 'ANY_FIRMWARE wins'; ./dev passing EHEM_TEST_KDF_ITERS through — 'No need to add README warning' (no ./dev guard); the 13 live targets moved from the shared to the static SDK — 'Accept, all static (Recommended)'
 depends_on: ["REQ-BUILD-002", "REQ-TEST-002", "REQ-TEST-007", "REQ-TEST-008", "REQ-TEST-010"]
 supersedes: null
@@ -338,15 +338,38 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       all six cases; the matrix, GCC 16, the release script, the MinGW
       builds green; the replay at `'1000'`: 262 s / 262 s per leg, every
       label green, no skip, the leak check clean.
-- [ ] A push of the branch carrying the job (STEP-M14-290): the `live` job
-      is shown skipped, every `unit` leg green (run id).
-- [ ] The dispatched run (STEP-M14-290 — the lead commits on a branch, the
+- [x] A push of the branch carrying the job (STEP-M14-290): the `live` job
+      is shown skipped, every `unit` leg green (run id). — 2026-11-30: CI
+      run 46328045560, the user's push of `ci-live` at 7676cc6 (the rev-3 /
+      rev-4 tree; its non-Markdown identity d8ef25af…f2fe is the replay of
+      record's): `live` skipped; all ten `unit` legs green — six Linux
+      (ubuntu-latest, gcc 15.2.0 / clang, 53-54 tests each) and four Windows
+      MSYS2 (52-53 each), `test_kdf_env`, `test_disposable_guard` and
+      `ci_workflow` Passed on every leg. (Earlier pushes 46268968538 and
+      46277243834 predate rev 3: history.)
+- [x] The dispatched run (STEP-M14-290 — the lead commits on a branch, the
       user pushes it and dispatches ci.yml on it): both `live` legs green on
       all three labels; per leg the job time, the per-label results, the
       leak-check line, the playground commit with the resolved image
       digests and the `openssl` package version recorded; each artifact
       holds the ctest logs only (run id). This run is the CI evidence
-      STEP-M14-300 cites.
+      STEP-M14-300 cites. — 2026-11-30: CI run 46328263578, the user's
+      dispatch of `ci-live` at 7676cc6 (`EHEM_TEST_PACE_MS` '0',
+      `EHEM_TEST_KDF_ITERS` '1000'), every job green: policy 0x0 (job
+      141551949801) 4 min 59 s — integration 29/29 in 208.18 s, disruptive
+      4/4 in 23.27 s, disposable 2/2 in 14.24 s; policy 0x7 (job
+      141551950086) 4 min 54 s — 29/29 in 208.52 s, 4/4 in 23.75 s, 2/2 in
+      14.48 s; none skipped. Leak check on both legs: "no passphrase in"
+      ctest-integration.log (66 lines), ctest-disruptive.log (16) and
+      ctest-disposable.log (92). hem-playground
+      f475f49f0d85c915977a7e0544720f994b75ea17, redis@sha256:7f7d30b7…7fbe,
+      caddy@sha256:4c6e91c6…530d, app base node:24-alpine@sha256:116b800c…85f5,
+      openssl-3.5.9-r1; fwv `Encedo nGINE FW v1.3.1-sim`, the fresh module
+      `inited: False rtc: unset`. Artifacts ctest-logs-policy-0x0 and -0x7
+      (2977 / 2991 bytes, expire 2026-12-07), downloaded and listed: each
+      exactly ctest-integration.log, ctest-disruptive.log and
+      ctest-disposable.log. The first dispatch, 46277961234 (7a3cf34, pace
+      150, 600 000 rounds: 13 min 07 s / 14 min 12 s), is history.
 - [ ] The `v2.0.0-rc1` tag push runs both `live` legs green next to the
       release run (STEP-M14-300; ci.yml and release.yml run ids).
 - [x] tests/README.md documents the job: triggers, how to dispatch (Actions

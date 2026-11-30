@@ -1,9 +1,9 @@
 ---
 id: REQ-BUILD-002
 title: CI builds and runs unit tests on Linux and Windows
-status: needs-reverify
+status: verified
 priority: must
-revision: 2   # 2026-11-29 (§6.2, the STEP-M14-290 decisions; impact report approved by the user, 'OK'): the statement is unchanged; the last criterion changes — integration and disruptive (and the new disposable label) run in CI only in the live job of REQ-BUILD-012, against the job's own module; every other job runs `-L unit` only (was: "never executed in CI"). Its "asserted by offline YAML check" claim was wrong — no such check exists (known since the M14 decomposition, the STEP-M14-290 placeholder, 63d6def of 2026-11-27; confirmed absent 2026-11-29); STEP-M14-290 adds it. The old criterion moves to History; implemented → needs-reverify until STEP-M14-290 is done.
+revision: 3   # 2026-11-30 (STEP-M14-290 done): needs-reverify → verified — every criterion ticked: the rev-2 one by CI run 46328045560 (ci_workflow Passed on all ten unit legs, the four Windows MSYS2 legs included; live skipped) and dispatch 46328263578 (the live labels only in the live job). Rev 2: 2026-11-29 (§6.2, the STEP-M14-290 decisions; impact report approved by the user, 'OK'): the statement is unchanged; the last criterion changes — integration and disruptive (and the new disposable label) run in CI only in the live job of REQ-BUILD-012, against the job's own module; every other job runs `-L unit` only (was: "never executed in CI"). Its "asserted by offline YAML check" claim was wrong — no such check exists (known since the M14 decomposition, the STEP-M14-290 placeholder, 63d6def of 2026-11-27; confirmed absent 2026-11-29); STEP-M14-290 adds it. The old criterion moves to History; implemented → needs-reverify until STEP-M14-290 is done.
 source: ARCHITECTURE.md §1 (GitHub Actions; integration stays local, user decision 2026-07-15); rev 2: user decisions 2026-11-29 (STEP-M14-290 questions: decision 1 — a self-hosted hem-playground module per CI job on Linux, Windows stays unit only; decision 4 — the live job on workflow_dispatch and v* tags, ordinary pushes stay unit only); §6.2 impact report approved by the user 2026-11-29 ('OK') — "REQ-BUILD-002 rev 2 (implemented -> needs-reverify): the statement stays; its last criterion ('integration and disruptive never run in CI') becomes 'they run in CI only in the live job of REQ-BUILD-012, against the job's own module; every other job runs -L unit only'; the offline YAML check the criterion claims does NOT exist today — it is to be added (STEP-M14-290)"; ARCHITECTURE.md §9 and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment
 depends_on: ["REQ-BUILD-001", "REQ-TEST-002"]
 supersedes: null
@@ -40,7 +40,7 @@ STEP-M14-290 placeholder, 63d6def of 2026-11-27) and confirmed absent on
 - [x] Linux job: build (GCC) + `ctest -L unit`, failing the workflow on
       any test failure. *(matrix gcc+clang; green)*
 - [x] Windows job: MSYS2/MinGW build + `ctest -L unit`. *(green)*
-- [ ] Rev 2: the `integration`, `disruptive` and `disposable` labels run in
+- [x] Rev 2: the `integration`, `disruptive` and `disposable` labels run in
       CI only in the live job of REQ-BUILD-012, against the module that job
       started; every other job of ci.yml runs `ctest -L unit` only, and no
       Windows job runs a live label — asserted by an offline check of
@@ -57,6 +57,12 @@ STEP-M14-290 placeholder, 63d6def of 2026-11-27) and confirmed absent on
       suite through the build tool"; ci.yml's two unit steps and the live
       job's three label steps are the only ctest calls. Open until the CI
       legs of the pushed branch — Windows MSYS2 CMake included — run it.)*
+      — 2026-11-30 (STEP-M14-290): CI run 46328045560 (the user's push of
+      7676cc6): `ci_workflow` Passed on all ten `unit` legs — the six Linux
+      legs (ubuntu-latest, CMake 4.5.1) and the four Windows MSYS2 legs —
+      and the `live` job skipped; the user's dispatch of the same commit,
+      run 46328263578, the same on all ten legs, the live labels run only by
+      its two `live` legs.
 
 **History (rev 1):**
 - [x] Integration and disruptive (né dangerous) labels are never executed in CI. *(only

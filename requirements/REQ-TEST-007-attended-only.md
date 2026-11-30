@@ -1,9 +1,9 @@
 ---
 id: REQ-TEST-007
 title: Device init and wipe — live CTest only in the disposable class; attended runs for hosted and physical modules
-status: needs-reverify
+status: verified
 priority: must
-revision: 3   # 2026-11-29 (§6.2, the STEP-M14-290 decisions; impact report approved by the user, 'OK'): MEANING CHANGE by user decision 3 (option (b)) — init (REQ-AUTH-011) and wipe (REQ-SYS-014, the factory mode REQ-SYS-022) may have live tests of the disposable class (REQ-TEST-010), which run only against a module the run itself created; against hosted and physical modules the live verification stays attended. Title changed accordingly (the filename stays). The rev-2 criteria 1 and 2 still hold and keep their ticks; criterion 3 ("so nobody adds such a test later") is invalidated and moves to History; four new criteria (placement, labels, docs, REQ-SYS-022's attended record); the rev-2 statement stays in git history, its title in the Revision 3 paragraph. verified → needs-reverify until STEP-M14-290 is done. Rev 2: 2026-10-28 (M13 decomposition): annotation only — hem-tool and the REQ-TOOL ids it cites live in encedo-hem-tool since the split (user decision 2026-10-27); no meaning change, status kept.
+revision: 4   # 2026-11-30 (STEP-M14-290 done): needs-reverify → verified — every rev-3 criterion ticked: the placement grep on 7676cc6 (only tests/disposable/), the labels and docs, and the REQ-SYS-022 rule — this run leaves REQ-SYS-022 at implemented; the disposable tests green in both live legs of CI run 46328263578. Rev 3: 2026-11-29 (§6.2, the STEP-M14-290 decisions; impact report approved by the user, 'OK'): MEANING CHANGE by user decision 3 (option (b)) — init (REQ-AUTH-011) and wipe (REQ-SYS-014, the factory mode REQ-SYS-022) may have live tests of the disposable class (REQ-TEST-010), which run only against a module the run itself created; against hosted and physical modules the live verification stays attended. Title changed accordingly (the filename stays). The rev-2 criteria 1 and 2 still hold and keep their ticks; criterion 3 ("so nobody adds such a test later") is invalidated and moves to History; four new criteria (placement, labels, docs, REQ-SYS-022's attended record); the rev-2 statement stays in git history, its title in the Revision 3 paragraph. verified → needs-reverify until STEP-M14-290 is done. Rev 2: 2026-10-28 (M13 decomposition): annotation only — hem-tool and the REQ-TOOL ids it cites live in encedo-hem-tool since the split (user decision 2026-10-27); no meaning change, status kept.
 source: user decision 2026-10-07 ("both init and wipe can be tested only manually"); ARCHITECTURE.md §9 (attended-only bullet); approved 2026-10-07 (M10 decomposition, user go-ahead); rev 3: user decisions 2026-11-29 (STEP-M14-290 questions: decision 3 — "option (b) — a new class: live init / wipe tests are allowed only against a disposable module the run itself created (a parsed loopback host plus an explicit opt-in variable); attended-only stays for hosted and physical modules"); §6.2 impact report approved by the user 2026-11-29 ('OK') — "REQ-TEST-007 rev 3 (verified -> needs-reverify; meaning change, approved by the user's decision 3 and the 'OK')"; ARCHITECTURE.md §9 (the narrowed attended-only bullet and the disposable-module class) and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: on the local module, check-in + init + verify in 10 s and a classic or factory wipe → check-in → init → verify in 14 s, with no human step)
 depends_on: ["REQ-TEST-002", "REQ-TEST-010"]
 supersedes: null
@@ -86,13 +86,20 @@ beside them, they do not replace them.
       test_wipe_classic_disposable.c / test_wipe_factory_disposable.c —
       nothing under tests/integration, tests/disruptive, tests/support,
       tests/release or tests/consumer.
-- [ ] Rev 3: REQ-SYS-022 (the factory mode, named by this revision) is
+- [x] Rev 3: REQ-SYS-022 (the factory mode, named by this revision) is
       marked verified only once it carries an attended-run record (date,
       device, outcome) like the four REQs above; the disposable-class tests
       add evidence but do not replace that record, and until it exists the
       §4.3 runs leave REQ-SYS-022 at `implemented` (the record itself:
       REQ-SYS-022's "Attended run" criterion — STEP-M14-310, or a lead run
-      under a user grant).
+      under a user grant). — 2026-11-30 (STEP-M14-290 done, the §4.3 run):
+      REQ-SYS-022 has no attended-run record yet, so this run sets it
+      `needs-reverify` → `implemented`, not `verified`, although its
+      disposable criterion is ticked (CI run 46328263578). The placement
+      grep re-run on the committed tree (7676cc6, tracked files only):
+      tests/disposable/disposable_init.h, disposable_wipe.h,
+      test_wipe_classic_disposable.c and test_wipe_factory_disposable.c —
+      nothing outside tests/disposable/.
 - [x] Rev 3: every CTest declared in `tests/disposable/` carries the label
       `disposable` and no other, with `SKIP_RETURN_CODE 77`
       (`ctest --show-only=json-v1` in the STEP-M14-290 evidence). —
