@@ -1,17 +1,64 @@
 # Known issues
 
-Two parts: what holds for **firmware 1.3.x** — the firmware SDK 2.0.0
-supports — and the **history** of firmware 1.2.2 and SDK ≤ 1.2.1, each
-entry with its outcome on 1.3.1. Swept for 2.0.0 by STEP-M14-270
-(2026-11-28): every 1.2.2 entry re-checked against the OpenAPI file of
-firmware 1.3.1 (`requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`,
-cited `OAS <line>`) and the firmware source at tag `1.3.1`.
+Three parts: what a user of the **2.0.0 release candidates** should know,
+what holds for **firmware 1.3.x** — the firmware SDK 2.0.0 supports — and
+the **history** of firmware 1.2.2 and SDK ≤ 1.2.1, each entry with its
+outcome on 1.3.1. Swept for 2.0.0 by STEP-M14-270 (2026-11-28): every 1.2.2
+entry re-checked against the OpenAPI file of firmware 1.3.1
+(`requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`, cited
+`OAS <line>`) and the firmware source at tag `1.3.1`; every current entry
+re-checked against the final code for `v2.0.0-rc1` at the RC gate
+(STEP-M14-300, 2026-12-02).
 
 Where the virtual HEM the 2.0.0 development ran on, the OpenAPI file and
 (from STEP-M14-310) the physical device disagree, the finding is a row of
 [docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md) with the SDK's
 disposition — that log, not this file, is the record of those differences;
 its "Open probes" list what no run could provoke yet.
+
+## SDK 2.0.0 release candidates
+
+### OPEN — 2.0.0-rc: verified on the virtual HEM only; a physical device validates before 2.0.0
+
+**Status:** open until STEP-M14-310 (re-checked for `v2.0.0-rc1` at the RC
+gate, STEP-M14-300, 2026-12-02). **Affected:** every `v2.0.0-rc<N>` used
+with a physical firmware 1.3.x device.
+
+The candidates are developed and verified against the virtual HEM
+(hem-playground, `v1.3.1-sim`): the hosted development module, and fresh
+local modules — the CI `live` job and the disposable wipe / init tests. No
+physical 1.3.1 device has run the 2.0 suite yet; that run (STEP-M14-310)
+comes before the 2.0.0 tag, and every row of
+[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md) keeps its
+physical-device column *pending* until then. Where the virtual HEM
+differs from the OpenAPI file and the firmware source, the SDK follows
+the latter two, so on hardware expect:
+
+- **Other error codes in a few refusals** (never `EHEM_OK` either way):
+  `ehem_hmac_verify` in mode 0 on an asymmetric key — the virtual HEM
+  answers 404 (`EHEM_ERR_NOT_FOUND`), the OAS and the source
+  `{"verified": false}` (`EHEM_ERR_VERIFY_FAILED`); `ehem_hpke_seal` to a
+  stored key pair of a type that is no HPKE KEM (Ed25519, Ed448,
+  secp256k1, ML-DSA) — 403 there (`EHEM_ERR_SCOPE_DENIED`), 400 by the OAS
+  (`EHEM_ERR_ARG`); a login to a wiped device whose clock is not set — the
+  virtual HEM refuses the challenge with 409 (`EHEM_ERR_STATE`, not
+  initialised), the firmware source with the RTC 403 first, which the SDK
+  answers with its one check-in and a retry (REQ-AUTH-003) before the same
+  409.
+- **Reboots take time.** The virtual HEM answered again within about a
+  second of a wipe or `ehem_system_defrag_start()` (no down gap seen); a
+  physical unit is expected to be unreachable for a while after any reboot
+  (`EHEM_ERR_NETWORK` until it answers again).
+- **What the virtual HEM cannot show:** the device's own TLS 1.3 listener
+  (the playground's front end terminates TLS — the entry "TLS 1.3 only"
+  below), a drifting or uptime-only clock (the entry "Device clock drift"
+  below; the SDK's recoveries for both are unit-proven), the USB exposure
+  of `ehem_storage_unlock()`, and the 1.2.2 load stall (history).
+- **What it shows differently:** the self-test's `repo_stats`
+  `fragmented` / `freeslots` are constant there (decide a reclaim with
+  `ehem_system_defrag_check()`); a key keeps its list position after
+  `ehem_key_update()`, where the OAS and the source move it to the end —
+  do not rely on the list order.
 
 ## Firmware 1.3.x (current)
 
@@ -51,7 +98,8 @@ the dry-run report (`deleted`, `reclaimable`, …) and
 which ends every token (next entry); the live test of the start is in the
 `disruptive` label (REQ-SYS-016, REQ-SYS-017). The list / search envelope
 shows the count too (`ehem_key_page.deleted`), and `ehem_system_selftest()`
-the deleted space as `repo_stats` `fragmented`.
+the deleted space as `repo_stats` `fragmented` (the virtual HEM always
+reports 0 there — difference log; read the reclaim report instead).
 
 ### OPEN — Every reboot invalidates every token
 
@@ -176,7 +224,9 @@ upgrade entry above) serves plain HTTP only.
   change the failure mode (history below); the re-test on the physical
   unit is STEP-M14-310. The client mitigations stay: `./dev test it`'s
   `EHEM_TEST_REPEAT` (3 attempts), `EHEM_TEST_PACE_MS` (150 ms) and the
-  opt-in `--reboot-each` diagnostic (REQ-TEST-005).
+  opt-in `--reboot-each` diagnostic (REQ-TEST-005). The CI `live` job,
+  against a fresh virtual module that does not emulate the stall, runs
+  unpaced with one attempt per test (tests/README.md, "Live tests in CI").
 
 ## History: firmware 1.2.2 / SDK ≤ 1.2.1
 

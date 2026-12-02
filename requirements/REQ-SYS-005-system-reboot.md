@@ -3,7 +3,7 @@ id: REQ-SYS-005
 title: Binding for /api/system/reboot (pulled forward from M7 for cert install)
 status: verified
 priority: should
-revision: 3   # 2026-11-27 (STEP-M14-195 done, lead): record only — criterion 1 ticked on STEP-M14-195's unit evidence (the box had stayed open since M7 although the status was verified — a records gap); criteria 2 and 3 are carried to the RC gate STEP-M14-300; status unchanged. Rev 2:2026-11-26 (M14): record only — the firmware 1.3.1 facts (409 also during the post-init disk format, checked before the token; exact scopes; DEV-517 reset-counter fix; a renewed certificate still applies only after a reboot) and the 2.0 status mapping (REQ-API-013: 409 → EHEM_ERR_STATE) are recorded; editorial: the statement's two SHALLs are joined into one sentence and the scope paragraph says "requests" (same obligations), and the "pulled forward" paragraph carries the **Rationale** heading; no meaning change, status kept
+revision: 4   # 2026-12-02 (STEP-M14-300, record only): criterion 2 ticked on new reboot-route unit cases (test_config: the 2.0 error rows, the 401 rule, transport failures, a busy login) and criterion 1 re-checked; criterion 3 left open — the one live reboot path is REQ-TEST-005's EHEM_TEST_REBOOT_EACH hook, not the disruptive label + EHEM_ALLOW_DISRUPTIVE, and the disruptive label runs in CI's live job since REQ-BUILD-002 rev 2 / REQ-BUILD-012 — reported to the RC gate for a decision; no meaning change, status kept. Rev 3: 2026-11-27 (STEP-M14-195 done, lead): record only — criterion 1 ticked on STEP-M14-195's unit evidence (the box had stayed open since M7 although the status was verified — a records gap); criteria 2 and 3 are carried to the RC gate STEP-M14-300; status unchanged. Rev 2:2026-11-26 (M14): record only — the firmware 1.3.1 facts (409 also during the post-init disk format, checked before the token; exact scopes; DEV-517 reset-counter fix; a renewed certificate still applies only after a reboot) and the 2.0 status mapping (REQ-API-013: 409 → EHEM_ERR_STATE) are recorded; editorial: the statement's two SHALLs are joined into one sentence and the scope paragraph says "requests" (same obligations), and the "pulled forward" paragraph carries the **Rationale** heading; no meaning change, status kept
 source: user decision 2026-07-16 (cert-install needs reboot-to-apply); encedo-hem-api-doc system/reboot.md; encedo-hem-python-api system.py (token invalidation semantics); rev 2 2026-11-26 (M14, record only — §6.2 approved by the user: 'I accept all of them'): the M14 system study 2026-11-26 (item reboot: SDK src/proto_system.c:736-764 unchanged); OAS 1.3.1 216-221 (tokens die with the per-boot session key), 544-547 (DEV-517: API reboots clear the bootloader reset counter), 1949 and 2298-2299 (a renewed / installed certificate is used after a reboot), 3858-3895 (`GET /api/system/reboot`: busy 409 first incl. the disk format 3869-3871, exact `system:config` / `system:upgrade` / `system:shutdown`, any role, no token on an uninitialised device, 200 + `Connection: close`, restart ~2 s, DEV-517 3879-3886) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:3398 (`api_get_system_reboot`), Firmware/src/httpsd.c:680-686 (an initialised device loads its TLS certificate from the key storage at start) at tag 1.3.1; REQ-API-013 (decision D2)
 depends_on: ["REQ-AUTH-003"]
 supersedes: null
@@ -67,7 +67,28 @@ cert-install works with a single scope acquisition.
       challenge → the login's `EHEM_ERR_PROTOCOL` / 200, no GET sent, a
       cached `keymgmt:list` bearer kept); `test_reboot_403` keeps the cache
       on a refusal.
-- [ ] Errors map per REQ-API-003 (unit test).
+- [x] Errors map per REQ-API-003 (unit test). — 2026-12-02
+      (STEP-M14-300): the reboot route under the 2.0 device table
+      (REQ-API-013), fake transport, tests/unit/test_config.c:
+      `test_reboot_error_rows` (:896 — 409 and 503 → `EHEM_ERR_STATE`, 403
+      → `EHEM_ERR_SCOPE_DENIED` naming the declared `system:config`, 404 →
+      `EHEM_ERR_NOT_FOUND`, 500 / 502 → `EHEM_ERR_DEVICE`; each with
+      http_status the status, no payload, the row's message class, the GET
+      sent once with a bearer and the token cache kept),
+      `test_reboot_401_reacquire` (:920 — one re-login and one
+      fresh-connection resend; a second 401 → `EHEM_ERR_AUTH_FAILED` / 401;
+      a 2xx to the resend → OK and the cache dropped),
+      `test_reboot_transport_and_busy_login` (:971 — `EHEM_ERR_UNREACHABLE`
+      and `EHEM_ERR_NETWORK` pass through with http_status 0, the
+      transport's detail in the message and the cache kept; a busy device's
+      409 to the login challenge → `EHEM_ERR_STATE` / 409, the reboot never
+      sent), with `test_reboot_403` (:743). test_config 44/44 in gcc, clang
+      18, gcc Release and gcc ASan + UBSan scratch builds; `ctest -L unit`
+      54/54 (gcc). Three mutants of `ehem_system_reboot` each fail a new
+      case: the cache dropped on a failure (`test_reboot_error_rows`,
+      `test_reboot_transport_and_busy_login`), a 409 read as success
+      (`test_reboot_error_rows` only), `EHEM_ERR_NETWORK` read as success
+      (`test_reboot_transport_and_busy_login` only).
 - [ ] Live testing is disruptive-gated (CTest label `disruptive` +
       `EHEM_ALLOW_DISRUPTIVE=1`, never in the default run or CI —
       ARCHITECTURE §9) — a reboot interrupts the device for all users.

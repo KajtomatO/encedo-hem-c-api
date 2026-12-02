@@ -230,8 +230,8 @@ add_test(NAME tests_backend_free
 set_tests_properties(tests_backend_free PROPERTIES LABELS unit)
 
 # REQ-API-006: the shared library must export only ehem_* symbols; REQ-API-012:
-# every name of the 2.0 ABI baseline (a working list until the 2.0.0 freeze)
-# must still be exported. Scripted nm/objdump check, run as a CTest with the
+# every name of the frozen 2.0 baseline (frozen at the 2.0.0 RC gate) must
+# still be exported. Scripted nm/objdump check, run as a CTest with the
 # `unit` label — wherever a shared library is built (EHEM_BUILD_SHARED,
 # REQ-BUILD-006).
 if(TARGET encedo-hem)

@@ -3,7 +3,7 @@ id: REQ-API-012
 title: 2.0 ABI baseline and versioning (supersedes REQ-API-008)
 status: implemented
 priority: must
-revision: 2   # 2026-11-27 (STEP-M14-020 done): approved → implemented — criteria 1-3 and 6 ticked (842b990); a clarification found at STEP-M14-020 is added to the growth bullet — a struct the caller indexes as an array element (ehem_key_entry) keeps its size for all of 2.x — under the 2026-11-26 approval, flagged to the user; the frozen baseline (criterion 4) and the migration notes (5) are carried by STEP-M14-270 / STEP-M14-300. Rev 1: 
+revision: 3   # 2026-12-02 (STEP-M14-300, record only): the local RC-gate evidence (export list regenerated and equal to the baseline and the headers' EHEM_API set, the gate's wording frozen, the negative check) added to criterion 4, which stays unticked until export_symbols is green on every ci.yml leg of the RC push and the commit is recorded; the STEP-M14-300 re-check of the header diff added to criterion 5; no meaning change, status kept. Rev 2: 2026-11-27 (STEP-M14-020 done): approved → implemented — criteria 1-3 and 6 ticked (842b990); a clarification found at STEP-M14-020 is added to the growth bullet — a struct the caller indexes as an array element (ehem_key_entry) keeps its size for all of 2.x — under the 2026-11-26 approval, flagged to the user; the frozen baseline (criterion 4) and the migration notes (5) are carried by STEP-M14-270 / STEP-M14-300. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decisions D1 — the SDK targets firmware 1.3.x only, version 2.0.0, the 1.0 freeze ends and 2.0.0 re-freezes, every removal/rename listed in docs/API-GUIDE.md "Migrating from 1.x" — and D22 — the version line at STEP-M14-020 before the first ABI break, SONAME 2, package-lib.sh derives the SONAME, a working tests/unit/exports_baseline_2.0.txt frozen at the RC gate STEP-M14-300, exports_baseline_1.0.txt deleted, the Windows DLL name unchanged, ehem.h states the 2.x promise); ARCHITECTURE.md §11 M14 decisions ("The version is 2.0.0 … the 1.0 ABI freeze of REQ-API-008 ends here") and phase 7 (release candidate); ARCHITECTURE.md §4 (ABI/versioning); REQ-API-008 (the 1.0 freeze this replaces); the M14 cross-cutting study 2026-11-26 (items version-2-0-0-soname and exports-baseline-2-0: CMakeLists.txt:12, :403, :512-515, scripts/release/package-lib.sh:380, tests/unit/check_exports.cmake:129-151, include/ehem/ehem.h:45-64)
 depends_on: ["REQ-API-003", "REQ-API-006"]
 supersedes: "REQ-API-008"
@@ -182,6 +182,36 @@ ship the DLL beside their executable (Q9).
       2.0.0 candidate (every `EHEM_API` symbol in the headers, the
       `export_symbols` CTest green on every ci.yml leg) and is frozen;
       the commit is recorded.
+      — 2026-12-02 (STEP-M14-300, local, on 2492a97 plus the step's
+      uncommitted edits; left unticked: the ci.yml legs of the RC push and
+      the commit are still to come): a scratch build (Ninja, gcc, the
+      `./dev` defaults) listed with the gate's own listing
+      (check_exports.cmake without a baseline, its `nm -D --defined-only`
+      parse): 133 names, all `ehem_`, identical to
+      tests/unit/exports_baseline_2.0.txt (diff empty; the file needed no
+      change); the `EHEM_API` set of include/ehem/*.h, scripted two ways
+      (the comment-stripped source text, and the preprocessor's
+      `visibility("default")` declarations under EHEM_BUILDING_SHARED), is
+      the same 133 (headers minus list and list minus headers both empty;
+      no `EHEM_API` on a non-function); an OpenSSL shared-only scratch
+      library exports the same 133. Against `v1.2.1` (its headers' 110
+      `EHEM_API` names) nothing is removed and 23 names are new, each with
+      a "Module index" row in docs/API-GUIDE.md. Frozen: the comment and
+      messages of check_exports.cmake say "frozen 2.0 baseline" (no
+      "working list" left there or in the export_symbols wiring of
+      tests/unit/CMakeLists.txt); `export_symbols` Passed with `ABI
+      baseline OK — all 133 frozen 2.0 baseline symbols present`
+      (docs_coverage "all 320 public symbols indexed", ascii_strings and
+      the whole unit label, 54/54, green in the same build). Negative
+      check: the library relinked with `ehem_kdf` made local (a version
+      script; 132 exports) → the gate exits 1 with "ABI BREAK: frozen 2.0
+      baseline symbol(s) missing from the shared library: ehem_kdf … The
+      frozen 2.0 baseline (tests/unit/exports_baseline_2.0.txt) only grows
+      within 2.x: removing or renaming a baseline symbol requires a MAJOR
+      version bump (REQ-API-012)."; the library's view through an `nm`
+      wrapper that drops `ehem_xwing_decaps` → exit 1, the same message
+      (the wrapper dropping nothing → OK). Still open: `export_symbols`
+      green on every ci.yml leg of the RC push, and the commit.
 - [x] Migration notes (STEP-M14-270, re-checked at STEP-M14-300):
       docs/API-GUIDE.md "Migrating from 1.x" names every exported symbol
       removed or changed in signature and every public struct member,
@@ -217,6 +247,18 @@ ship the DLL beside their executable (Q9).
       macros, `map_406_not_found`) appear only inside the section
       (removed_names.py: 0 lines outside; the config index row that named
       `devid` reworded).
+      — 2026-12-02 (STEP-M14-300, the re-check on the RC tree, 2492a97 plus
+      the step's uncommitted edits): the same header_diff.py
+      (byte-identical copy) re-run: 110 → 133 functions, 38 → 51 structs,
+      5 → 9 enums, 58 → 129 macros; 83 / 83 must-list items named (missing
+      0), output identical to STEP-M14-270's final run. Stricter: each of
+      the 83 has ONE row of the section holding all its tokens (the struct
+      and the member together), the 17 changed prototypes' rows read
+      against the prototypes (each names the new or replaced arguments),
+      and all 116 added names (23 functions, 13 structs, 4 enums, 76
+      macros) have a "Module index" row; removed_names.py: 12 names, 0
+      lines outside the section; no other typedef changed (only the split
+      `ehem_key_details` form, which the script reads). No row was missing.
 - [x] Unit: the backward-compat direction of `ehem_options` still holds in
       2.0 (an options block whose `abi_size` predates the newest field gets
       defaults; `abi_size` 0 is refused — tests/unit/test_context.c, as

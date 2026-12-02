@@ -17,7 +17,11 @@
  *           2xx of the reboot route's own reply — an empty 204 too, a bearer
  *           cached for system:config serves it; a token-less login 200 or
  *           an empty challenge → the login's PROTOCOL, the reboot never
- *           sent, the cache kept),
+ *           sent, the cache kept; the 2.0 error rows — 409 / 503 → STATE,
+ *           403 → SCOPE_DENIED naming system:config, 404 → NOT_FOUND,
+ *           500 / 502 → DEVICE, a 401 → one re-login + fresh resend then
+ *           AUTH_FAILED, a transport failure passed through, each with the
+ *           cache kept; a busy login 409 → STATE, the reboot never sent),
  *           REQ-SYS-014 (wipeout, EHEM_WIPE_CLASSIC: POST exactly
  *           {"wipeout":true} to config with scope system:config, the empty
  *           200 the device sends before it wipes drops the WHOLE session —
@@ -849,6 +853,165 @@ static void test_reboot_success_is_route_2xx(void **state)
     (void)state;
     reboot_like_success_is_route_2xx(ehem_system_reboot, "/api/system/reboot",
                                      "system:config");
+}
+
+/* One reboot GET answered with an empty `status` (1.3.x error bodies are
+ * empty, OAS 1.3.1 327) → `want` with http_status the status, no payload, a
+ * message beginning `msg`; the GET went out once with a bearer, and the token
+ * cache is kept: the cached system:config bearer still serves, no re-login. */
+static void reboot_refused_cache_kept(long status, ehem_rc want,
+                                      const char *msg)
+{
+    const char *tok = NULL;
+
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "rberr");                                  /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, status,
+                                                  NULL), 0);    /* req 2 */
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_system_reboot(ctx), want);
+    assert_int_equal(ehem_last_error(ctx)->http_status, status);
+    assert_null(ehem_last_error(ctx)->device_payload);
+    assert_ptr_equal(strstr(ehem_last_error(ctx)->message, msg),
+                     ehem_last_error(ctx)->message);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/system/reboot");
+    assert_non_null(fake_transport_request_header(fake, 2, "Authorization"));
+
+    assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 3);  /* kept */
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-005, REQ-API-013 — the reboot route's error rows under
+ * the 2.0 device table: 409 (busy: a software install or the post-init disk
+ * format, OAS 1.3.1 3869-3871) → STATE; 503 (soft brick) → STATE; 403 →
+ * SCOPE_DENIED naming the declared system:config; 404 → NOT_FOUND; 500 / 502
+ * → DEVICE — each with the device status, the row's message class and the
+ * token cache kept (only a 2xx drops it). */
+static void test_reboot_error_rows(void **state)
+{
+    (void)state;
+    reboot_refused_cache_kept(409, EHEM_ERR_STATE,
+        "/api/system/reboot: HTTP 409 (device state: not initialised / "
+        "already initialised / busy");
+    reboot_refused_cache_kept(503, EHEM_ERR_STATE,
+        "/api/system/reboot: HTTP 503 (device remotely locked (soft brick)");
+    reboot_refused_cache_kept(403, EHEM_ERR_SCOPE_DENIED,
+        "/api/system/reboot: HTTP 403 (scope, role or device policy; "
+        "declared scope 'system:config')");
+    reboot_refused_cache_kept(404, EHEM_ERR_NOT_FOUND,
+        "/api/system/reboot: HTTP 404 (not found)");
+    reboot_refused_cache_kept(500, EHEM_ERR_DEVICE,
+        "/api/system/reboot: HTTP 500");
+    reboot_refused_cache_kept(502, EHEM_ERR_DEVICE,
+        "/api/system/reboot: HTTP 502");
+}
+
+/* verifies: REQ-SYS-005, REQ-API-013 — a 401 on the reboot GET (the bearer
+ * died, e.g. with an earlier reboot's session key) follows the shared rule
+ * of REQ-AUTH-003: the entry is dropped, ONE re-login, ONE resend on a fresh
+ * connection; a second 401 → AUTH_FAILED / 401 "(authentication)"; a 2xx to
+ * the resend → OK and the whole cache dropped. */
+static void test_reboot_401_reacquire(void **state)
+{
+    (void)state;
+    const char *tok = NULL;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "rb401a");                                 /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);  /* 2 */
+    push_login(fake, "rb401b");                                 /* req 3,4 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);  /* 5 */
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_system_reboot(ctx), EHEM_ERR_AUTH_FAILED);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 401);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "/api/system/reboot: HTTP 401 (authentication)"));
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/system/reboot");
+    assert_string_equal(fake_transport_request(fake, 5)->path,
+                        "/api/system/reboot");
+    assert_int_equal(fake_transport_request(fake, 5)->fresh_connection, 1);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+
+    /* 401, then the resend's empty 200 → OK, the cache dropped. */
+    fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "rb401c");                                 /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 401, NULL), 0);  /* 2 */
+    push_login(fake, "rb401d");                                 /* req 3,4 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);  /* 5 */
+    ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_system_reboot(ctx), EHEM_OK);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+    assert_int_equal((int)fake_transport_request_count(fake), 6);
+    assert_int_equal(fake_transport_request(fake, 5)->fresh_connection, 1);
+    push_login(fake, "rb401e");                                 /* req 6,7 */
+    assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok), EHEM_OK);
+    assert_int_equal((int)fake_transport_request_count(fake), 8);  /* re-login */
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-005, REQ-API-013 — no reply from the reboot route: a
+ * transport failure on the GET passes through (UNREACHABLE / NETWORK,
+ * http_status 0, the transport's detail in the message) with the cache
+ * kept; a busy device answers the login's challenge 409 first (every
+ * /api/ route but status / version, OAS 1.3.1 157-166) → STATE / 409 and
+ * the reboot GET is never sent. */
+static void test_reboot_transport_and_busy_login(void **state)
+{
+    (void)state;
+    static const ehem_rc transport_rc[] = { EHEM_ERR_UNREACHABLE,
+                                            EHEM_ERR_NETWORK };
+    const char *tok = NULL;
+    size_t i;
+
+    set_now(EJWT_FX_NOW);
+    for (i = 0; i < sizeof transport_rc / sizeof transport_rc[0]; i++) {
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_login(fake, "rbnet");                              /* req 0,1 */
+        assert_int_equal(fake_transport_push_response(fake, transport_rc[i],
+                                                      0, NULL), 0);  /* 2 */
+        fake_transport_set_detail(fake, "Connection reset by peer");
+        ehem_ctx *ctx = logged_in_ctx(fake);
+        assert_int_equal(ehem_system_reboot(ctx), transport_rc[i]);
+        assert_int_equal(ehem_last_error(ctx)->http_status, 0);
+        assert_string_equal(ehem_last_error(ctx)->message,
+                            "/api/system/reboot: Connection reset by peer");
+        assert_int_equal((int)fake_transport_request_count(fake), 3);
+        assert_int_equal(ehem_auth_ensure_token(ctx, "system:config", &tok),
+                         EHEM_OK);
+        assert_int_equal((int)fake_transport_request_count(fake), 3);  /* kept */
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+    /* The reboot's reply, were it sent — it must not be. */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200, NULL), 0);
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    assert_int_equal(ehem_system_reboot(ctx), EHEM_ERR_STATE);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    assert_non_null(strstr(ehem_last_error(ctx)->message,
+                           "/api/auth/token: HTTP 409"));
+    assert_int_equal((int)fake_transport_request_count(fake), 1);
+    assert_string_equal(fake_transport_request(fake, 0)->path,
+                        "/api/auth/token");
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1825,6 +1988,9 @@ int main(void)
         cmocka_unit_test(test_reboot_empty_200_drops_cache),
         cmocka_unit_test(test_reboot_403),
         cmocka_unit_test(test_reboot_success_is_route_2xx),
+        cmocka_unit_test(test_reboot_error_rows),
+        cmocka_unit_test(test_reboot_401_reacquire),
+        cmocka_unit_test(test_reboot_transport_and_busy_login),
         /* REQ-SYS-014 / REQ-SYS-022: the two wipe modes. */
         cmocka_unit_test(test_wipeout_200_drops_session),
         cmocka_unit_test(test_wipeout_factory_body),

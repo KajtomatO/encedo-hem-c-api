@@ -8,6 +8,14 @@ is not bound. Rebuilt for 2.0.0 by STEP-M14-270 (2026-11-28) from the
 `paths:` block (OAS 626-8948): **89 paths, 94 operations** in seven tags.
 The 1.x record (the encedo-hem-api-doc pages of the firmware 1.2.2 era) is
 summarised under [History](#history-sdk--121-firmware-122) at the end.
+Re-checked against the final code at the RC gate (STEP-M14-300,
+2026-12-02, for `v2.0.0-rc1`): each of the 94 operations has its row, each
+row's `OAS` line is its path or method line, each device request in
+`src/proto_*.c` (its method and `/api/…` path) belongs to a BOUND row whose
+named symbol sends it (the UNBOUND-DELIBERATE forms — the bare
+`crypto/random` and `logger/list`, the storage `/rw` / `/ro` suffixes —
+are sent by no call), and every symbol and macro named here exists in
+`include/ehem/` or `src/` — no row changed.
 
 **Precedence** (REQUIREMENTS-MANAGEMENT.md §8): the OpenAPI file is the
 contract this record is built against; where it and the firmware source at

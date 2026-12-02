@@ -5,11 +5,16 @@ A portable **C99 client library** (the *Encedo HEM C SDK*, symbol prefix
 device over its REST/HTTPS API. Its first consumer is the `encedo-pkcs11`
 module.
 
-> **Status: 2.0.0 in development, for HEM firmware 1.3.x** (milestone M14,
-> ARCHITECTURE.md §11; no release candidate yet — the RC gate STEP-M14-300
-> tags `v2.0.0-rc1`, the release gate STEP-M14-320 the release). The latest
-> release is [1.2.1](https://github.com/KajtomatO/encedo-hem-c-api/releases/latest)
-> (2026-11-03), for firmware 1.2.2.
+> **Status: 2.0.0-rc1 (2026-12-02) — the release candidate of SDK 2.0.0
+> for HEM firmware 1.3.x** (milestone M14, ARCHITECTURE.md §11). This tree
+> is the candidate the RC gate (STEP-M14-300) tags as `v2.0.0-rc1`, a GitHub
+> pre-release, verified on the **virtual HEM** only. **Next:** the
+> physical validation on a firmware 1.3.1 device (STEP-M14-310), then the
+> release gate (STEP-M14-320) and 2.0.0; a broken candidate is replaced by
+> `-rc2`. The latest release is
+> [1.2.1](https://github.com/KajtomatO/encedo-hem-c-api/releases/latest)
+> (2026-11-03), for firmware 1.2.2. What a 2.0.0-rc user should know first:
+> [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 >
 > 2.0.0 speaks the HEM REST API of **firmware 1.3.x only** — devices that stay
 > on firmware 1.2.2 stay on 1.2.1 ([Supported firmware](#supported-firmware)) —
@@ -26,7 +31,9 @@ module.
 > ChaCha20-Poly1305 and the ECDH HKDF derivations (`ehem_ecdh_hkdf`);
 > deterministic and prehashed ECDSA and the ML-DSA modes; key list and search
 > with public keys, the search filters and the stored record from create /
-> derive; the per-field key update and the reproducible derive; the
+> derive; the per-field key update and the reproducible derive; the key
+> modes `ECDH_RAW` and `HPKE` and the device policy set at initialisation
+> (`EHEM_POLICY_*`: raw ECDH, public keys in list / search); the
 > key-storage reclaim (`defrag`); the factory wipe; the attestation nonce and
 > POST forms; the logger-key challenge with a local proof check.
 >
@@ -40,11 +47,13 @@ module.
 > diagnostics are parked in [BACKLOG.md](BACKLOG.md). 2.0.0 is developed and
 > verified on a **virtual HEM** ([hem-playground](https://github.com/encedo/hem-playground));
 > a **physical 1.3.1 device** validates it before the release
-> (STEP-M14-310). Device initialisation and wipe are verified in attended
-> runs on hosted and physical modules, and by disposable-class tests on a
-> module the run itself created (REQ-TEST-007 rev 3) — in CI the `live` job
-> of `ci.yml` starts such a module (hem-playground) on a dispatch or a `v*`
-> tag and runs the live suite against it. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design
+> (STEP-M14-310). Device initialisation and wipe are verified live in
+> attended runs (for the candidate on the hosted virtual HEM, on the
+> physical device at STEP-M14-310) and by disposable-class tests on a module the
+> run itself created (REQ-TEST-007 rev 3) — in CI the `live` job of
+> `ci.yml` starts such a module (hem-playground) on a dispatch or a `v*`
+> tag, once per device policy (0x0 and 0x7), and runs the integration,
+> disruptive and disposable labels against it. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design
 > and [REQUIREMENTS-MANAGEMENT.md](REQUIREMENTS-MANAGEMENT.md) for how the
 > work is tracked.
 >
@@ -62,7 +71,7 @@ module.
 
 | SDK | HEM firmware |
 |---|---|
-| **2.x** (2.0.0, in development) | **1.3.x** — developed against 1.3.1, whose OpenAPI file is vendored at [requirements/start_point/hem-api-1.3.1/](requirements/start_point/hem-api-1.3.1/); `ehem_system_check_firmware()` refuses a device below 1.3.0 |
+| **2.x** (2.0.0-rc1; 2.0.0 after the physical validation) | **1.3.x** — developed against 1.3.1, whose OpenAPI file is vendored at [requirements/start_point/hem-api-1.3.1/](requirements/start_point/hem-api-1.3.1/); `ehem_system_check_firmware()` refuses a device below 1.3.0 |
 | 1.0.0 … 1.2.1 | 1.2.2 |
 
 The SDK never probes the firmware by itself: call
@@ -86,10 +95,10 @@ guide). Moving code from 1.x: [Migrating from 1.x](docs/API-GUIDE.md#migrating-f
 - **[docs/COVERAGE.md](docs/COVERAGE.md)** — path-by-path coverage
   record against the firmware 1.3.1 OpenAPI file: every path and method
   with its disposition, SDK symbols and REQ.
-- **[KNOWN-ISSUES.md](KNOWN-ISSUES.md)** — what to know about firmware
-  1.3.x (the upgrade from 1.2.2, the append-only key store, reboots and
-  tokens, …) and, as history, the firmware 1.2.2 bugs and the 1.x binary
-  issues.
+- **[KNOWN-ISSUES.md](KNOWN-ISSUES.md)** — what to know about the 2.0.0
+  release candidates (verified on the virtual HEM only) and firmware 1.3.x
+  (the upgrade from 1.2.2, the append-only key store, reboots and tokens,
+  …) and, as history, the firmware 1.2.2 bugs and the 1.x binary issues.
 - **[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md)** —
   where the firmware 1.3.1 OpenAPI contract, the virtual HEM and the
   physical device differ, the live-suite baseline on the virtual HEM, and
@@ -100,9 +109,17 @@ guide). Moving code from 1.x: [Migrating from 1.x](docs/API-GUIDE.md#migrating-f
 - **[tests/README.md](tests/README.md)** — the test labels, the CI legs
   (both backends, the build switches), the backend-check seam, the
   installed-package and subdirectory consumer gates, `ehem::test-support`,
-  the live suite (virtual HEM, the firmware gate, `EHEM_TEST_HOSTNAME`).
+  the live suite (virtual HEM, the firmware gate, `EHEM_TEST_HOSTNAME`),
+  the disposable class (wipe and init on a module the run created) and the
+  live tests in CI.
 - **[BACKLOG.md](BACKLOG.md)** — unscheduled items (firmware/UI upgrade,
-  provisioning, diagnostics) parked outside any milestone.
+  provisioning, diagnostics, the firmware 1.3.1 features kept out of
+  2.0.0) parked outside any milestone.
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — the design, the milestones
+  (§11) and the risks (§12);
+  **[REQUIREMENTS-MANAGEMENT.md](REQUIREMENTS-MANAGEMENT.md)** — how the
+  work is tracked (`requirements/` with the generated `TRACE.md`,
+  `workplan/`).
 - **[examples/](examples/)** — `status.c` and `sign.c`, the runnable
   examples (explained in the guide's "Examples and hem-tool").
 - **hem-tool** — the full command-line client, in its own repository since
@@ -299,12 +316,13 @@ The SDK library packages come from the release workflow
 workflow artifacts (version suffixed `+g<sha>`), and a `v*` tag publishes
 them as a GitHub Release together with `SHA256SUMS` (a `v<version>-rc<N>`
 tag publishes a pre-release; the release text is the annotated tag's
-message). Linux and Windows (x86_64) each get — 8 assets per release:
+message). `<version>` in the names is the tag without its `v` — `2.0.0-rc1`
+on the candidate. Linux and Windows (x86_64) each get — 8 assets per release:
 
 | Asset | Contents |
 |---|---|
 | `encedo-hem-<version>-<os>-x86_64.{tar.gz,zip}` | the SDK as a **static library** on OpenSSL, with the `libcurl.a`, `libssl.a`, `libcrypto.a` it was built against and their headers, CMake package configs and `.pc` files — self-contained; `README.txt`, `LICENSES/` (MIT SDK, OpenSSL's Apache-2.0, curl, cJSON, BIP39 wordlist) |
-| `encedo-hem-<version>-<os>-x86_64-shared.{tar.gz,zip}` | the SDK as a **shared library** (libcurl inside, **wolfSSL linked dynamically** — needs the wolfSSL asset below): headers, `libencedo-hem.so.*` / `libencedo-hem.dll` + `.dll.a`, CMake package config, `encedo-hem.pc`, `README.txt`, `LICENSES/` |
+| `encedo-hem-<version>-<os>-x86_64-shared.{tar.gz,zip}` | the SDK as a **shared library** (libcurl inside, **wolfSSL linked dynamically** — needs the wolfSSL asset below): headers, `libencedo-hem.so.2.*` (SONAME `libencedo-hem.so.2`) / `libencedo-hem.dll` + `.dll.a`, CMake package config, `encedo-hem.pc`, `README.txt`, `LICENSES/` |
 | `wolfssl-<wv>-<os>-x86_64.{tar.gz,zip}` | the wolfSSL companion: `libwolfssl.so.<N>` / `libwolfssl.dll`, wolfSSL's `COPYING` (GPLv2 or later), `BUILD-CONFIG.txt`, `README.txt` |
 | `wolfssl-<wv>-stable-src.tar.gz` | the unmodified upstream source the wolfSSL library was built from (once per release) |
 | `SHA256SUMS` | over all of the above |
@@ -396,19 +414,23 @@ docs/           API-GUIDE.md (the 2.0 guide) · COVERAGE.md (against the OAS 1.3
 src/            library sources (+ vendored cjson and BIP39 wordlist);
                 crypto_shim_wolfssl.c / crypto_shim_openssl.c = the two backends
 examples/       status.c · sign.c — the runnable examples (EHEM_BUILD_EXAMPLES)
-tests/          unit/ · integration/ · disruptive/ · consumer/ (the installed-package
-                gate and subdir/, the add_subdirectory consumer gate) · release/
-                (tls-probe, the release job's classifier driver) · support/
-                (ehem::test-support: fake transport, ext_sim, crypto_ref — the
-                per-backend test oracle —, fixtures)
+tests/          unit/ · integration/ · disruptive/ · disposable/ (wipe and init, only
+                on a module the run itself created; playground_init, the CI live
+                job's init helper) · consumer/ (the installed-package gate and
+                subdir/, the add_subdirectory consumer gate) · release/ (tls-probe,
+                the release job's classifier driver) · support/ (ehem::test-support:
+                fake transport, ext_sim, crypto_ref — the per-backend test oracle —,
+                the backend-free X-Wing, KDF / OTP and HPKE references, fixtures)
 cmake/          MinGW toolchain, package config, encedo-hem.pc
 scripts/        dependency installers, Windows build helpers, release/ (CI release
                 builds: pinned deps, packaging and checks per variant), trace/
                 (the requirements/TRACE.md generator)
-.github/        workflows: ci.yml (unit CI), release.yml (release builds)
+.github/        workflows: ci.yml (unit CI on Linux and Windows; the live job on a
+                fresh hem-playground module), release.yml (release builds)
 requirements/   REQ-*.md + generated TRACE.md; start_point/ — the vendored firmware
                 1.3.1 OpenAPI file (hem-api-1.3.1/) and the encedo-pkcs11 contract
-workplan/        todo/ · doing/ · done/ step files
+workplan/       todo/ · doing/ · done/ step files
+dev             the developer wrapper (see "Developer workflow")
 ```
 
 ## License

@@ -3,7 +3,7 @@ id: REQ-API-007
 title: API reference documentation for the public surface of each release
 status: implemented
 priority: must
-revision: 6   # 2026-11-27 (STEP-M14-270 done): needs-reverify → implemented — 5 of 6 criteria ticked (f771f21: docs_coverage green with every M14 symbol indexed and no removed 1.x name outside 'Migrating from 1.x'; the Conventions rewritten; README on the 2.0 surface; the examples built in ./dev ci and ./dev ci --openssl, gcc + clang, and run on the virtual HEM — status under system trust, sign with a temporary EHEMTEST key deleted afterwards). Open: the every-ci.yml-leg build of the examples, carried by STEP-M14-300 (D27: with the CI run of the push). Rev 5: 2026-11-26 (M14): meaning change — the obligation holds at every release, not "at the 1.0 release"; 2.0.0 is the first release it binds again (the 2.0 surface: new symbols, the 2.0 conventions, the examples on the 2.0 API); the 1.0-content criteria move to History; needs-reverify until STEP-M14-270. Rev 4 = 2026-11-03 (STEP-M13-040 done): the M13 criterion ticked — examples/ compiled on all 10 ci.yml legs (run 41681675157), explained in the guide beside the encedo-hem-tool pointer, docs_coverage green, both examples run attended against the dev device; needs-reverify → verified (record only, no meaning change). Rev 3 = 2026-10-28 (M13 decomposition, §6.2 approved with the hem-tool split plan 2026-10-27): meaning change — "hem-tool remains the runnable examples" becomes `examples/` (two programs compiled in CI) plus a pointer to encedo-hem-tool; needs-reverify until STEP-M13-040 ticks the new criterion. Rev 2 = format decided (user decision 2026-08-06)
+revision: 7   # 2026-12-02 (STEP-M14-300, record only): the last 2.0.0 criterion ticked — examples/status.c and examples/sign.c compiled and linked on all 10 ci.yml unit legs of the push run 46442880276 (the virtual-HEM run recorded 2026-11-28, the guide re-read against both sources); no meaning change, status kept. Rev 6: 2026-11-27 (STEP-M14-270 done): needs-reverify → implemented — 5 of 6 criteria ticked (f771f21: docs_coverage green with every M14 symbol indexed and no removed 1.x name outside 'Migrating from 1.x'; the Conventions rewritten; README on the 2.0 surface; the examples built in ./dev ci and ./dev ci --openssl, gcc + clang, and run on the virtual HEM — status under system trust, sign with a temporary EHEMTEST key deleted afterwards). Open: the every-ci.yml-leg build of the examples, carried by STEP-M14-300 (D27: with the CI run of the push). Rev 5: 2026-11-26 (M14): meaning change — the obligation holds at every release, not "at the 1.0 release"; 2.0.0 is the first release it binds again (the 2.0 surface: new symbols, the 2.0 conventions, the examples on the 2.0 API); the 1.0-content criteria move to History; needs-reverify until STEP-M14-270. Rev 4 = 2026-11-03 (STEP-M13-040 done): the M13 criterion ticked — examples/ compiled on all 10 ci.yml legs (run 41681675157), explained in the guide beside the encedo-hem-tool pointer, docs_coverage green, both examples run attended against the dev device; needs-reverify → verified (record only, no meaning change). Rev 3 = 2026-10-28 (M13 decomposition, §6.2 approved with the hem-tool split plan 2026-10-27): meaning change — "hem-tool remains the runnable examples" becomes `examples/` (two programs compiled in CI) plus a pointer to encedo-hem-tool; needs-reverify until STEP-M13-040 ticks the new criterion. Rev 2 = format decided (user decision 2026-08-06)
 source: user decision 2026-08-06 (M9 scope reshape, ARCHITECTURE.md §11 "API reference docs"); rev 2 = format decided (user decision 2026-08-06): headers stay the per-symbol reference + hand-written docs/ guide + scripted completeness gate; rev 5 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): the reference covers the surface of each release — for 2.0.0 the new and changed symbols, the 2.0 conventions and the examples (ARCHITECTURE.md §11 M14 phase 5 "API-GUIDE, README"; the M14 cross-cutting study 2026-11-26, REQ-API-007 review: "generalise it to each release or to the 2.0 surface")
 depends_on: []
 supersedes: null
@@ -131,7 +131,7 @@ are re-proven for 2.0.0 (STEP-M14-270).
       labels (a 1.3.x target; the disruptive reasons of 1.3.x), the
       `hem.env` virtual / physical selection with placeholders, the
       examples line, `find_package(encedo-hem 2 …)` and the Layout.
-- [ ] 2.0.0: `examples/status.c` and `examples/sign.c` build against the
+- [x] 2.0.0: `examples/status.c` and `examples/sign.c` build against the
       2.0 API on every ci.yml leg (`EHEM_BUILD_EXAMPLES`) and run on the
       virtual HEM — `status` under system trust, `sign` with a temporary
       `EHEMTEST` key deleted afterwards (re-prove on fw 1.3.1, virtual
@@ -154,6 +154,41 @@ are re-proven for 2.0.0 (STEP-M14-270).
       after: 0 `EHEMTEST` keys (scratchpad step-m14-270/live_examples.log).
       Open: the every-ci.yml-leg build proof — with the CI run of the push
       (D27), at the latest STEP-M14-300.
+      — 2026-12-02 (STEP-M14-300): no ci.yml leg sets `EHEM_BUILD_EXAMPLES`
+      (the six Linux and four Windows matrix legs pass only
+      `EHEM_BUILD_STATIC` / `EHEM_BUILD_SHARED` / `EHEM_CRYPTO_BACKEND`) and
+      it defaults ON in a top-level build (CMakeLists.txt:89-94). The
+      user's push run 46442880276 (development af696e0, success; HEAD
+      2492a97 only moves the step file, and examples/ is unchanged since
+      f771f21): every one of the 10 unit legs compiled and linked both
+      programs, no compiler diagnostic names either file, the unit suite
+      green — Linux gcc (job 141932359983: `[51/226] Building C object
+      examples/CMakeFiles/ehem-example-status.dir/status.c.o`, `[52/226]
+      … ehem-example-sign.dir/sign.c.o`, `[141/226] Linking C executable
+      examples/status`, `[142/226] … examples/sign`; 54/54), clang
+      (141932359886; links 139 / 140; 54/54), gcc shared-only
+      (141932359757; 137 / 140; 54/54), gcc static-only (141932359709;
+      117 / 119 of 203; 53/53), gcc OpenSSL (141932359845; 140 / 142;
+      54/54), clang OpenSSL (141932359910; 138 / 140; 54/54), MinGW
+      (141932359212: `[134/223] Linking C executable examples\status.exe`,
+      `[135/223] … examples\sign.exe`; 53/53), MinGW shared-only
+      (141932359448; 134 / 135; 53/53), static-only (141932359630; 112 /
+      113 of 201; 52/52), OpenSSL (141932359832; 134 / 135; 53/53); the
+      two `live` legs of the dispatch run 46328263578 (7676cc6) built them
+      too (jobs 141551949801, 141551950086). The virtual-HEM run is the
+      2026-11-28 record above (scratchpad step-m14-270/live_examples.log
+      re-read: status exit 0; sign exit 0 with a 64-byte Ed25519
+      signature; the temporary key deleted, 0 EHEMTEST keys after; no
+      example source change after it — the step's review fixes touched
+      only an ehem.h comment). The guide's "Examples and hem-tool"
+      re-read against both sources: the calls it names are the ones they
+      make (status: `ehem_global_init`, `ehem_options_init`,
+      `ehem_system_status` / `_free`, `ehem_last_error`, `tls_expired`,
+      `ehem_build_info_get`; sign: `ehem_system_check_firmware` before
+      `ehem_login`, `ehem_key_list_all`, `ehem_key_type_parse`,
+      `ehem_sign` with `flags` 0, `sig_len`, `ehem_signature_free`), and
+      its build line's targets / output names match
+      examples/CMakeLists.txt:13, :20.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] The conventions that span symbols are documented in one place

@@ -20,7 +20,9 @@ Each release job (Linux, Windows) builds two dependency prefixes (see
 | dynamic | `package.sh <deps> <os> dist` | `deps` (wolfSSL shared, libcurl static) | `encedo-hem-<label>-<os>-x86_64-shared` (the shared SDK; `package-lib.sh shared`), `wolfssl-<wv>-<os>-x86_64` (+ the wolfSSL source on Linux; `package-wolfssl.sh`) |
 | static | `package.sh <deps-openssl> <os> dist static` | `deps-openssl` (OpenSSL + libcurl, both static) | `encedo-hem-<label>-<os>-x86_64` (the static SDK with its archives; `package-lib.sh static`) |
 
-Both write into the same `dist/`, and each run rewrites `SHA256SUMS` over
+`<label>` is the tag without its `v` on a tag build (`2.0.0-rc1`,
+`2.0.0`) and `<version>+g<sha>` on any other build (`package.sh`). Both
+write into the same `dist/`, and each run rewrites `SHA256SUMS` over
 every archive there: 4 Linux archives, 3 Windows archives and the checksum
 file — 8 assets. The **plain name** means OpenSSL backend and every
 third-party library inside (the default, self-contained package);
@@ -109,6 +111,13 @@ technically either works.
 
 ### 1. Release candidate
 
+Before the first rc of a new version — always before a major's, whose
+SONAME is new — push `development` and run Actions → Release → **Run
+workflow** on it: the 8 archives appear as artifacts labelled
+`<version>+g<sha>` and prove the packaging (every assert, the unit
+suites, the consumer gates, the classifier) without spending a tag
+(2.0.0: the RC gate, STEP-M14-300).
+
 ```sh
 git switch development && git pull
 git status                      # clean: nothing the workflow needs is untracked
@@ -120,7 +129,11 @@ Then on GitHub (Actions → Release): wait for the run to finish green, and
 check the pre-release under Releases. From 1.2.1 it has eight assets (1.2.0:
 twelve, with hem-tool; 1.1: six): per platform the static SDK package and
 its `-shared` one and the wolfSSL archive; the wolfSSL source tarball;
-`SHA256SUMS` (GitHub lists its own two source archives besides).
+`SHA256SUMS` (GitHub lists its own two source archives besides). The tag
+push also runs `ci.yml`, whose `live` job runs only on a dispatch or a
+`v*` tag: both of its legs (device policy 0x0 and 0x7: `integration`,
+`disruptive`, `disposable` on a fresh hem-playground module) must be green
+too (REQ-BUILD-012).
 
 The packages are proven by the job itself — the unit suite on each Release
 build, the link asserts, the sample consumer built and run against each
@@ -132,7 +145,13 @@ to attend beyond a look at the published set:
    `CertUtil -hashfile <file> SHA256` compared by hand (Windows).
 2. List each archive: libraries, headers, CMake config, `.pc`, `README.txt`,
    `LICENSES/` — and no program (REQ-BUILD-010: no `hem-tool` file in any
-   asset).
+   asset). The Linux `-shared` package holds
+   `libencedo-hem.so.<project version>` (`.so.2.0.0` in every 2.0.0 rc
+   too) with the SONAME of the major
+   (`readelf -d`: `libencedo-hem.so.2` for every 2.x; `package-lib.sh`
+   asserts it in the job), and the CMake package version file
+   (`encedo-hem-config-version.cmake`, `SameMajorVersion`) and
+   `encedo-hem.pc` carry the version.
 3. Optionally build `examples/status.c` against an unpacked package
    (`-DCMAKE_PREFIX_PATH=<package>`, `find_package(encedo-hem)`) and run it
    against a device.
@@ -177,8 +196,9 @@ Before tagging:
 - the physical validation is done (2.0.0: STEP-M14-310 — the rc carries
   the virtual-HEM proof, the physical 1.3.1 device validates before the
   final tag);
-- CI is green on `development` — including the live job against a
-  virtual HEM if STEP-M14-290 adds one to `ci.yml`.
+- CI is green on `development` — and the `live` job of `ci.yml` (added by
+  STEP-M14-290; it runs on a dispatch or a `v*` tag) green on the rc's tag
+  push or a dispatch of the commit to be released (REQ-BUILD-012).
 
 The release text (the tag message) is written last, from the README
 Status block and the milestone's ARCHITECTURE.md §11 entry.

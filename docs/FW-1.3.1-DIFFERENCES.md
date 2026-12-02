@@ -121,7 +121,7 @@ that acts on it.
 | 2026-11-27 | `POST /api/crypto/hpke/seal` / `open` (new in 1.3.1): routes, every KEM, the defaults, the reply | 396, 4742-4760, 7333-7588, 11267, 12541-12701 | Base mode, single shot; KEM from the key type (`kid`, + `ext_kid` for X-Wing) or `kem`; per-KEM default KDF / AEAD (the MLS suites); reply `{mode "base", suite kkkk-dddd-aaaa, kem, kdf, aead, enc \| plaintext}`, `ct` = msg + 16, `enc` = Nenc; mode `HPKE` on create gives a type string with the `HPKE` token | `v1.3.1-sim` (`test_hpke_live`, wolfSSL 5.6.6 / OpenSSL 3.0.13 / OpenSSL 3.5.9 builds, 23:35-23:43Z): served; `EHEMTEST` keys created with mode `HPKE` list as `ATT,PKEY,HPKE,SECP256R1` / `…SECP384R1` / `…SECP521R1` / `…CURVE25519` / `…CURVE448` and `ATT,PKEY,PQC,HPKE,MLKEM512` / `768` / `1024`; a seal to each with the default suite → `0010-0001-0001`, `0011-0002-0002`, `0012-0003-0002`, `0020-0001-0001`, `0021-0003-0002`, `0040-0001-0001`, `0041-0001-0002`, `0042-0003-0002` with the OAS names, `enc` 65 / 97 / 133 / 32 / 56 / 768 / 1088 / 1568 B, `ct` msg + 16; the MLKEM768 + CURVE25519 `HPKE` pair → `X-Wing`, `647a-0001-0002`, a 1120-B `enc`; every open returns the message with the seal's suite; DHKEM-X25519 across the 3 KDF × 3 AEAD suites; msg 2048 + info 128 + aad 256 B together seal and open — as the OAS | pending | Bound as REQ-OPS-015 / REQ-OPS-016 (STEP-M14-230): `ehem_hpke_seal` / `ehem_hpke_open`, the suite names as macros with the IANA ids in the outputs. |
 | 2026-11-27 | HPKE interop: the device's suites against an RFC 9180 implementation | 7343-7345, 7361-7368, 12589-12598 | "The result opens in any RFC 9180 implementation with the same suite"; DHKEM shared secret = ExtractAndExpand(DH, enc ‖ pkR) with pkR uncompressed (firmware hem_hpke.c:508-511, 633-634 at `1.3.1`); ML-KEM / X-Wing: the KEM shared secret as it is; `pubkey` = SerializePublicKey, NIST uncompressed or compressed | `v1.3.1-sim`, against the SDK's backend-free RFC 9180 reference (tests/support/hpke_ref.c, proven first on RFC 9180 Appendix A.1 / A.2 / A.3 / A.6 Base and RFC 7748 §6.2 by `test_hpke_ref`): **interoperable both ways for every suite checked** — the device's seal to a local key given as `pubkey` (P-256 65 B and 33 B compressed, P-384 97, P-521 133, X25519 32, X448 56) and to the same key imported as an `EHEMTEST` key (public-only, no `HPKE` flag needed; NIST imported compressed) opens locally to the message, and a local seal to the `ehem_key_get` pubkey of a device `HPKE` key (NIST compressed 33 / 49 / 67 B, decompressed for the kem_context) opens on the device — DHKEM on all three builds, also X25519 with HKDF-SHA512 / ChaCha20-Poly1305; ML-KEM-512 / 768 / 1024 (800 / 1184 / 1568-B keys) and X-Wing (pk_M ‖ pk_X 1216 B; the imported MLKEM768 + CURVE25519 pair by `kid` + `ext_kid`) on the OpenSSL 3.5.9 build — the other two printed `SKIP … CRYPTO_REF_UNSUPPORTED` for them | pending | No SDK action: the SDK sends `pubkey` as given and returns `enc` / `ct` / the suite ids for any RFC 9180 receiver (crypto.h, HPKE section). |
 | 2026-11-27 | `POST /api/crypto/hpke/seal` to a stored KEY PAIR of a type that is no HPKE KEM — the check order | 7390-7397, 7450-7460 (firmware `hpke_load`, hem_hpke.c:723-726 at `1.3.1`) | key lookup (404) → key type (400: secp256k1, Ed25519 / Ed448, ML-DSA, symmetric) → HPKE flag of a key pair (403): the type is checked first, so such a key is 400; `hpke/open` the same order | `v1.3.1-sim` (`test_hpke_live` and a probe through the SDK, 23:33Z): **403** for the key pairs — ED25519 (default and `ECDH` mode), ED448, SECP256K1 (`ECDH`), MLDSA44; 400 for an imported (public-only) ED25519 key and for symmetric keys (AES256, SHA2-256); `hpke/open` with the same key pairs → 400 (the OAS order). The simulator checks the flag of a key pair before the type on seal (hem-playground `server/sim/crypto.mjs`, `hpkeSeal`), the type first on open | pending | Follows the OAS / firmware: the SDK maps both statuses through the device table, no client check. `test_hpke_live` accepts 400 or 403 for the two key-pair legs (prints which) and asserts 400 for the public-only and symmetric legs; REQ-OPS-015's "`EHEMTEST` ED25519 key → 400" stays for the physical device (STEP-M14-310). |
-| 2026-11-27 | `POST /api/crypto/hpke/seal` / `open` — the HPKE-flag 403, the key rules, the 406 cases, the `pubkey` recipient's token | 252-257, 7374-7386, 7462-7486, 7500-7517, 7569-7588 | a key pair without the `HPKE` flag → 403 (seal and open); open with a public-only key or a non-HPKE type → 400, an `enc` that is not Nenc → 400 after the lookup; 404 for an unknown kid; 406 for any authentication failure (ct, info, aad, kdf / aead, key; ML-KEM implicit rejection); a `pubkey` seal needs any valid token (no scope) | `v1.3.1-sim` (`test_hpke_live`): a CURVE25519 key pair with the default mode (`ECDH`) → seal 403 and open 403; open with an imported CURVE25519 key → 400, with an ED25519 key pair → 400, a 33-byte `enc` on the CURVE25519 `HPKE` key → 400; seal and open with a deleted kid → 404; an MLKEM512 + CURVE25519 (`HPKE`) pair as kid + ext_kid → 400; open with another aad, another info, another aead (CHACHA20-POLY1305 for AES128-GCM) and one ct byte changed → 406, the restored ct → 200; the MLKEM768 `HPKE` key with one `enc` byte changed → 406; a `pubkey` seal from a session holding a `keymgmt:use:<kid>` bearer → 200 with no new login, from a context that never logged in (no `Authorization` header) → 401 — as the OAS (error bodies empty). The uninitialised-module 409 of a `pubkey` seal is not probed (no wipe in this session, decision L14) | pending | Matches the OAS: the device table (400 ARG, 403 SCOPE_DENIED, 404 NOT_FOUND, 406 DEVICE, 409 STATE) with the binding's details — the seal 403 and the open 403 name both causes, the open 406 the authentication causes; the `pubkey` seal uses the any-token posture. |
+| 2026-11-27 | `POST /api/crypto/hpke/seal` / `open` — the HPKE-flag 403, the key rules, the 406 cases, the `pubkey` recipient's token | 252-257, 7374-7386, 7462-7486, 7500-7517, 7569-7588 | a key pair without the `HPKE` flag → 403 (seal and open); open with a public-only key or a non-HPKE type → 400, an `enc` that is not Nenc → 400 after the lookup; 404 for an unknown kid; 406 for any authentication failure (ct, info, aad, kdf / aead, key; ML-KEM implicit rejection); a `pubkey` seal needs any valid token (no scope) | `v1.3.1-sim` (`test_hpke_live`): a CURVE25519 key pair with the default mode (`ECDH`) → seal 403 and open 403; open with an imported CURVE25519 key → 400, with an ED25519 key pair → 400, a 33-byte `enc` on the CURVE25519 `HPKE` key → 400; seal and open with a deleted kid → 404; an MLKEM512 + CURVE25519 (`HPKE`) pair as kid + ext_kid → 400; open with another aad, another info, another aead (CHACHA20-POLY1305 for AES128-GCM) and one ct byte changed → 406, the restored ct → 200; the MLKEM768 `HPKE` key with one `enc` byte changed → 406; a `pubkey` seal from a session holding a `keymgmt:use:<kid>` bearer → 200 with no new login, from a context that never logged in (no `Authorization` header) → 401 — as the OAS (error bodies empty). The uninitialised-module 409 of a `pubkey` seal is not probed (no wipe in this session, decision L14) — seen since on fresh local modules (2026-11-29, the next row) | pending | Matches the OAS: the device table (400 ARG, 403 SCOPE_DENIED, 404 NOT_FOUND, 406 DEVICE, 409 STATE) with the binding's details — the seal 403 and the open 403 name both causes, the open 406 the authentication causes; the `pubkey` seal uses the any-token posture. |
 | 2026-11-29 | `POST /api/crypto/hpke/seal` to a `pubkey` recipient on an UNINITIALISED module, no token | 7390, 7476-7477 | the handler's first check is 409 (FLS / not initialised / busy), before the 401 for a missing token: an uninitialised device answers 409, empty body | `v1.3.1-sim`, local hem-playground f475f49 (STEP-M14-290's `disposable` tests, a context that never logged in, after a classic and after a factory wipe, policy 0x0 and 0x7): a DHKEM-X25519 recipient (RFC 9180 A.1's pkRm) → 409 → `EHEM_ERR_STATE`, every run | pending | Matches the OAS: 409 → `EHEM_ERR_STATE` by the device table (REQ-OPS-015); live in the `disposable` label since 2026-11-29 (until then unit-only, `test_seal_pubkey_any_token`). |
 | 2026-11-29 | `GET /api/system/status` over plain HTTP after a FACTORY wipe and after the re-initialisation — the `https` member | 2318-2329, 10017-10020 | `"factory"` formats a PPA's internal disk, the `/tmp` TLS files with it; on a plain-HTTP connection `https` is `false` while no TLS key / certificate is loaded (a PPA: until init, `ehem_tls_recover` and a reboot) | `v1.3.1-sim` (local, `test_wipe_factory_disposable`): after the factory wipe `https: false`, `inited: false`; right after the re-initialisation — no `ehem_tls_recover` — `https: true`; HTTPS through the playground's Caddy answered throughout (TLS ends at the front end — the TLS front-end row) | pending (a PPA: `false` until the recovery — STEP-M14-310 or REQ-SYS-022's attended run) | The sim follows a PPA up to the re-init and then reports HTTPS running without the recovery. The SDK only reports the member (`has_https` / `https`); the disposable test prints it and never asserts it, so the difference changes no test. |
 
@@ -1298,43 +1298,42 @@ the app image's `openssl` package `3.5.9-r1`.
 
 Behaviour the 1.3.1 contract states but no run has checked on the virtual
 HEM yet — each is probed by the step that binds it, and its result becomes a
-row above:
+row above. **State at the RC gate (STEP-M14-300, 2026-12-02, for
+`v2.0.0-rc1`):** every row above has its virtual-HEM column filled; what is
+still open is listed at the end of this section.
 
 - ~~**Plain HTTP and 418**, the **7300 B JSON body limit → 413**~~ —
   probed 2026-11-27 (STEP-M14-030): plain HTTP is served and both rules
   hold as the OAS says (the rows above).
-- **HTTP/2 via ALPN at the front end** — the firmware answers HTTP/1.x only
-  (OAS 50); a TLS front end may offer `h2`. The SDK pins HTTP/1.1
-  (REQ-NET-002): STEP-M14-190. (First look, 2026-11-27: an `openssl
-  s_client` offering `h2,http/1.1` got `http/1.1` back; the step records
-  the probe through the SDK's own transport.)
+- ~~**HTTP/2 via ALPN at the front end**~~ — the firmware answers HTTP/1.x
+  only (OAS 50); a TLS front end may offer `h2`. Probed 2026-11-27
+  (STEP-M14-190; a first look with `openssl s_client` the same day): offered
+  `h2,http/1.1`, the front end accepts `http/1.1`; the pinned SDK offers
+  `http/1.1` only and opens one connection per request (REQ-NET-002; the
+  row above).
 - ~~**The defrag routes** — `GET /api/system/defrag/check` and `/start`
   (OAS 3946-4060) on the module, with the deleted-record growth of N8~~ —
   probed 2026-11-27 (STEP-M14-250): both routes are served as the OAS
   says, the 202 restarted the module and the reclaim ran at boot (the rows
-  above). Still open: the wipe modes on the module (attended-only,
-  REQ-TEST-007 — not run without the user's grant, lead decision L14).
-
-- ~~**HTTP/2 via ALPN at the front end**~~ — probed 2026-11-27
-  (STEP-M14-190): offered `h2,http/1.1`, the front end accepts `http/1.1`;
-  the pinned SDK offers `http/1.1` only and opens one connection per
-  request (the row above).
-- **The defrag routes** — `GET /api/system/defrag/check` and `/start`
-  (OAS 3946-4060) on the module, with the deleted-record growth of N8:
-  STEP-M14-250.
-- **`GET /api/crypto/random` without a token on an UNINITIALISED module**
-  (OAS 252-257, 6886-6888) — 200 with the bytes and no `Authorization`
-  header on the wire: needs a wiped module (attended, REQ-TEST-007; no
-  grant in the STEP-M14-200 session, L14) — STEP-M14-310 between the wipe
-  and `ehem_device_init`, or the virtual HEM after a granted wipe
-  (REQ-OPS-010). Seen on the virtual HEM by the lead's attended run
-  (17:19Z) and on the local hem-playground module of STEP-M14-280 on
-  arrival and after its classic and factory wipes (19:17Z, 19:30Z; the
-  driver's `uninit-random`: 32 B twice, the draws differ — not run after
-  its 19:57Z wipe); the wire-level "no `Authorization` header" stays
-  unit-proven. Automated since 2026-11-29: the `disposable` tests run it
-  after every wipe of a local module (STEP-M14-290, the section above); the
-  physical device's run stays with STEP-M14-310.
+  above).
+- ~~**The wipe modes on the module**~~ (attended-only on hosted modules,
+  REQ-TEST-007) — the classic wipe on the hosted module by the lead's
+  attended run (2026-11-27, 17:19Z), classic and factory on the local
+  module of STEP-M14-280 (19:30Z), and both in every run of the
+  `disposable` tests on fresh local modules since 2026-11-29 (STEP-M14-290;
+  the sections above, the factory-wipe status row). The physical device's
+  wipe stays with STEP-M14-310.
+- ~~**`GET /api/crypto/random` without a token on an UNINITIALISED
+  module**~~ (OAS 252-257, 6886-6888) — 200 with the bytes and no
+  `Authorization` header on the wire (REQ-OPS-010). Seen on the virtual HEM
+  by the lead's attended run (17:19Z) and on the local hem-playground
+  module of STEP-M14-280 on arrival and after its classic and factory
+  wipes (19:17Z, 19:30Z; the driver's `uninit-random`: 32 B twice, the
+  draws differ — not run after its 19:57Z wipe); automated since
+  2026-11-29: the `disposable` tests run it after every wipe of a local
+  module (STEP-M14-290, the section above). The wire-level "no
+  `Authorization` header" stays unit-proven; the physical device's run
+  stays with STEP-M14-310, between the wipe and `ehem_device_init`.
 - **The ECDH-MAC, KEM-MAC and HPKE proofs of possession of
   `POST /api/system/config/attestation`** (OAS 2734-2775) — `ehem_system_attest`
   passes `verifier_eph_pub` / `ciphertext` / `enc` through (unit-tested bodies
@@ -1342,3 +1341,15 @@ row above:
   encapsulation and HPKE `SetupBaseS` with the export-only AEAD — not in the
   test support yet (verification helpers: BACKLOG item 13). STEP-M14-260 proved
   the signature PoP only.
+- **Device states no run has put a module in** (the SDK's mapping of each
+  is unit-proven through the device table, REQ-API-013; each needs a live
+  run on a module in that state, so the virtual-HEM cells of these rows
+  say so: "not provoked", "not probed", "not provokable"): the 409s inside the post-init busy window (the row
+  "busy window after `auth/init`"); the 403 / 409 of `ext/request` and
+  `ext/token` and the busy 409 (the row "403 / 409 of the auth
+  endpoints"); the device-clock TOTP 409 (`hmac/otp` without `time` on
+  a module whose clock is not set); the storage 403 / 409 refusals (an FLS
+  state, a role-M token); the defrag `start` 200 (nothing to reclaim), its
+  409 with a report (a CRC-failed record) and a repeated 202 while a
+  reclaim is pending; the self-test 403 of another scope (the public
+  binding always asks for `system:config`).
