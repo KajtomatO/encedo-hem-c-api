@@ -60,3 +60,18 @@ target_include_directories(test_keygen_matrix_live PRIVATE ${PROJECT_SOURCE_DIR}
 target_compile_options(test_keygen_matrix_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_keygen_matrix_live COMMAND test_keygen_matrix_live)
 set_tests_properties(test_keygen_matrix_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
+
+# REQ-SYS-005: the device reboot (ehem_system_reboot) — the new instance
+# waited for (a down gap, or the uptime reset the virtual HEM shows instead),
+# then an authenticated call on the same context through the transparent
+# re-login. User decision 2026-12-03 ("New disruptive reboot test"). Declared
+# last, so a serial run reboots the module after the other disruptive tests;
+# RUN_SERIAL keeps it from running beside any other test under `ctest -j` (a
+# reboot ends every bearer on the module). Public API + cmocka, declared
+# directly like test_storage_live.
+add_executable(test_reboot_live test_reboot_live.c)
+target_link_libraries(test_reboot_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_reboot_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_reboot_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_reboot_live COMMAND test_reboot_live)
+set_tests_properties(test_reboot_live PROPERTIES LABELS disruptive SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT} RUN_SERIAL TRUE)

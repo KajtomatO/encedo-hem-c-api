@@ -141,12 +141,34 @@ static void test_x25519_keypair(void **state)
                      EHEM_ERR_ARG);
 }
 
-/* --- X25519 ECDH: RFC 7748 §6.1 Diffie-Hellman (scalar mult with a valid u) - */
+/* --- X25519 ECDH: RFC 7748 §5.2 single-iteration vectors and the §6.1
+ * Diffie-Hellman --------------------------------------------------------- */
 static void test_x25519_shared(void **state)
 {
     (void)state;
     uint8_t a_priv[32], b_priv[32], a_pub[32], b_pub[32], s1[32], s2[32];
+    uint8_t k[32], u[32];
 
+    /* RFC 7748 §5.2, the two single-iteration X25519(k, u) vectors. Both
+     * scalars are given unclamped (the function clamps them) and the second
+     * u has bit 255 set, which the function must mask (RFC 7748 §5). */
+    unhex("a546e36bf0527c9d3b16154b82465edd"
+          "62144c0ac1fc5a18506a2244ba449ac4", k);
+    unhex("e6db6867583030db3594c1a424b15f7c"
+          "726624ec26b3353b10a903a6d0ab1c4c", u);
+    assert_int_equal(ehem_x25519_shared(k, u, s1), EHEM_OK);
+    ASSERT_HEX_EQ(s1, "c3da55379de9c6908e94ea4df28d084f"
+                      "32eccf03491c71f754b4075577a28552", 32);
+
+    unhex("4b66e9d4d1b4673c5ad22691957d6af5"
+          "c11b6421e0ea01d42ca4169e7918ba0d", k);
+    unhex("e5210f12786811d3f4b7959d0538ae2c"
+          "31dbe7106fc03c3efc4cd549c715a493", u);
+    assert_int_equal(ehem_x25519_shared(k, u, s1), EHEM_OK);
+    ASSERT_HEX_EQ(s1, "95cbde9476e8907d7aade45cb4b873f8"
+                      "8b595a68799fa152e6f8f7647aac7957", 32);
+
+    /* RFC 7748 §6.1: Alice's and Bob's private keys. */
     unhex("77076d0a7318a57d3c16c17251b26645"
           "df4c2f87ebc0992ab177fba51db92c2a", a_priv);
     unhex("5dab087e624a8a4b79e17f8b83800ee6"
@@ -161,15 +183,19 @@ static void test_x25519_shared(void **state)
                       "e07e21c947d19e3376f09b3c1e161742", 32);
     assert_memory_equal(s1, s2, 32);
 
-    /* The raw RFC 7748 §5.2 vectors (an arbitrary u that is not a valid public
-     * key) are intentionally NOT asserted: the shim's scalarmult
-     * (wc_curve25519_generic) validates u as a real public key and rejects such
-     * synthetic inputs. The §6.1 Diffie-Hellman above already exercises the
-     * scalar-mult ladder with an arbitrary *valid* u (each party's peer key). */
-
     assert_int_equal(ehem_x25519_shared(NULL, b_pub, s1), EHEM_ERR_ARG);
     assert_int_equal(ehem_x25519_shared(a_priv, NULL, s1), EHEM_ERR_ARG);
     assert_int_equal(ehem_x25519_shared(a_priv, b_pub, NULL), EHEM_ERR_ARG);
+
+    /* A small-order peer point (u = 0, u = 1) gives an all-zero shared
+     * secret: refused on both backends (RFC 7748 section 6.1; wolfSSL's
+     * generic does not check it, the shim does - STEP-M14-300), the output
+     * left zeroed. */
+    memset(u, 0, sizeof u);
+    memset(s1, 0xAA, sizeof s1);
+    assert_int_equal(ehem_x25519_shared(a_priv, u, s1), EHEM_ERR_PROTOCOL);
+    u[0] = 1;
+    assert_int_equal(ehem_x25519_shared(a_priv, u, s1), EHEM_ERR_PROTOCOL);
 }
 
 /* --- zeroize: proven non-elided via a volatile read ------------------------ */

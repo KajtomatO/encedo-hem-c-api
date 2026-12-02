@@ -276,7 +276,7 @@ export EHEM_TEST_PASSPHRASE="..."
 EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
 ```
 
-The four disruptive tests and why each is gated (firmware 1.3.x):
+The five disruptive tests and why each is gated (firmware 1.3.x):
 
 | Test | REQ | Why disruptive |
 |---|---|---|
@@ -284,9 +284,10 @@ The four disruptive tests and why each is gated (firmware 1.3.x):
 | `test_notify_register_live` | REQ-AUTH-008 | a broker pairing registration that stays dangling in the cloud |
 | `test_keygen_matrix_live` | REQ-TEST-004 | 24 key types created and deleted in one run — long (ML-KEM / ML-DSA key generation is slow) and every delete adds a deleted record to the append-only key store (KNOWN-ISSUES); kept here until the physical 1.3.1 device has run it (STEP-M14-310), because it reproducibly stalled the fw-1.2.2 unit |
 | `test_defrag_start_live` | REQ-SYS-017 | the key-storage reclaim request: when the module has something to reclaim it **reboots** and rewrites its key storage — every token of every user ends; the test waits for the restart and checks that its `EHEMTEST` key keeps its KID and label |
+| `test_reboot_live` | REQ-SYS-005 | `ehem_system_reboot()` **reboots** the module — every token of every user ends. The test waits for the new instance (a down gap, or an uptime below the one read before: the virtual HEM swaps the boot in inside the reboot request), bounded at 180 s / 180 status probes, then makes an authenticated call on the same context, which succeeds only through the transparent re-login (the virtual HEM has no clock after a reboot: with `trusted_ts` on, the init default, that login goes through the SDK's RTC check-in); it prints the timings. `RUN_SERIAL`: never beside another test under `ctest -j` |
 
 To run one of them alone, call its binary with `EHEM_ALLOW_DISRUPTIVE=1`
-(`./dev test it -d` runs all four). Device wipe and initialisation are not
+(`./dev test it -d` runs all five). Device wipe and initialisation are not
 in this label: against a hosted or physical module they are attended only,
 and their live tests are the `disposable` class below, which runs only
 against a module the run itself created (REQ-TEST-007 rev 3). hem-tool's
@@ -402,7 +403,8 @@ added last), a parallel one does not guarantee it, so run them in a
   dependencies) and `api.encedo.com` — the init's check-in and every
   cloud-contacting test (`test_checkin_live`, `test_notify_session_live`,
   the disruptive `test_notify_register_live`, the check-ins after
-  `test_defrag_start_live`'s restart and after each disposable wipe). No
+  `test_defrag_start_live`'s restart, after `test_reboot_live`'s reboot
+  and after each disposable wipe). No
   repository secret, no hosted module, no physical device.
 - **What it records:** the playground commit, the resolved digests of the
   three base images and the app image's `openssl` package version (the

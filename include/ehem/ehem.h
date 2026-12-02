@@ -362,6 +362,12 @@ EHEM_API int ehem_cert_refreshed(const ehem_ctx *ctx);
  * concurrent context creation (2.x single-thread-per-context model); call at
  * startup.
  *
+ * Two internal exceptions hold no per-connection state (REQ-API-002): the
+ * vendored cJSON's write-only parse-error record, which two contexts parsing
+ * on two threads at once may both write (harmless - the SDK never reads it -
+ * but a thread sanitizer may report it), and test-only hooks whose defaults
+ * the library itself never changes.
+ *
  * Init also checks the crypto library loaded at run time against the one this
  * SDK was built with (1.2, REQ-API-010): a different one is refused with
  * EHEM_ERR_BACKEND_MISMATCH before anything else touches it, and the implicit

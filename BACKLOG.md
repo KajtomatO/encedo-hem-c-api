@@ -213,6 +213,21 @@ them; the SDK sends no `X-Request-ID` and no `Connection: keep-alive`.
   STEP-M14-280 waited up to 13 min behind another step's suites). Left out
   of STEP-M14-290 by the §6.2 report the user approved on 2026-11-29; the
   live CI job (REQ-BUILD-012) does the same thing inside a job.
+- The reboot-each hook gets the uptime fallback — from STEP-M14-300
+  (2026-12-03). `ehem_test_reboot_if_requested()` (REQ-TEST-005,
+  tests/support/integration_env.h) declares the device back only after a
+  status probe has FAILED; the virtual HEM swaps in the new boot inside
+  the reboot request and never shows that gap, so `./dev test it
+  --reboot-each` there aborts every binary after the 180 s bound
+  (KNOWN-ISSUES, "`--reboot-each` aborts every binary on the virtual
+  HEM"). The fix: read the uptime before the reboot and also accept a
+  status answer with a lower uptime as the new instance — the wait of
+  `tests/disruptive/test_reboot_live.c` and `test_defrag_start_live.c`
+  (test_reboot_live also waits, before the reboot, until the module's
+  uptime is at least 10 s, so the fallback has room). A change to the
+  shared harness: encedo-hem-tool's live suites include integration_env.h
+  from their SDK submodule, so it is checked against the tool at its pin
+  bump.
 - A pool of hosted virtual HEM modules — for CI or shared use. Not needed
   since the user's decision of 2026-11-29 (each live CI job starts its own
   module, REQ-BUILD-012; the hosted module stays the developers' target).
@@ -222,6 +237,36 @@ them; the SDK sends no `X-Request-ID` and no `Connection: keep-alive`.
   manifest of modules with their init profiles, a slot per run, and a wipe
   by API (not available on the hosted modules in 2026-11) — ARCHITECTURE.md
   §11 M14 phase 6.
+- Test hooks out of the shipped static library; cJSON's global error record
+  gone — from STEP-M14-300 (2026-12-03). The user's decision on
+  REQ-API-002 that day named the hooks and cJSON's write-only error record
+  as sanctioned exceptions and kept the code unchanged for 2.0.0; this
+  item is the follow-up. (1) Build the test hooks
+  `ehem_auth_test_set_clock`, `ehem_auth_test_set_kdf_iters`
+  (src/proto_auth.c), `ehem_crypto_test_force_mismatch`
+  (src/crypto_shim_common.c) and `ehem_ext_test_set_poll_interval`
+  (src/proto_ext.c), with the file-scope values they set and the
+  test-only reader `ehem_auth_test_acquisitions`, only into a
+  test-support variant of the static library (a separate target with a
+  definition that compiles them in, linked by tests/unit, the live
+  harness in tests/support, tests/disposable and tests/consumer), so the
+  shipped static package carries none. Today the shared library hides
+  them, but in libencedo-hem.a they are global (hidden-visibility)
+  symbols that any program linking the package can call. (2) Patch the
+  vendored cJSON 1.7.18 so `cJSON_ParseWithLengthOpts` no longer writes
+  its file-scope `global_error` (src/vendor/cjson/cJSON.c:1110-1111,
+  :1177). The SDK never calls `cJSON_GetErrorPtr`, and two contexts that
+  parse on two threads at once race on the record today. Record the patch,
+  its rationale and the new SHA-256 in src/vendor/cjson/VENDORED.md
+  ("Local modifications"; REQ-BUILD-003's evidence cites those hashes and
+  "no local modifications"). After both, REQ-API-002's exceptions shrink
+  to the global-init guard and cJSON's allocator hooks and version buffer,
+  which only cJSON functions the SDK never calls write (the same patch
+  can remove them too). (3) The same static-package concern applies to cJSON's
+  own functions (`cJSON_Parse*`, `cJSON_InitHooks`, `cJSON_Version`, …):
+  hidden-visibility globals in libencedo-hem.a, so a static consumer that
+  links its own cJSON can hit duplicate-symbol clashes; prefix or localise
+  them in the same change (REQ-API-006 / REQ-BUILD-003).
 
 ## Provenance
 

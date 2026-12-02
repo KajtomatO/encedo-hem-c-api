@@ -5,9 +5,10 @@
  * verifies: REQ-API-001, REQ-API-002, REQ-API-003, REQ-API-004, REQ-NET-006
  *
  * Reaches the internal error-setting helpers (context.h) to exercise
- * ehem_last_error without a transport — the fake transport lands in
- * STEP-M1-050, but the last-error contract is testable now by simulating a
- * failure directly on the context.
+ * ehem_last_error without a transport, by simulating a failure directly on
+ * the context. Two cases drive real calls (ehem_system_version) through the
+ * fake transport (tests/support): two contexts on two URLs, and a failing
+ * call followed by a successful one (STEP-M14-300).
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -16,7 +17,39 @@
 #include <cmocka.h>
 
 #include "ehem/ehem.h"
+#include "ehem/system.h"
 #include "context.h"   /* internal: ehem_ctx_fail / ehem_ctx_clear_error */
+#include "fake_transport.h"
+
+/* A version reply with the two members the SDK requires (hwv, fwv). */
+static const char VERSION_OK[] =
+    "{\"hwv\":\"PPA rev 2.2\",\"fwv\":\"Encedo nGINE FW v1.3.1\"}";
+
+/* A context for `url` on the injected transport `fake` (borrowed: free the
+ * fake after destroying the context). */
+static ehem_ctx *ctx_on_fake(const char *url, ehem_transport *fake)
+{
+    ehem_options opts;
+    ehem_ctx *ctx = NULL;
+    assert_non_null(fake);
+    ehem_options_init(&opts);
+    opts.transport = fake;
+    assert_int_equal(ehem_ctx_create(url, &opts, &ctx), EHEM_OK);
+    assert_non_null(ctx);
+    return ctx;
+}
+
+/* The detail of a successful call: 0 / NULL / "" / not expired. */
+static void assert_detail_empty(const ehem_ctx *ctx)
+{
+    const ehem_error *e = ehem_last_error(ctx);
+    assert_non_null(e);
+    assert_int_equal(e->http_status, 0);
+    assert_null(e->device_payload);
+    assert_non_null(e->message);
+    assert_string_equal(e->message, "");
+    assert_int_equal(e->tls_expired, 0);
+}
 
 /* --- lifecycle + URL validation (REQ-API-001) ----------------------------- */
 
@@ -74,6 +107,79 @@ static void test_two_contexts_independent(void **state)
 
     ehem_ctx_destroy(a);
     ehem_ctx_destroy(b);
+}
+
+/* Two contexts for different URLs, each on its own fake transport, with
+ * interleaved real calls: each call reaches only its own context's transport,
+ * a failure on one context and a success on the other leave each its own
+ * detail, and the survivor keeps working after the other is destroyed.
+ * verifies: REQ-API-001 */
+static void test_two_contexts_fake_transport(void **state)
+{
+    (void)state;
+    ehem_transport *fa = fake_transport_new();
+    ehem_transport *fb = fake_transport_new();
+    ehem_ctx *a = ctx_on_fake("https://one.local", fa);
+    ehem_ctx *b = ctx_on_fake("http://two.local:8080", fb);
+    ehem_version_info *v = NULL;
+
+    assert_ptr_not_equal(a, b);
+    assert_string_equal(a->url, "https://one.local");
+    assert_string_equal(b->url, "http://two.local:8080");
+
+    /* A fails (HTTP 500 + body), then B succeeds: A keeps its detail. */
+    assert_int_equal(fake_transport_push_response(fa, EHEM_OK, 500,
+                                                  "{\"a\":1}"), 0);
+    assert_int_equal(fake_transport_push_response(fb, EHEM_OK, 200,
+                                                  VERSION_OK), 0);
+    assert_int_equal(ehem_system_version(a, &v), EHEM_ERR_DEVICE);
+    assert_null(v);
+    assert_int_equal(ehem_system_version(b, &v), EHEM_OK);
+    assert_non_null(v);
+    ehem_system_version_free(v);
+    v = NULL;
+    assert_int_equal(ehem_last_error(a)->http_status, 500);
+    assert_string_equal(ehem_last_error(a)->device_payload, "{\"a\":1}");
+    assert_true(ehem_last_error(a)->message[0] != '\0');
+    assert_detail_empty(b);
+
+    /* The other way round: B fails, then A succeeds: B keeps its detail. */
+    assert_int_equal(fake_transport_push_response(fb, EHEM_OK, 500,
+                                                  "{\"b\":2}"), 0);
+    assert_int_equal(fake_transport_push_response(fa, EHEM_OK, 200,
+                                                  VERSION_OK), 0);
+    assert_int_equal(ehem_system_version(b, &v), EHEM_ERR_DEVICE);
+    assert_null(v);
+    assert_int_equal(ehem_system_version(a, &v), EHEM_OK);
+    assert_non_null(v);
+    ehem_system_version_free(v);
+    v = NULL;
+    assert_int_equal(ehem_last_error(b)->http_status, 500);
+    assert_string_equal(ehem_last_error(b)->device_payload, "{\"b\":2}");
+    assert_detail_empty(a);
+
+    /* Each transport saw exactly its own context's two requests. */
+    assert_int_equal((int)fake_transport_request_count(fa), 2);
+    assert_int_equal((int)fake_transport_request_count(fb), 2);
+    assert_string_equal(fake_transport_request(fa, 1)->path,
+                        "/api/system/version");
+    assert_string_equal(fake_transport_request(fb, 1)->path,
+                        "/api/system/version");
+
+    /* Destroying A leaves B working on its own transport. */
+    ehem_ctx_destroy(a);
+    assert_int_equal(fake_transport_push_response(fb, EHEM_OK, 200,
+                                                  VERSION_OK), 0);
+    assert_int_equal(ehem_system_version(b, &v), EHEM_OK);
+    assert_non_null(v);
+    ehem_system_version_free(v);
+    assert_detail_empty(b);
+    assert_int_equal((int)fake_transport_request_count(fb), 3);
+    assert_int_equal((int)fake_transport_request_count(fa), 2);
+
+    ehem_ctx_destroy(b);
+    fake_transport_free(fa);
+    fake_transport_free(fb);
 }
 
 /* --- options (REQ-API-001, REQ-NET-003) ----------------------------------- */
@@ -244,6 +350,43 @@ static void test_last_error_set_and_reset(void **state)
     ehem_ctx_destroy(ctx);
 }
 
+/* A real call that fails (HTTP 500 + body over the fake transport), then a
+ * successful one on the same context: the successful call resets the detail
+ * the first one left — the same context-owned struct reads 0 / NULL / "".
+ * verifies: REQ-API-004 */
+static void test_last_error_reset_by_successful_call(void **state)
+{
+    (void)state;
+    ehem_transport *fake = fake_transport_new();
+    ehem_ctx *ctx = ctx_on_fake("https://hem.local", fake);
+    ehem_version_info *v = NULL;
+    const ehem_error *e;
+
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 500,
+                                                  "{\"x\":2}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+                                                  VERSION_OK), 0);
+
+    assert_int_equal(ehem_system_version(ctx, &v), EHEM_ERR_DEVICE);
+    assert_null(v);
+    e = ehem_last_error(ctx);
+    assert_non_null(e);
+    assert_int_equal(e->http_status, 500);
+    assert_non_null(e->device_payload);
+    assert_string_equal(e->device_payload, "{\"x\":2}");
+    assert_true(e->message[0] != '\0');
+
+    assert_int_equal(ehem_system_version(ctx, &v), EHEM_OK);
+    assert_non_null(v);
+    assert_ptr_equal(ehem_last_error(ctx), e);   /* same context-owned struct */
+    assert_detail_empty(ctx);
+    assert_int_equal((int)fake_transport_request_count(fake), 2);
+
+    ehem_system_version_free(v);
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 static void test_last_error_null_ctx(void **state)
 {
     (void)state;
@@ -271,6 +414,7 @@ int main(void)
         cmocka_unit_test(test_create_rejects_bad_args),
         cmocka_unit_test(test_destroy_null_is_safe),
         cmocka_unit_test(test_two_contexts_independent),
+        cmocka_unit_test(test_two_contexts_fake_transport),
         cmocka_unit_test(test_options_init_and_apply),
         cmocka_unit_test(test_options_request_pace),
         cmocka_unit_test(test_options_ca_file_requires_path),
@@ -278,6 +422,7 @@ int main(void)
         cmocka_unit_test(test_rc_str_covers_every_value),
         cmocka_unit_test(test_rc_numeric_values_pinned),
         cmocka_unit_test(test_last_error_set_and_reset),
+        cmocka_unit_test(test_last_error_reset_by_successful_call),
         cmocka_unit_test(test_last_error_null_ctx),
         cmocka_unit_test(test_global_init_cleanup_idempotent),
     };

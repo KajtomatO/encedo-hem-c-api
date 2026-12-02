@@ -3,7 +3,7 @@ id: REQ-API-004
 title: Retrievable last-error detail on the context
 status: verified
 priority: must
-revision: 3   # 2026-12-02 (STEP-M14-300, record only): the three acceptance criteria ticked with current evidence (the records sweep found at STEP-M14-195 — set verified in M1 without ticking); no meaning change, status kept. Rev 2: 2026-10-09 (STEP-M10-060, mini §6.2 in chat): `tls_expired` field APPENDED to ehem_error — the public form of the REQ-NET-005 expired-certificate classification, needed by hem-tool `recovery` (REQ-TOOL-023). Context-owned struct, append-only → ABI-safe (REQ-API-008); no criterion changes, status kept.
+revision: 4   # 2026-12-03 (STEP-M14-300, record only): criterion 3's scratch-probe evidence replaced by the tracked case test_context `test_last_error_reset_by_successful_call`; its test_context.c line citation moved to the shifted lines; no meaning change, status kept. Rev 3: 2026-12-02 (STEP-M14-300, record only): the three acceptance criteria ticked with current evidence (the records sweep found at STEP-M14-195 — set verified in M1 without ticking); no meaning change, status kept. Rev 2: 2026-10-09 (STEP-M10-060, mini §6.2 in chat): `tls_expired` field APPENDED to ehem_error — the public form of the REQ-NET-005 expired-certificate classification, needed by hem-tool `recovery` (REQ-TOOL-023). Context-owned struct, append-only → ABI-safe (REQ-API-008); no criterion changes, status kept.
 source: ARCHITECTURE.md §4 (Errors)
 depends_on: ["REQ-API-003"]
 supersedes: null
@@ -48,11 +48,21 @@ is acceptable under the 1.x single-thread-per-context rule.
       — LeakSanitizer clean in the ASan scratch build.
 - [x] After a successful call the detail is reset/empty. — 2026-12-02
       (STEP-M14-300): test_context `test_last_error_set_and_reset`
-      (test_context.c:212-245: a recorded 409 + payload, then the reset
+      (test_context.c:318-351: a recorded 409 + payload, then the reset
       every binding runs on entry → `http_status` 0, `device_payload`
       NULL, `message` ""); test_system `test_status_oas_ppa`
       (test_system.c:210-212: after a successful `ehem_system_status`,
-      `http_status` 0 and `message` ""); and a scratch cmocka probe over
-      the fake transport run now — `ehem_system_version` failing with 500
-      + body, then succeeding on the same context: the same `ehem_error`
-      reads 0 / NULL / "" / `tls_expired` 0 (gcc and ASan scratch builds).
+      `http_status` 0 and `message` ""). — 2026-12-03 (STEP-M14-300): the
+      scratch probe this box cited is now the tracked case test_context
+      `test_last_error_reset_by_successful_call` (test_context.c:357-388).
+      Over the fake transport, `ehem_system_version` fails with 500 + body
+      (detail 500 / the body / a message), then succeeds on the same
+      context. The same `ehem_error` then reads 0 / NULL / "" /
+      `tls_expired` 0 (`assert_detail_empty`, test_context.c:43-52).
+      test_context 15/15 and the unit label 54/54 in scratch builds: gcc
+      and clang on wolfSSL and on OpenSSL, plus a gcc `EHEM_SANITIZE=ON`
+      build (ASan/UBSan, LeakSanitizer active) with no sanitizer report.
+      A scratch mutant without the reset on entry to `ehem_system_version`
+      (src/proto_system.c:344) fails this case and
+      `test_two_contexts_fake_transport`, while
+      `test_last_error_set_and_reset` still passes.

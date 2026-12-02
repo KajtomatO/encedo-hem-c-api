@@ -107,7 +107,11 @@ There is no global mutable state beyond `ehem_global_init()` /
 crypto library loaded at run time is the one the SDK was built against
 (`EHEM_ERR_BACKEND_MISMATCH` otherwise — see the error model); a refused
 init leaves the global state untouched, so cleanup is a no-op and a later
-init re-checks. In 2.x a context is used by one
+init re-checks. Two internal exceptions hold no per-connection state
+(REQ-API-002 rev 5): the vendored cJSON's write-only parse-error record —
+two contexts parsing on two threads at once may both write it (harmless, the
+SDK never reads it, but a thread sanitizer may report it) — and test-only
+hooks whose defaults the library itself never changes. In 2.x a context is used by one
 thread at a time; internals keep all mutable state inside the context so a
 per-context lock can be added later without redesign.
 

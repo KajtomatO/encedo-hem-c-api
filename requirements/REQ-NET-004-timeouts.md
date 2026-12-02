@@ -3,7 +3,7 @@ id: REQ-NET-004
 title: Separate connect and total-request timeouts
 status: verified
 priority: must
-revision: 3   # 2026-12-02 (STEP-M14-300, record only): the records sweep — all three criteria ticked with evidence re-checked on the RC tree (unit tests; connect / total timeouts provoked against a non-routable address and loopback servers); no meaning change, status kept. Rev 2: 2026-11-26 (M14): record only — the 1.3.1 device deadlines (15 s) and the ML-DSA lock (30 s wait) next to the SDK's default total timeout (30 s); defaults unchanged; criteria and status unchanged
+revision: 4   # 2026-12-03 (STEP-M14-300, record only): criterion 1's test_context.c citation moved to the lines the new tracked context tests shifted it to (:87-88 -> :193-194); no meaning change, status kept. Rev 3: 2026-12-02 (STEP-M14-300, record only): the records sweep — all three criteria ticked with evidence re-checked on the RC tree (unit tests; connect / total timeouts provoked against a non-routable address and loopback servers); no meaning change, status kept. Rev 2: 2026-11-26 (M14): record only — the 1.3.1 device deadlines (15 s) and the ML-DSA lock (30 s wait) next to the SDK's default total timeout (30 s); defaults unchanged; criteria and status unchanged
 source: ARCHITECTURE.md §7 (Timeouts); rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): record only — OAS 1.3.1 48 (TLS handshake within 15 s), 52 (request line + headers within 15 s; 2 s idle), 53 (JSON body within 15 s of the first body read, 5 s without data), 7616-7620 (ML-DSA sign: device-wide lock, 30 s wait, a seed-format key load can wait another 30 s → 404), 7729-7730 (ML-DSA verify → 409 when the lock is not obtained in 30 s) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/httpsd.c:57-58 (HTTPS_HANDSHAKE_MAX_MS, HTTP_HEADERS_MAX_MS = 15000) at tag 1.3.1; the M14 cross-cutting study 2026-11-26 (item device-deadlines-timeouts, recommendation Q10: keep the defaults, document the lock)
 depends_on: ["REQ-NET-001"]
 supersedes: null
@@ -48,7 +48,7 @@ guide tell callers with concurrent ML-DSA sessions to raise
       docs/API-GUIDE.md:795), set by `ehem_options_init` and a NULL options
       argument (src/context.c:97-98, :117-118) and replaced by a positive
       value (:138-143); test_context `test_options_init_and_apply`
-      (test_context.c:87-88) green. A public-API probe with NULL options
+      (test_context.c:193-194) green. A public-API probe with NULL options
       timed out after 10003 ms connecting to 192.0.2.1 and after 30002 ms
       against a loopback server that accepts and never answers; with
       1500 / 2500 ms set, after 1501 / 2501 ms (runs below).

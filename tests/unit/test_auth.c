@@ -4,7 +4,8 @@
  *
  * verifies: REQ-AUTH-001 (challenge→derive→POST sequence, no Authorization on
  *           the challenge GET, eJWT body byte-exact vs the python fixture,
- *           exp = min(now+lifetime, challenge.exp), POST 401 → AUTH_FAILED,
+ *           exp = now+lifetime, not capped by challenge.exp (STEP-M2-045),
+ *           POST 401 → AUTH_FAILED,
  *           RTC-unset 403 → check-in → retry + opt-out; a standing 403 →
  *           EHEM_ERR_DEVICE "device RTC not set"; challenge 409 → STATE),
  *           REQ-AUTH-002 (scope-keyed cache: same-scope reuse, per-scope
@@ -278,7 +279,7 @@ static void test_login_full_sequence(void **state)
     assert_string_equal(fake_transport_request_header(fake, 1, "Content-Type"),
                         "application/json");
 
-    /* exp = min(now + lifetime, challenge.exp) = now + 3600 here. */
+    /* exp = now + lifetime = now + 3600 (not capped by challenge.exp). */
     char payload[400];
     decode_payload(EJWT_FX_EXPECT_EJWT, payload, sizeof payload);
     assert_non_null(strstr(payload, "\"iat\":1700000000"));

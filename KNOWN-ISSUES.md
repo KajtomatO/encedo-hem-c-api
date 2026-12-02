@@ -60,6 +60,37 @@ the latter two, so on hardware expect:
   `ehem_key_update()`, where the OAS and the source move it to the end —
   do not rely on the list order.
 
+### OPEN — `--reboot-each` aborts every binary on the virtual HEM
+
+**Status:** open (test harness; BACKLOG candidate "The reboot-each hook
+gets the uptime fallback"). **Affected:** `./dev test it|all
+--reboot-each` (`EHEM_TEST_REBOOT_EACH=1`, REQ-TEST-005) against a
+virtual HEM — not the CI `live` job, which never sets the variable.
+
+The per-test reboot hook (`ehem_test_reboot_if_requested()`,
+tests/support/integration_env.h) reboots the module, then declares it
+back only when a status probe has **failed** first (a down gap) and a
+later one answers. The virtual HEM shows no gap: hem-playground swaps in
+the new boot inside the reboot request itself (`server/sim/index.mjs:184`
+at the commit the CI job pins, f475f49; the "Reboots take time" bullet
+above), so every probe answers and the hook gives up at its bound —
+`[reboot-each] device did not return within the bound (180 s / 180
+status probes; …) — aborting`, exit 1 — in every live binary it runs in,
+the `disruptive` ones included, after rebooting the module each time;
+`./dev`'s `EHEM_TEST_REPEAT` (3 attempts by default) triples that. Shown
+offline on 2026-12-03 (STEP-M14-300) against a 127.0.0.1 stand-in that
+answers like the playground (the new boot inside the reboot request):
+the hook aborted after 180 probes in ~180 s while every probe answered
+from the new boot (uptime 1 … 180 s); against a stand-in with a 5 s down
+gap it returned after ~7 s. Not run against a virtual HEM itself.
+
+**Workaround:** no `--reboot-each` on the virtual HEM — a fresh local
+module or the CI `live` job gives the clean state it is for, and a shared
+module must never be rebooted anyway; keep it for a physical device
+(STEP-M14-310, attended). The live reboot proof on the virtual HEM is the
+disruptive `test_reboot_live` (REQ-SYS-005), whose wait also accepts an
+uptime below the one read before the reboot.
+
 ## Firmware 1.3.x (current)
 
 ### OPEN — Upgrading a device from firmware 1.2.2: keys and TLS unreadable, wipe and init mandatory

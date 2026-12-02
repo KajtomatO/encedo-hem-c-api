@@ -576,8 +576,9 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
   decision 2026-07-16): operations that mutate device availability or
   state — on firmware 1.3.x the storage unlock (USB exposure), a dangling
   broker registration, the key-generation matrix (kept until the physical
-  1.3.1 device has run it) and the key-storage reclaim (a reboot); a
-  firmware upgrade would belong here too. Device wipe and initialisation
+  1.3.1 device has run it), the key-storage reclaim (a reboot) and the
+  device reboot itself (`test_reboot_live`, REQ-SYS-005 rev 5, user
+  decision 2026-12-03); a firmware upgrade would belong here too. Device wipe and initialisation
   are not in this label (below). Run deliberately, attended, against a
   device you own; in CI only by the live job, against the module that job
   created (user decision 2026-11-29). Excluded from the default CTest run;
@@ -1537,7 +1538,10 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
           are generated in the job and die with the runner; the hosted
           module's passphrase never goes to CI (fork pull requests).
         - *Labels:* `integration`, then `disruptive`, then `disposable`
-          on both policy legs. `disruptive` — its four binaries
+          on both policy legs. `disruptive` — its four binaries (five since
+          2026-12-03, STEP-M14-300: `test_reboot_live`, REQ-SYS-005 rev 5 —
+          it reboots the module; with `trusted_ts` on the next login goes
+          through the recovery check-in)
           `test_storage_live`, `test_notify_register_live` (the one that
           leaves state at `api.encedo.com`, a broker registration),
           `test_defrag_start_live` (its accepted 202 restarts the module;
@@ -1552,7 +1556,8 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
         - *`api.encedo.com`* (decision 2: all of it): each leg makes the
           init's check-in, `test_checkin_live`, `test_notify_session_live`,
           the disruptive `test_notify_register_live`, the recovery check-in
-          after `test_defrag_start_live`'s restart and the check-in after
+          after `test_defrag_start_live`'s restart (and, since 2026-12-03,
+          after `test_reboot_live`'s reboot) and the check-in after
           each disposable wipe; no switch skips the cloud-contacting tests.
           The init's check-in cannot be avoided (short of a pre-seeded
           module snapshot or an upstream "clock at boot" option of the

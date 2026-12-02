@@ -135,9 +135,12 @@ ehem_rc ehem_hmac_sha256(const uint8_t *key, size_t key_len,
  * wolfCrypt_Init() — see ehem_crypto_backend_global_init() below. Callers reach
  * this via the auth flow, which guarantees ehem_global_init() has run.
  *
- * generic validates u as a real public key and rejects e.g. small-order /
- * non-canonical points (→ EHEM_ERR_PROTOCOL); the device's spk is always a
- * valid key, so this only ever fires on a malformed/hostile peer key.
+ * wc_curve25519_generic does NOT validate u (5.7.2, 5.9.4): a small-order
+ * peer point gives an all-zero result with rc 0. That result is refused here
+ * (EHEM_ERR_PROTOCOL, the output zeroed), as RFC 7748 section 6.1 allows and
+ * as the OpenSSL shim's EVP_PKEY_derive does (backend parity, STEP-M14-300);
+ * the device's spk is always a valid key, so this only ever fires on a
+ * malformed or hostile peer key.
  */
 static ehem_rc x25519_scalarmult(const uint8_t scalar[EHEM_X25519_KEYSIZE],
                                  const uint8_t u[EHEM_X25519_KEYSIZE],
@@ -156,7 +159,19 @@ static ehem_rc x25519_scalarmult(const uint8_t scalar[EHEM_X25519_KEYSIZE],
                                    EHEM_X25519_KEYSIZE, k,
                                    EHEM_X25519_KEYSIZE, u);
     ehem_zeroize(k, sizeof k);
-    return rc == 0 ? EHEM_OK : EHEM_ERR_PROTOCOL;
+    if (rc != 0) {
+        return EHEM_ERR_PROTOCOL;
+    }
+    /* All-zero output = a small-order u (see above); constant-time check. */
+    uint8_t acc = 0;
+    for (size_t i = 0; i < EHEM_X25519_KEYSIZE; i++) {
+        acc |= out[i];
+    }
+    if (acc == 0) {
+        ehem_zeroize(out, EHEM_X25519_KEYSIZE);
+        return EHEM_ERR_PROTOCOL;
+    }
+    return EHEM_OK;
 }
 
 ehem_rc ehem_x25519_keypair_from_seed(const uint8_t seed[EHEM_X25519_KEYSIZE],
