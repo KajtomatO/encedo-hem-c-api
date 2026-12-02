@@ -594,6 +594,7 @@ static void test_hpke_pubkey_recipient(void **state)
     int i;
 
     fill(msg, sizeof msg, 33);
+    ehem_hpke_params_init(&p);  /* set in the loop, read again after it */
     create_key(s, "CURVE25519", "HPKE", kid_x);
     create_key(s, "SECP256R1", "HPKE", kid_p);
     for (i = 0; i < 2; i++) {
