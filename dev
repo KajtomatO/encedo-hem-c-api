@@ -239,7 +239,9 @@ cmd_clean() {
       found=1
       run rm -rf -- "$d"
     done
-    [[ $found -eq 0 ]] && log "clean --all: nothing to remove"
+    if [[ $found -eq 0 ]]; then
+      log "clean --all: nothing to remove"
+    fi
   else
     local dir; dir="$(build_dir_for "$(active_cc)")"
     if [[ -d "$dir" ]]; then
