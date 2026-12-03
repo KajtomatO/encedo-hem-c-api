@@ -3,7 +3,7 @@ id: REQ-BUILD-004
 title: Developer assist tool `./dev` — build, test, and environment runner
 status: implemented
 priority: should
-revision: 7   # 2026-11-27 (STEP-M14-010 done): the --virtual criteria ticked (181b17c); needs-reverify → implemented (no `verifies:` test by nature); the fresh-checkout criterion runs at the RC gate STEP-M14-300. Rev 6:2026-11-26 (M14): meaning change — `./dev test it|all --virtual` maps VIRTUAL_EHEM_URL / VIRTUAL_EHEM_PASSPHRASE (environment, else ./hem.env) onto EHEM_TEST_URL / EHEM_TEST_PASSPHRASE for the run (user decision D20); without the flag the target is as before and the live firmware gate (REQ-TEST-008) refuses a target not on 1.3.x; a **Rationale:** heading added (process format); needs-reverify until STEP-M14-010. Rev 5 = 2026-11-03 (STEP-M13-010 done): the M13 criterion ticked (`./dev ci` green on gcc + clang under wolfSSL and OpenSSL after the removal, shellcheck clean — 2026-10-28); needs-reverify → implemented, the status held before M13 (no `verifies:` test by nature; the six original criteria are still unticked — a records gap noted in TRACE for the M13 gate). Record only, no meaning change. Rev 4 = 2026-10-28 (M13 decomposition, §6.2 approved with the hem-tool split plan 2026-10-27): meaning change — `./dev tool` and `--tool-link` leave with hem-tool (encedo-hem-tool has its own `c/dev tool`); needs-reverify until STEP-M13-010 ticks the new criterion. Rev 3 = 2026-10-13 (STEP-M12-080): note — `--openssl` on build / test / ci (REQ-BUILD-007); rev 2 (STEP-M12-060): `./dev build` takes the REQ-BUILD-006 switches. Additions the other REQs require; every obligation here unchanged, status kept
+revision: 8   # 2026-12-03 (STEP-M14-300, record only): criterion 1 ticked with the RC gate's fresh-clone run (31 invocations), which found and fixed `./dev clean --all` exiting 1 after a successful clean (53ce6b1); no meaning change, status kept. Rev 7: 2026-11-27 (STEP-M14-010 done): the --virtual criteria ticked (181b17c); needs-reverify → implemented (no `verifies:` test by nature); the fresh-checkout criterion runs at the RC gate STEP-M14-300. Rev 6:2026-11-26 (M14): meaning change — `./dev test it|all --virtual` maps VIRTUAL_EHEM_URL / VIRTUAL_EHEM_PASSPHRASE (environment, else ./hem.env) onto EHEM_TEST_URL / EHEM_TEST_PASSPHRASE for the run (user decision D20); without the flag the target is as before and the live firmware gate (REQ-TEST-008) refuses a target not on 1.3.x; a **Rationale:** heading added (process format); needs-reverify until STEP-M14-010. Rev 5 = 2026-11-03 (STEP-M13-010 done): the M13 criterion ticked (`./dev ci` green on gcc + clang under wolfSSL and OpenSSL after the removal, shellcheck clean — 2026-10-28); needs-reverify → implemented, the status held before M13 (no `verifies:` test by nature; the six original criteria are still unticked — a records gap noted in TRACE for the M13 gate). Record only, no meaning change. Rev 4 = 2026-10-28 (M13 decomposition, §6.2 approved with the hem-tool split plan 2026-10-27): meaning change — `./dev tool` and `--tool-link` leave with hem-tool (encedo-hem-tool has its own `c/dev tool`); needs-reverify until STEP-M13-010 ticks the new criterion. Rev 3 = 2026-10-13 (STEP-M12-080): note — `--openssl` on build / test / ci (REQ-BUILD-007); rev 2 (STEP-M12-060): `./dev build` takes the REQ-BUILD-006 switches. Additions the other REQs require; every obligation here unchanged, status kept
 source: user decision 2026-07-16 (commissioned with usage spec; name/runtime/extras/compiler-default chosen via Q&A same day; approved 2026-07-16); rev 6 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D20 of the M14 decomposition (`./dev test it|all --virtual`; the physical 1.2.2 unit named by hem.env's EHEM_TEST_URL is refused by the firmware gate until phase 8) and D28 (the physical unit is not touched before phase 8); ARCHITECTURE.md §11 M14 phase 1; the M14 docs / harness study 2026-11-26 (harness item 1; dev:121-133, :247-265; hem.env carries VIRTUAL_EHEM_URL / VIRTUAL_EHEM_PASSPHRASE, which neither ./dev nor the harness read today)
 depends_on: ["REQ-BUILD-001", "REQ-TEST-002", "REQ-TEST-008"]
 supersedes: null
@@ -99,9 +99,28 @@ process format of REQUIREMENTS-MANAGEMENT.md §3.1; the obligations above
 are those of rev 5 plus the `--virtual` extension.)*
 
 **Acceptance criteria:**
-- [ ] Every command above works from a fresh checkout on the dev machine;
+- [x] Every command above works from a fresh checkout on the dev machine;
       exit codes propagate (nonzero on any underlying failure) so the tool
-      is scriptable.
+      is scriptable. — 2026-12-03 (STEP-M14-300, the RC gate;
+      scratchpad step-m14-300/rc/devcmds.sh): a fresh `git clone` of the
+      candidate on the dev host, no hem.env, every EHEM_* / VIRTUAL_*
+      variable unset — 31 invocations, each with the expected exit code:
+      help, completions; build, --clang, --both, --shared-only,
+      --static-only, --openssl, --deps default; test, test ut, test asan,
+      test --openssl (54/54 each); test it, test it -d, test it
+      --reboot-each, test all (no target: the live tests skip, exit 0);
+      check (2/2); ci and ci --openssl (gcc + clang, 54/54); nonzero for
+      test it --virtual and test ut --virtual (no VIRTUAL_EHEM_URL / usage
+      error), an unknown command and an unknown build option;
+      install-dependencies --help 0; install-dependencies up to its first
+      privileged step (`sudo apt-get update`, refused by a stub sudo on
+      PATH, so no package manager ran) → nonzero; with one unit test made
+      to fail, `./dev test` → 8 and `./dev ci` → 1, then 0 again after the
+      revert; clean, clean --all → 0, no build directory left, the clone
+      clean. The first run (on acd7494) found `./dev clean --all` exiting 1
+      after a successful clean (its last statement was `[[ $found -eq 0 ]]
+      && log …`); fixed in 53ce6b1 and the whole run repeated on 53ce6b1
+      with 31 of 31 as expected; `shellcheck dev` clean.
 - [x] `./dev test` runs unit only; `it`/`all` gate on env with the
       `hem.env` fallback; `-d/--disruptive` adds the label AND
       `EHEM_ALLOW_DISRUPTIVE=1` (forwards cleanly even before the first
