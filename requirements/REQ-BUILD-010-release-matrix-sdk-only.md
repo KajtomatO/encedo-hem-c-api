@@ -3,7 +3,7 @@ id: REQ-BUILD-010
 title: Release matrix without hem-tool — the SDK library packages per OS (OpenSSL static as the plain assets, wolfSSL shared as -shared), the wolfSSL companion and source, SHA256SUMS; 8 assets
 status: implemented
 priority: must
-revision: 6   # 2026-11-27 (STEP-M14-020 done): needs-reverify → implemented — the rev-5 version-line criterion ticked (842b990: SONAME libencedo-hem.so.2, the -shared and static dry runs green); the RC tag path and the final release criteria are carried by STEP-M14-300 / STEP-M14-320. Rev 5: 2026-11-26 (M14): criteria / record change for 2.0.0 — the -shared package carries `libencedo-hem.so.<major>` (`.so.2` from 2.0.0) and package-lib.sh derives the SONAME instead of naming `.so.1`; `project(VERSION 2.0.0)` lands at STEP-M14-020, before any `v2.0.0-rc<N>` tag (the tag rule fails a mismatch); the 1.2.1 patch-version paragraph becomes history; the run-specific 1.2.1 criteria (3, 5, 6) move to History with their records and new 2.0.0 criteria open; typo `encodo-hem` fixed in the asset table; needs-reverify until STEP-M14-300 (and the 2.0.0 release). Rev 4 = 2026-11-03 (1.2.1 released): criterion 6 ticked — the push to main (bed5ad2, run 41693604426: artifacts, no release) and the user's annotated v1.2.1 (run 41693666399 → release 433081161, 8 assets); implemented → verified — proven by the workflow runs end to end, no `verifies:` test by nature (record only, set by hand as REQ-BUILD-009 rev 12 was). Rev 3 = 2026-11-03 (STEP-M13-060, the M13 gate): criterion 5 ticked — `v1.2.1-rc2` (release run 41689764961 → pre-release 433053084, 8 assets, checksums re-verified in the publishing job); the first candidate `v1.2.1-rc1` failed in package-lib.sh (the examples linked against the shared SDK without -rpath-link; fixed 58da33b, package-lib.sh builds no example). Status stays implemented until criterion 6 (the release). Record only. Rev 2 = 2026-11-03 (STEP-M13-020 done): criteria 1–4 ticked (the local Release dry run on both backends; release run 41670085883 on development); approved → implemented — proven by the workflow run, no `verifies:` test by nature (as REQ-BUILD-005/009 were); the tag-path criteria 5–6 wait for STEP-M13-060 and the release. Record only, no meaning change. Rev 1 = 2026-10-28 (M13 decomposition): drafted with the hem-tool split plan of 2026-10-27 and approved with it (the plan's §6.2 table: supersedes REQ-BUILD-005 and REQ-BUILD-009, whose hem-tool halves are encedo-hem-tool's REQ-PKG-003)
+revision: 7   # 2026-12-05 (STEP-M14-300, record only): the rev-5 release-dispatch criterion ticked — release run 47445770646, workflow_dispatch on development at dfb48a7, both platforms green, 7 archives + 2 SHA256SUMS as artifacts labelled 2.0.0+gdfb48a7; no meaning change, status kept (the tag-path and main-push criteria stay open). Rev 6: 2026-11-27 (STEP-M14-020 done): needs-reverify → implemented — the rev-5 version-line criterion ticked (842b990: SONAME libencedo-hem.so.2, the -shared and static dry runs green); the RC tag path and the final release criteria are carried by STEP-M14-300 / STEP-M14-320. Rev 5: 2026-11-26 (M14): criteria / record change for 2.0.0 — the -shared package carries `libencedo-hem.so.<major>` (`.so.2` from 2.0.0) and package-lib.sh derives the SONAME instead of naming `.so.1`; `project(VERSION 2.0.0)` lands at STEP-M14-020, before any `v2.0.0-rc<N>` tag (the tag rule fails a mismatch); the 1.2.1 patch-version paragraph becomes history; the run-specific 1.2.1 criteria (3, 5, 6) move to History with their records and new 2.0.0 criteria open; typo `encodo-hem` fixed in the asset table; needs-reverify until STEP-M14-300 (and the 2.0.0 release). Rev 4 = 2026-11-03 (1.2.1 released): criterion 6 ticked — the push to main (bed5ad2, run 41693604426: artifacts, no release) and the user's annotated v1.2.1 (run 41693666399 → release 433081161, 8 assets); implemented → verified — proven by the workflow runs end to end, no `verifies:` test by nature (record only, set by hand as REQ-BUILD-009 rev 12 was). Rev 3 = 2026-11-03 (STEP-M13-060, the M13 gate): criterion 5 ticked — `v1.2.1-rc2` (release run 41689764961 → pre-release 433053084, 8 assets, checksums re-verified in the publishing job); the first candidate `v1.2.1-rc1` failed in package-lib.sh (the examples linked against the shared SDK without -rpath-link; fixed 58da33b, package-lib.sh builds no example). Status stays implemented until criterion 6 (the release). Record only. Rev 2 = 2026-11-03 (STEP-M13-020 done): criteria 1–4 ticked (the local Release dry run on both backends; release run 41670085883 on development); approved → implemented — proven by the workflow run, no `verifies:` test by nature (as REQ-BUILD-005/009 were); the tag-path criteria 5–6 wait for STEP-M13-060 and the release. Record only, no meaning change. Rev 1 = 2026-10-28 (M13 decomposition): drafted with the hem-tool split plan of 2026-10-27 and approved with it (the plan's §6.2 table: supersedes REQ-BUILD-005 and REQ-BUILD-009, whose hem-tool halves are encedo-hem-tool's REQ-PKG-003)
 source: user decisions 2026-10-27 (the hem-tool split — clean split: SDK releases carry no hem-tool from 1.2.1 on; the one-file hem-tool is released from encedo-hem-tool, built against this repository's published static package); REQ-BUILD-009 rev 12 (the library-package half of the 1.2.0 matrix — carried over unchanged: names, contents, link asserts, consumer gates); REQ-BUILD-005 rev 6 (the workflow's triggers, the annotated-tag rule and release text); ARCHITECTURE.md §1 (wolfSSL is never statically bundled into a published package), §11 M13 part B; user decision 2026-10-14 (the wolfSSL library package is shared-only); rev 5 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D1 (version 2.0.0) and D22 (the version line at STEP-M14-020, SONAME 2, package-lib.sh derives the SONAME, the Windows DLL name unchanged) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 7 (`v2.0.0-rc1` through the release workflow) and phase 8; REQ-API-012 (the 2.0 ABI baseline); the M14 cross-cutting study 2026-11-26 (item version-2-0-0-soname: CMakeLists.txt:12, :403; scripts/release/package-lib.sh:380 greps `libencedo-hem.so.1 =>`, which would fail the -shared smoke at `v2.0.0-rc1`)
 depends_on: ["REQ-BUILD-001", "REQ-BUILD-002", "REQ-BUILD-006", "REQ-BUILD-007", "REQ-BUILD-008", "REQ-NET-005", "REQ-API-010", "REQ-API-012"]
 supersedes: ["REQ-BUILD-005", "REQ-BUILD-009"]
@@ -145,10 +145,36 @@ workflow again at the RC gate (STEP-M14-300) and the release.
       package-lib.sh's Windows branch (unchanged) packages and asserts
       `bin/libencedo-hem.dll`; the Windows -shared package itself is first
       built by the release run at STEP-M14-300 (the criterion below).)*
-- [ ] Rev 5 (STEP-M14-300): a release dispatch on `development` before the
+- [x] Rev 5 (STEP-M14-300): a release dispatch on `development` before the
       first candidate yields the 8 assets as artifacts labelled
       `2.0.0+g<sha>` — every assert, the unit suites, the consumer gates and
       the classifier checks green on both platforms (run id).
+      *(Release run 47445770646 — workflow_dispatch on `development` at
+      dfb48a7 (the RC commit; its non-Markdown tree is acd7494's plus
+      53ce6b1's `dev` fix), 2026-12-04 23:19–23:29Z: Linux x86_64 3:29
+      (prefixes 0:43 + 1:31; package steps 0:22 and 0:24), Windows x86_64
+      (MinGW UCRT64) 10:09 (prefixes 1:24 + 5:49; package steps 0:35 and
+      0:41); every step green, the publishing job skipped (no tag). Both
+      dynamic builds report `crypto wolfSSL 5.7.2 (dynamic), transport
+      libcurl 8.10.1 (static)`, both static builds OpenSSL 3.5.9; unit
+      suites 54/54 + 53/53 (Linux) and 53/53 + 52/52 (Windows), each with
+      consumer_interface, test_sign / test_verify / test_crypto and, in
+      the -shared builds, export_symbols Passed; the classifier `classifier
+      OK` twice per Linux variant (expired recognised; not-yet-valid refused
+      by TLS, not classified as expired). Artifacts release-linux-x86_64
+      (29,639,997 B) and release-windows-x86_64 (6,061,470 B), downloaded
+      read-only: 7 archives — encedo-hem-2.0.0+gdfb48a7-{linux-x86_64,
+      linux-x86_64-shared}.tar.gz, encedo-hem-2.0.0+gdfb48a7-{windows-x86_64,
+      windows-x86_64-shared}.zip, wolfssl-5.7.2-{linux-x86_64.tar.gz,
+      windows-x86_64.zip}, wolfssl-5.7.2-stable-src.tar.gz — plus each
+      platform's SHA256SUMS (the publishing job merges them into the 8th
+      asset); `sha256sum -c SHA256SUMS --ignore-missing` OK for all 7; the
+      four SDK archives hold LICENSES/, README.txt, include/, lib/ (and
+      bin/libencedo-hem.dll alone in the Windows -shared zip) — no program;
+      every `encedo-hem-config-version.cmake` and `encedo-hem.pc` reads
+      2.0.0; the Linux -shared package holds libencedo-hem.so,
+      .so.2 and .so.2.0.0 with SONAME `libencedo-hem.so.2` (readelf),
+      NEEDED libwolfssl.so.42 + libc.so.6.)*
 - [ ] Rev 5, tag path (STEP-M14-300): the user's annotated `v2.0.0-rc1`
       publishes the pre-release with the 8 assets, the text = annotation +
       checksums, `SHA256SUMS` re-verified in the publishing job (run id,

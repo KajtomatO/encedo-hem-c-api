@@ -3,7 +3,7 @@ id: REQ-API-012
 title: 2.0 ABI baseline and versioning (supersedes REQ-API-008)
 status: implemented
 priority: must
-revision: 3   # 2026-12-02 (STEP-M14-300, record only): the local RC-gate evidence (export list regenerated and equal to the baseline and the headers' EHEM_API set, the gate's wording frozen, the negative check) added to criterion 4, which stays unticked until export_symbols is green on every ci.yml leg of the RC push and the commit is recorded; the STEP-M14-300 re-check of the header diff added to criterion 5; no meaning change, status kept. Rev 2: 2026-11-27 (STEP-M14-020 done): approved → implemented — criteria 1-3 and 6 ticked (842b990); a clarification found at STEP-M14-020 is added to the growth bullet — a struct the caller indexes as an array element (ehem_key_entry) keeps its size for all of 2.x — under the 2026-11-26 approval, flagged to the user; the frozen baseline (criterion 4) and the migration notes (5) are carried by STEP-M14-270 / STEP-M14-300. Rev 1: 
+revision: 4   # 2026-12-05 (STEP-M14-300, record only): criterion 4 ticked — export_symbols Passed on all 8 ci.yml legs that build the shared library in the RC push's run 47445687566 (dfb48a7) and in both -shared release builds of run 47445770646; the commit recorded; no meaning change, status kept until the step closes. Rev 3: 2026-12-02 (STEP-M14-300, record only): the local RC-gate evidence (export list regenerated and equal to the baseline and the headers' EHEM_API set, the gate's wording frozen, the negative check) added to criterion 4, which stays unticked until export_symbols is green on every ci.yml leg of the RC push and the commit is recorded; the STEP-M14-300 re-check of the header diff added to criterion 5; no meaning change, status kept. Rev 2: 2026-11-27 (STEP-M14-020 done): approved → implemented — criteria 1-3 and 6 ticked (842b990); a clarification found at STEP-M14-020 is added to the growth bullet — a struct the caller indexes as an array element (ehem_key_entry) keeps its size for all of 2.x — under the 2026-11-26 approval, flagged to the user; the frozen baseline (criterion 4) and the migration notes (5) are carried by STEP-M14-270 / STEP-M14-300. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decisions D1 — the SDK targets firmware 1.3.x only, version 2.0.0, the 1.0 freeze ends and 2.0.0 re-freezes, every removal/rename listed in docs/API-GUIDE.md "Migrating from 1.x" — and D22 — the version line at STEP-M14-020 before the first ABI break, SONAME 2, package-lib.sh derives the SONAME, a working tests/unit/exports_baseline_2.0.txt frozen at the RC gate STEP-M14-300, exports_baseline_1.0.txt deleted, the Windows DLL name unchanged, ehem.h states the 2.x promise); ARCHITECTURE.md §11 M14 decisions ("The version is 2.0.0 … the 1.0 ABI freeze of REQ-API-008 ends here") and phase 7 (release candidate); ARCHITECTURE.md §4 (ABI/versioning); REQ-API-008 (the 1.0 freeze this replaces); the M14 cross-cutting study 2026-11-26 (items version-2-0-0-soname and exports-baseline-2-0: CMakeLists.txt:12, :403, :512-515, scripts/release/package-lib.sh:380, tests/unit/check_exports.cmake:129-151, include/ehem/ehem.h:45-64)
 depends_on: ["REQ-API-003", "REQ-API-006"]
 supersedes: "REQ-API-008"
@@ -178,7 +178,7 @@ ship the DLL beside their executable (Q9).
       from 1.x" only. docs/API-GUIDE.md "Conventions" → "Options and the
       ABI" repeats the promise; "Migrating from 1.x" opened with the
       version, SONAME, firmware and promise rows.)*
-- [ ] RC gate (STEP-M14-300): the working list equals the exports of the
+- [x] RC gate (STEP-M14-300): the working list equals the exports of the
       2.0.0 candidate (every `EHEM_API` symbol in the headers, the
       `export_symbols` CTest green on every ci.yml leg) and is frozen;
       the commit is recorded.
@@ -212,6 +212,17 @@ ship the DLL beside their executable (Q9).
       wrapper that drops `ehem_xwing_decaps` → exit 1, the same message
       (the wrapper dropping nothing → OK). Still open: `export_symbols`
       green on every ci.yml leg of the RC push, and the commit.
+      — 2026-12-05 (STEP-M14-300, CI half): the RC commit is dfb48a7
+      (development; tests/unit/exports_baseline_2.0.txt unchanged since
+      the local check above). Its push run, ci.yml 47445687566 (2026-12-04
+      23:18–23:21Z, all ten legs green): `export_symbols` Passed on every
+      leg that builds the shared library — Linux gcc, clang, gcc OpenSSL,
+      clang OpenSSL, gcc shared-only (test #51 of 54) and Windows MinGW,
+      MinGW OpenSSL, MinGW shared-only (#50 of 53); the two static-only
+      legs build no shared library, so the gate is not registered there
+      (53 and 52 tests, all green). The release dispatch 47445770646 on the
+      same commit: `export_symbols` Passed in both -shared builds (Linux
+      wolfSSL 5.7.2 #51 of 54, Windows #50 of 53).
 - [x] Migration notes (STEP-M14-270, re-checked at STEP-M14-300):
       docs/API-GUIDE.md "Migrating from 1.x" names every exported symbol
       removed or changed in signature and every public struct member,
