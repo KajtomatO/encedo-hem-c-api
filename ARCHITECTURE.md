@@ -1606,6 +1606,28 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
   - **Phase 7 — release candidate:** gate step — unit and live suites
     green on the virtual HEM, in CI; `v2.0.0-rc1` through the release
     workflow.
+    - *RC record (STEP-M14-300, 2026-12-02 … 12-05):* **`v2.0.0-rc1`** —
+      the user's annotated tag on 3d4d281 (`development`; its code is
+      acd7494's plus 53ce6b1's `./dev` fix), pre-release 469867834 with
+      the 8 assets (release run 47450597009; ci.yml tag run 47450597333,
+      both live legs green). Before the tag: the local matrix (both
+      compilers and backends, ASan, shared-only / static-only, the MinGW
+      cross build of the four Windows legs in Debug and Release, GCC 16,
+      the clang const-pointer scan), the replay of the live job, the
+      hosted virtual HEM on wolfSSL, OpenSSL 3.0 and the OpenSSL 3.5.9
+      build, `./dev` from a fresh clone (REQ-BUILD-004); the user's push
+      run 47445687566, release dispatch 47445770646 and ci.yml dispatch
+      47449524044. The 2.0 export baseline is frozen at 133 symbols
+      (REQ-API-012). Found and fixed at the gate: the wolfSSL shim
+      accepted a small-order X25519 peer the OpenSSL shim refuses (now
+      both refuse it), `./dev clean --all` exited 1, one conditional
+      const-pointer read in a live test. A records sweep ticked 33 M1–M2
+      boxes; the user's decisions of 2026-12-03 amended REQ-API-002 (rev 5)
+      and REQ-NET-003 (rev 4) to name their sanctioned exceptions and
+      added the disruptive `test_reboot_live` (REQ-SYS-005 rev 5). Open
+      for phase 8: the physical and attended criteria (STEP-M14-310,
+      listed in its DoD and in requirements/TRACE.md), REQ-BUILD-010's
+      `main` push and REQ-BUILD-012's playground pin (STEP-M14-320).
   - **Phase 8 — physical validation and release:** the physical HEM is
     upgraded to 1.3.1, wiped and initialised again (1.3.1 does not read a
     key storage written by earlier firmware); the full live suite, the
