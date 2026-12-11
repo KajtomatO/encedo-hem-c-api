@@ -1182,10 +1182,35 @@ EHEM_API void ehem_attest_token_free(ehem_attest_token *token);
  * serves HTTPS again. Use this against the device's http:// URL — that is
  * the state the device is in when recovery is needed.
  *
+ * When it is needed on firmware 1.3.x: an initialised device loads its HTTPS
+ * key + certificate only from the key storage, so the binding is needed
+ * after a re-initialisation (and reboot), after a factory wipe
+ * (EHEM_WIPE_FACTORY formats a PPA's /tmp away) and after the upgrade to
+ * 1.3.1 (its key storage cannot read the old one, TLS key included). A
+ * classic wipe alone keeps HTTPS on a PPA — from the kept /tmp files —
+ * until the next initialisation.
+ *
+ * PPA only in effect: the device decrypts `key` with the PPA secure
+ * element; an EPA, whose secure element is not initialised, cannot use the
+ * key + certificate import.
+ *
+ * Open dependency: since firmware 1.3.0 the attestation's `genuine` token
+ * is signed raw r||s instead of DER. Whether the provisioning cloud
+ * accepts that form is outside the SDK and not yet confirmed on a physical
+ * 1.3.x device (REQ-SYS-013's physical criterion); a refusal comes back as
+ * the cloud's error (below).
+ *
  * A cloud response that is not a JSON object carrying `crt` is
- * EHEM_ERR_PROTOCOL ("no usable bundle"); cloud/device failures map per
- * the shared path with the payload retrievable. DISRUPTIVE in effect:
- * installs key material (and the caller reboots).
+ * EHEM_ERR_PROTOCOL ("no usable bundle"). The device legs follow the
+ * device status table: the attestation's 409 (busy, or an FLS state) →
+ * EHEM_ERR_STATE before any cloud call; an import the device rejects
+ * answers an empty 400 → EHEM_ERR_ARG (bundle malformed, decryption
+ * failed, certificate for another host name or not matching the key) or
+ * an empty 500 → EHEM_ERR_DEVICE. The register call is a cloud leg and
+ * keeps the generic table (401 → EHEM_ERR_AUTH_FAILED, 403 →
+ * EHEM_ERR_SCOPE_DENIED, 404 → EHEM_ERR_NOT_FOUND, any other 4xx / 5xx,
+ * e.g. 409 or 503 → EHEM_ERR_DEVICE), the cloud's payload retrievable.
+ * DISRUPTIVE in effect: installs key material (and the caller reboots).
  */
 EHEM_API ehem_rc ehem_tls_recover(ehem_ctx *ctx, const char *register_url,
                                   ehem_cert_install_info **out);

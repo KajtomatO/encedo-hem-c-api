@@ -3,7 +3,7 @@ id: REQ-SYS-013
 title: TLS recovery binding — obtain and install a full key+cert bundle from the provisioning cloud
 status: needs-reverify
 priority: should
-revision: 2   # 2026-11-26 (M14): criteria change — a physical re-verification on firmware 1.3.1 is added (the provisioning cloud must accept the 1.3.x `genuine` token, whose signature is raw r‖s since DEV-484; settled only on the physical device, STEP-M14-310); the 1.3.1 statuses of the three legs are recorded (attestation 409 in an FLS state → EHEM_ERR_STATE before any cloud call; an import failure is an empty 400 / 500; the register call keeps the cloud table); when the binding is needed on 1.3.1 is restated (after a re-initialisation, a factory wipe or the 1.3.1 upgrade — a classic wipe alone keeps HTTPS on a PPA); key + certificate import is PPA-only; the fw 1.2.2 live record moves to History; verified → needs-reverify until STEP-M14-310 is done
+revision: 3   # 2026-12-11 (record only): the rev-2 unit and docs criteria ticked (STEP-M14-310) — four unit tests added for the statuses (the code already met them) and the header text on when the binding is needed on 1.3.x, PPA-only and the open raw r‖s cloud dependency. Rev 2: 2026-11-26 (M14): criteria change — a physical re-verification on firmware 1.3.1 is added (the provisioning cloud must accept the 1.3.x `genuine` token, whose signature is raw r‖s since DEV-484; settled only on the physical device, STEP-M14-310); the 1.3.1 statuses of the three legs are recorded (attestation 409 in an FLS state → EHEM_ERR_STATE before any cloud call; an import failure is an empty 400 / 500; the register call keeps the cloud table); when the binding is needed on 1.3.1 is restated (after a re-initialisation, a factory wipe or the 1.3.1 upgrade — a classic wipe alone keeps HTTPS on a PPA); key + certificate import is PPA-only; the fw 1.2.2 live record moves to History; verified → needs-reverify until STEP-M14-310 is done
 source: user decision 2026-07-22 ("add a recovery function to hem-tool so it will be easier in future" — after the wipe recovery performed manually the same day); Encedo provisioning tool (tmp/provis2.htm getFactoryCert); encedo_firmware api_system.c:1345 (tls emp/key/crt bundle install path); live-proven flow 2026-07-22; rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D6 (raw r‖s) and D2 (device status mapping, REQ-API-013 — the cloud legs keep the 1.x table) and D17 (`csr_b64`) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 8 ("the physical HEM is upgraded to 1.3.1, wiped and initialised again"); OAS 1.3.1 46 (HTTPS starts only with a TLS key + certificate: initialised = the keystore record `DNS:<hostname>`, PPA not initialised = `/tmp/tls.json` / `/tmp/tls.crt`, kept by a classic wipe), 436 (genuine token raw r‖s), 452-463 (a key storage of earlier firmware is unreadable after the upgrade — no HTTPS until a wipe and a new initialisation), 540-543 (PPA: a classic wipe keeps `/tmp`), 2280-2306 (TLS import: empty-body 400 / 500, key + certificate mode PPA only 2283-2289, `reboot_required`, PPA rewrites `/tmp/tls.json` 2300-2306), 2603-2608 (attestation 409 busy / FLS), 2614-2619 (`genuine` format), 10422-10459 (`SystemConfigTlsImport`: `emp`, `key` 113 chars, `crt`; unknown members ignored 10428-10429) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/httpsd.c:319-326 (not initialised: TLS from `/tmp/tls.json`) and :680-686 (initialised: TLS only from the key storage) at tag 1.3.1; the M14 system study 2026-11-26 (item config-tls-recover; SDK src/proto_system.c:945-1045 unchanged) and the cross-cutting study (item wipe-over-plain-http)
 depends_on: ["REQ-SYS-011", "REQ-SYS-004", "REQ-AUTH-003", "REQ-NET-001", "REQ-API-013"]
 supersedes: null
@@ -97,17 +97,35 @@ keeping `/tmp` changes when the binding is needed, not how it works.
       `tls` value is the cloud response VERBATIM with a bearer (register
       itself unauthenticated); `{updated, reboot_required}` parsed; a
       bundle without `crt` → `EHEM_ERR_PROTOCOL` and no config POST.
-- [ ] Rev 2 (unit): an attestation 409 → `EHEM_ERR_STATE` and no register
+- [x] Rev 2 (unit): an attestation 409 → `EHEM_ERR_STATE` and no register
       call; a config 400 with an empty body → `EHEM_ERR_ARG` (http_status
       400); a register 409 or 503 from the cloud → `EHEM_ERR_DEVICE` (the
       cloud table); on an `http://` context all three requests are sent.
-- [ ] Rev 2: include/ehem/system.h states when the binding is needed on
+      *Evidence (2026-12-11, STEP-M14-310):* tests/unit/test_config.c
+      `test_tls_recover_attestation_409_state` (409 → `EHEM_ERR_STATE`,
+      http_status 409, three requests: no register call),
+      `test_tls_recover_import_empty_400_500` (empty 400 → `EHEM_ERR_ARG` /
+      400; empty 500 → `EHEM_ERR_DEVICE`), `test_tls_recover_cloud_409_503_device`
+      (409 and 503 → `EHEM_ERR_DEVICE`, no import) and
+      `test_tls_recover_over_http` (on `http://192.168.7.1` the attestation,
+      register and import requests are all sent); green on the wolfSSL and
+      OpenSSL builds (`./dev test ut`, 54/54 each). The code already behaved
+      so (src/proto_system.c, src/proto_common.c's two tables) — tests only.
+- [x] Rev 2: include/ehem/system.h states when the binding is needed on
       1.3.x (after a re-initialisation, a factory wipe or the 1.3.1
       upgrade; a classic wipe alone keeps HTTPS on a PPA until the next
       initialisation), that it is PPA-only in effect, and the open cloud
       dependency on the raw `r ‖ s` genuine token; docs/API-GUIDE.md
       describes the 1.3.1 upgrade procedure (wipe over `http://`, check-in,
       init, `ehem_tls_recover`, reboot).
+      *Evidence (2026-12-11, STEP-M14-310):* include/ehem/system.h, the
+      `ehem_tls_recover` comment: when it is needed on 1.3.x (after a
+      re-initialisation, a factory wipe or the 1.3.1 upgrade; a classic wipe
+      alone keeps HTTPS on a PPA until the next initialisation), PPA only in
+      effect, the open cloud dependency on the raw r‖s `genuine` token, and
+      the status mapping of the three legs; docs/API-GUIDE.md
+      "Upgrading a device to firmware 1.3.1" (wipe over `http://`, check-in,
+      init, `ehem_tls_recover()`, reboot — present since STEP-M14-250).
 - [ ] Physical validation (STEP-M14-310, attended): on the physical PPA
       after the 1.3.1 upgrade, the wipe and the re-initialisation,
       `ehem_tls_recover` over the device's `http://` URL → the register

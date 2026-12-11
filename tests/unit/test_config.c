@@ -1957,6 +1957,147 @@ static void test_tls_recover_no_bundle(void **state)
     fake_transport_free(fake);
 }
 
+/* verifies: REQ-SYS-013 (rev 2) — the attestation leg answers 409 while the
+ * device is busy or in an FLS state (OAS 2603-2608) → EHEM_ERR_STATE, and the
+ * provisioning cloud is never called. */
+static void test_tls_recover_attestation_409_state(void **state)
+{
+    (void)state;
+    set_now(EJWT_FX_NOW);
+
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    push_login(fake, "tr409");                                   /* req 0,1 */
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 409, NULL), 0);
+
+    ehem_ctx *ctx = logged_in_ctx(fake);
+    ehem_cert_install_info *info = NULL;
+    assert_int_equal(ehem_tls_recover(ctx, NULL, &info), EHEM_ERR_STATE);
+    assert_null(info);
+    assert_int_equal(ehem_last_error(ctx)->http_status, 409);
+    /* login(0,1) + attestation(2) only — no register call, no import. */
+    assert_int_equal((int)fake_transport_request_count(fake), 3);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/system/config/attestation");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
+/* verifies: REQ-SYS-013 (rev 2) — the import answers an EMPTY 400 when the
+ * bundle is rejected (OAS 2280-2282) → EHEM_ERR_ARG with http_status 400; an
+ * empty 500 → EHEM_ERR_DEVICE. */
+static void test_tls_recover_import_empty_400_500(void **state)
+{
+    (void)state;
+    static const struct { long status; ehem_rc rc; } rows[] = {
+        { 400, EHEM_ERR_ARG },
+        { 500, EHEM_ERR_DEVICE },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        set_now(EJWT_FX_NOW);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_login(fake, "trimp");
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+            "{\"crt\":\"x\",\"genuine\":\"g\"}"), 0);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+            "{\"emp\":\"AAA\",\"key\":\"K.C\",\"crt\":\"Q1JU\"}"), 0);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+                                                      rows[i].status, NULL), 0);
+
+        ehem_ctx *ctx = logged_in_ctx(fake);
+        ehem_cert_install_info *info = NULL;
+        assert_int_equal(ehem_tls_recover(ctx, NULL, &info), rows[i].rc);
+        assert_null(info);
+        assert_int_equal(ehem_last_error(ctx)->http_status, rows[i].status);
+        assert_int_equal((int)fake_transport_request_count(fake), 5);
+        assert_string_equal(fake_transport_request(fake, 4)->path,
+                            "/api/system/config");
+
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+}
+
+/* verifies: REQ-SYS-013 (rev 2) — the register call is a cloud leg and keeps
+ * the generic table: a 409 or 503 from the cloud → EHEM_ERR_DEVICE with the
+ * cloud's payload kept, and nothing is installed. */
+static void test_tls_recover_cloud_409_503_device(void **state)
+{
+    (void)state;
+    static const long statuses[] = { 409, 503 };
+    size_t i;
+
+    for (i = 0; i < sizeof statuses / sizeof statuses[0]; i++) {
+        set_now(EJWT_FX_NOW);
+        ehem_transport *fake = fake_transport_new();
+        assert_non_null(fake);
+        push_login(fake, "trcl");
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+            "{\"crt\":\"x\",\"genuine\":\"g\"}"), 0);
+        assert_int_equal(fake_transport_push_response(fake, EHEM_OK,
+            statuses[i], "{\"error\":\"refused\"}"), 0);
+
+        ehem_ctx *ctx = logged_in_ctx(fake);
+        ehem_cert_install_info *info = NULL;
+        assert_int_equal(ehem_tls_recover(ctx, NULL, &info), EHEM_ERR_DEVICE);
+        assert_null(info);
+        assert_int_equal(ehem_last_error(ctx)->http_status, statuses[i]);
+        /* login(0,1) + attestation(2) + register(3) — no config import. */
+        assert_int_equal((int)fake_transport_request_count(fake), 4);
+        assert_string_equal(fake_transport_request(fake, 3)->path,
+                            EHEM_DEFAULT_REGISTER_URL);
+
+        ehem_ctx_destroy(ctx);
+        fake_transport_free(fake);
+    }
+}
+
+/* verifies: REQ-SYS-013 (rev 2) — on an http:// context (the state a device
+ * needing recovery is in) all three requests are sent: no TLS-only pre-check
+ * (REQ-NET-007) refuses the attestation or the config import. */
+static void test_tls_recover_over_http(void **state)
+{
+    (void)state;
+    ehem_options opts;
+    ehem_ctx *ctx = NULL;
+
+    set_now(EJWT_FX_NOW);
+    ehem_transport *fake = fake_transport_new();
+    assert_non_null(fake);
+    ehem_options_init(&opts);
+    opts.transport = fake;
+    assert_int_equal(ehem_ctx_create("http://192.168.7.1", &opts, &ctx), EHEM_OK);
+    assert_int_equal(ehem_login(ctx, EJWT_FX_PASSPHRASE), EHEM_OK);
+    push_login(fake, "trhttp");
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"crt\":\"x\",\"genuine\":\"g\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"emp\":\"AAA\",\"key\":\"K.C\",\"crt\":\"Q1JU\"}"), 0);
+    assert_int_equal(fake_transport_push_response(fake, EHEM_OK, 200,
+        "{\"updated\":true,\"reboot_required\":true}"), 0);
+
+    ehem_cert_install_info *info = NULL;
+    assert_int_equal(ehem_tls_recover(ctx, NULL, &info), EHEM_OK);
+    assert_non_null(info);
+    assert_true(info->updated);
+    assert_true(info->reboot_required);
+    ehem_cert_install_free(info);
+    assert_int_equal((int)fake_transport_request_count(fake), 5);
+    assert_string_equal(fake_transport_request(fake, 2)->path,
+                        "/api/system/config/attestation");
+    assert_string_equal(fake_transport_request(fake, 3)->path,
+                        EHEM_DEFAULT_REGISTER_URL);
+    assert_string_equal(fake_transport_request(fake, 4)->path,
+                        "/api/system/config");
+
+    ehem_ctx_destroy(ctx);
+    fake_transport_free(fake);
+}
+
 static void test_free_null_safe(void **state)
 {
     (void)state;
@@ -2017,6 +2158,10 @@ int main(void)
         cmocka_unit_test(test_tls_recover_full),
         cmocka_unit_test(test_tls_recover_custom_url),
         cmocka_unit_test(test_tls_recover_no_bundle),
+        cmocka_unit_test(test_tls_recover_attestation_409_state),
+        cmocka_unit_test(test_tls_recover_import_empty_400_500),
+        cmocka_unit_test(test_tls_recover_cloud_409_503_device),
+        cmocka_unit_test(test_tls_recover_over_http),
         cmocka_unit_test(test_free_null_safe),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
