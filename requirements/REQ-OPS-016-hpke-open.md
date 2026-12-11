@@ -3,7 +3,7 @@ id: REQ-OPS-016
 title: Binding for /api/crypto/hpke/open — RFC 9180 Base-mode open with an HPKE-mode key
 status: implemented
 priority: must
-revision: 2   # 2026-11-27 (STEP-M14-230 done): approved → implemented — 10 of 12 criteria ticked (d47a1f5: ehem_hpke_open, the plaintext on the secret path, the suite echoed; test_hpke.c, test_hpke_live on the virtual HEM incl. all 3 x 3 KDF / AEAD suites and the wrong-aad 406). Open: the COVERAGE row (STEP-M14-270) and the physical cases (STEP-M14-310). Rev 1: 
+revision: 3   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 2: 2026-11-27 (STEP-M14-230 done): approved → implemented — 10 of 12 criteria ticked (d47a1f5: ehem_hpke_open, the plaintext on the secret path, the suite echoed; test_hpke.c, test_hpke_live on the virtual HEM incl. all 3 x 3 KDF / AEAD suites and the wrong-aad 406). Open: the COVERAGE row (STEP-M14-270) and the physical cases (STEP-M14-310). Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D23 — the `ehem_hpke_params` struct shared with seal, open refuses pubkey / kem, the 403 detail naming both causes, a two-value scope set with ext_kid, kid == ext_kid → EHEM_ERR_ARG; decision D4 — scope sets; decision D19 — plaintext-bearing response buffers wiped; decision D8 — deterministic device rejections pre-validated; decision D2 — device-request status mapping); ARCHITECTURE.md §11 M14 phase 4 ("HPKE seal / open"); OAS 1.3.1 263-268 and 286 (scope arrays; `keymgmt:use:<kid>` as sent), 396 (new routes), 7347-7372 (suite table, defaults, raw `info`, ct = msg + 16 — the table `hpke/open` refers to), 7488-7588 (`POST /api/crypto/hpke/open`: keys 7500-7505, access 7507-7508, check order 7510-7517, plaintext wiped 7523-7524, statuses 7553-7588), 11275-11277 (the `HPKE` flag: usable only by `hpke/open` and the attestation PoP), 12541-12557 (names and ids), 12624-12638 (`CryptoHpkeSuiteFields`), 12655-12701 (`CryptoHpkeOpenRequest`, `CryptoHpkeOpenReply`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:4273-4291 (`hpke_status`), :4294-4344 (`hpke_kid`, `hpke_b64`), :4538-4646 (`api_post_crypto_hpke_open`; enc ≤ `HPKE_ENC_MAX`, ct ≤ 2048 + 16 at :4604-4610), Firmware/src/hem_hpke.c:716-748 (`hpke_load` / `hpke_load_pair`: private keys with the HPKE flag), :816-848 (`HEM_HPKE_Open`), Firmware/src/hem_hpke.h:39-42 and :67 (pt = ct − 16, wiped on failure) at tag 1.3.1; the M14 PQC study 2026-11-26 (items hpke-open, hpke-seal, hpke-key-mode-classifier, multi-scope-token, crypto-ref-pqc-hpke; design questions 6, 8, 11, 12)
 depends_on: ["REQ-OPS-015", "REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-014", "REQ-KEY-005", "REQ-API-005", "REQ-API-013", "REQ-API-014", "REQ-NET-007"]
 supersedes: null
@@ -212,5 +212,17 @@ run locally (decision D8).
 - [x] Recorded in docs/FW-1.3.1-DIFFERENCES.md: whether the virtual HEM
       serves the route as the OAS describes. — 2026-11-27 (STEP-M14-230): the four HPKE rows (open: as the OAS,
       the type checked before the flag) and the run section.
-- [ ] Physical validation (STEP-M14-310): the CURVE25519 and X-Wing open
+- [x] Physical validation (STEP-M14-310): the CURVE25519 and X-Wing open
       cases and the wrong-`aad` 406 repeat on the physical 1.3.1 device.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): the physical 1.3.1-release PPA, deps-openssl -V log:
+      'open CURVE25519 (default suite) -> EHEM_OK', 'open X-Wing pair (default
+      suite) -> EHEM_OK' (plaintext and suite asserted), 'device open of a
+      local DHKEM-X25519 seal ... -> EHEM_OK', 'device open of a local X-Wing
+      seal (pkR 1216 B from ehem_key_get) -> EHEM_OK'. Also 'open with another
+      aad -> EHEM_ERR_DEVICE, http 406' (the authentication detail asserted).
+      The info, aead and ct-byte cases and the MLKEM768 enc byte also gave
+      406, and the restored ct gave OK. test_hpke_live was green on all three
+      builds.

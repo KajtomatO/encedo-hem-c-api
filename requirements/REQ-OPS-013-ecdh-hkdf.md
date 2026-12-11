@@ -3,7 +3,7 @@ id: REQ-OPS-013
 title: ECDH with HKDF derivations (hkdf_args) — ehem_ecdh_hkdf
 status: implemented
 priority: must
-revision: 2   # 2026-11-27 (STEP-M14-170 done): approved → implemented — 7 of 8 criteria ticked (f2819a5: ehem_ecdh_hkdf with 1..8 hkdf_args, byte-equal to ref_hkdf for HKDF-SHA2-256 / -512 on the virtual HEM, symmetric SECP256R1 outputs, outputs zeroized on free); the physical criterion is carried by STEP-M14-310. Rev 1: 
+revision: 3   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 2: 2026-11-27 (STEP-M14-170 done): approved → implemented — 7 of 8 criteria ticked (f2819a5: ehem_ecdh_hkdf with 1..8 hkdf_args, byte-equal to ref_hkdf for HKDF-SHA2-256 / -512 on the virtual HEM, symmetric SECP256R1 outputs, outputs zeroized on free); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D15 — `ehem_ecdh` keeps raw / hashed output and rejects the HKDF-* algs, a new `ehem_ecdh_hkdf` over `hkdf_args` with 1..8 items {salt, info, len}; decision D3 — ECDH HKDF derivations are in the 2.0.0 scope; decision D8 — the reserved HKDF prefix `encedo-` of a decoded `hkdf_ctx` pre-validated; decision D2 — device-request status mapping); ARCHITECTURE.md §11 M14 phase 4 and the decomposition decisions ("ECDH HKDF derivations"); OAS 1.3.1 385-387 (reserved prefix), 439-441 (`hkdf_args` among the 1.3.1 changes), 6575-6737 (`POST /api/crypto/ecdh`: HKDF over Z, `hkdf_args` needs an `HKDF-*` `alg` and never returns Z 6597-6599, field check order 6628-6635, examples 6649-6668, statuses 6685-6715), 12250-12274 (`CryptoEcdhHkdfArgsItem`), 12276-12346 (`CryptoEcdhRequest`: the HKDF algs and "no internal label" 12295-12312, `hkdf_args` 12336-12346), 12348-12362 (`CryptoEcdhReply` `hkdf`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:2557-2986 (`api_post_crypto_ecdh`; HKDF algs :2688-2700, `hkdf_args` validation :2788-2840, one ECDH then one `wc_HKDF` per item :2842-2911, statuses `crypto_ecdh_status` :145-167), Firmware/src/crypto.c:3211-3259 (the single-HKDF path, the same `wc_HKDF` call) and Firmware/src/crypto.h:33-35 (`CRYPTO_HKDF_SALT_MAX_LENGTH` / `CRYPTO_HKDF_CTX_MAX_LENGTH` 128, `CRYPTO_ECDH_HKDF_ARGS_MAX` 8) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items ecdh-hkdf, hkdf-reserved-and-silent-ignores, crypto-ref-gains; design question 11; SDK src/json.h:93-111 — no array builder yet)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-OPS-004", "REQ-API-013", "REQ-API-014"]
 supersedes: null
@@ -214,5 +214,14 @@ locally; the reserved prefix protects the device's own HKDF labels.
       items (info "encedo" + default 48 B, salt + 16 B, `len` 128) equal
       in both directions; the unknown `ext_kid` → NOT_FOUND / 404; the
       keys deleted in the teardown (residue a read-only list at 18:38Z: the module's two system records, no EHEMTEST key).
-- [ ] Physical validation (STEP-M14-310): the X25519 cross-check repeats
+- [x] Physical validation (STEP-M14-310): the X25519 cross-check repeats
       on the physical 1.3.1 device.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): Physical 1.3.1 PPA, test_ecdh_live
+      test_hkdf_x25519_local_crosscheck (#73), on a plain ECDH key.
+      ehem_ecdh_hkdf HKDF-SHA2-256 with two items (32 B and 64 B) equals local
+      HKDF over the locally computed X25519 Z. HKDF-SHA2-512 with the default
+      64 B equals local HKDF over Z (OpenSSL). P-256 HKDF-SHA2-384 with three
+      items (48/16/128 B) is symmetric.

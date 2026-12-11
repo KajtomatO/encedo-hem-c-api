@@ -3,7 +3,7 @@ id: REQ-OPS-003
 title: Binding for /api/crypto/exdsa/verify — ECDSA and EdDSA signature verification by KID
 status: implemented
 priority: must
-revision: 3   # 2026-11-27 (STEP-M14-050 done): needs-reverify → implemented — its steps 040 and 050 are done (ce25fd8 adds the raw r||s input and the ECDSA live legs; a DER signature → the device's 400 → EHEM_ERR_ARG); the physical criterion is carried by STEP-M14-310. Rev 2: 2026-11-26 (M14): MEANING CHANGE — the result is read from the reply's `verified` field (true → EHEM_OK, false → EHEM_ERR_VERIFY_FAILED, any other reply → EHEM_ERR_PROTOCOL: fail closed) instead of "empty-body 200 = valid, 406 = invalid"; ECDSA input is raw r‖s of exactly 2 × the curve size (decision D6); the alg vocabulary gains the prehashed `ECDSA`; device statuses per REQ-API-013 (400 → EHEM_ERR_ARG, 404 → EHEM_ERR_NOT_FOUND, 409 → EHEM_ERR_STATE; no 406 on this endpoint); the 1.2.2 criteria move to History; verified → needs-reverify until STEP-M14-040 (verified field) and STEP-M14-050 (raw r‖s) are done
+revision: 4   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 3: 2026-11-27 (STEP-M14-050 done): needs-reverify → implemented — its steps 040 and 050 are done (ce25fd8 adds the raw r||s input and the ECDSA live legs; a DER signature → the device's 400 → EHEM_ERR_ARG); the physical criterion is carried by STEP-M14-310. Rev 2: 2026-11-26 (M14): MEANING CHANGE — the result is read from the reply's `verified` field (true → EHEM_OK, false → EHEM_ERR_VERIFY_FAILED, any other reply → EHEM_ERR_PROTOCOL: fail closed) instead of "empty-body 200 = valid, 406 = invalid"; ECDSA input is raw r‖s of exactly 2 × the curve size (decision D6); the alg vocabulary gains the prehashed `ECDSA`; device statuses per REQ-API-013 (400 → EHEM_ERR_ARG, 404 → EHEM_ERR_NOT_FOUND, 409 → EHEM_ERR_STATE; no 406 on this endpoint); the 1.2.2 criteria move to History; verified → needs-reverify until STEP-M14-040 (verified field) and STEP-M14-050 (raw r‖s) are done
 source: ARCHITECTURE.md §6, §11 (M6); encedo-hem-api-doc crypto/exdsa-verify.md; encedo_firmware api_crypto.c api_post_crypto_exdsa_verify + crypto.c CRYPTO_SignVerify (fw v1.2.2); HEM-SDK-7 (verify), HEM-OP-1 (single-part); approved 2026-07-17; rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D2 (EHEM_ERR_VERIFY_FAILED for a verification that ran and said "not valid"; the device status mapping of REQ-API-013), D6 (raw r‖s everywhere) and D14 (EHEM_SIGN_ALG_ECDSA, shared with sign) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 2 (verify calls read `verified`); OAS 1.3.1 339 (verify endpoints answer 200 with `"verified": false`), 434-436 (status clean-up; raw r‖s), 5864-5986 (`POST /api/crypto/exdsa/verify`: always 200 for a valid request 5870-5874, access 5876-5883, field check order 5905-5907, statuses 5930-5967, 500 not produced by the verification 5979-5982), 11955-12021 (`CryptoExdsaVerifyRequest` — the key may be an imported public key 11966-11969, `ECDSA` digest 11975-11976, `sign` ≤ 148 B and ECDSA exactly 2 × the curve size 11977-11985 — and `CryptoExdsaVerifyReply` 12013-12021) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:170 (`verify_reply`, "the SDK must check the field"), :879 (`api_post_crypto_exdsa_verify`; the verified / status split at :1048-1058) and :40-59 (`crypto_err_status`), Firmware/src/crypto.c:1988 (`CRYPTO_SignVerify`) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items exdsa-verify-result, ecdsa-raw-rs, sign-det-prehash, crypto-status-reform; design question 1; SDK src/proto_crypto.c:312-330 returns EHEM_OK for any 200 body — fail-open on 1.3.1); baseline run 2026-11-26 on the virtual HEM (test_verify_live: a one-bit-flipped Ed25519 signature, a truncated message and a tampered P-256 raw signature all come back 200 `{"verified":false}` and the SDK reports EHEM_OK — root cause 1)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-OPS-001", "REQ-API-003", "REQ-API-013"]
 supersedes: null
@@ -191,9 +191,18 @@ history).
       Ed25519 key deleted, then its signature verified by the same kid →
       `EHEM_ERR_NOT_FOUND` http 404 (`/api/crypto/exdsa/verify: HTTP 404
       (not found)`).
-- [ ] Physical validation (STEP-M14-310): the Ed25519 and P-256 verify
+- [x] Physical validation (STEP-M14-310): the Ed25519 and P-256 verify
       round trips and the flipped-bit `EHEM_ERR_VERIFY_FAILED` repeat on the
       physical 1.3.1 device.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): Physical 1.3.1 PPA, test_verify_live (#72). Ed25519 own
+      signature: EHEM_OK, http 0. One flipped bit: EHEM_ERR_VERIFY_FAILED,
+      http 200 ('signature not valid'); the truncated message and the 63-byte
+      signature also give VERIFY_FAILED. P-256 own signature: EHEM_OK. P-256
+      one flipped bit: EHEM_ERR_VERIFY_FAILED, http 200. P-256 prehash and
+      full-message verifies also give EHEM_OK.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):** *(ticked when moved here: the rev-1
 `verified` status rests on STEP-M6-010 — tests/unit/test_verify.c, 5

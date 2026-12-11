@@ -3,7 +3,7 @@ id: REQ-OPS-005
 title: Bindings for /api/crypto/hmac/hash and /api/crypto/hmac/verify — MAC by KID
 status: implemented
 priority: must
-revision: 4   # 2026-11-27 (STEP-M14-100 done): needs-reverify → implemented — its steps 040 and 100 are done (c20a285: the SHA1-key leg → NOT_FOUND / 404 live); the strict mode-0 leg (L16) and the physical criterion are carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): MEANING CHANGE (verify half) — `ehem_hmac_verify` reads the reply's `verified` field (true → EHEM_OK, false → EHEM_ERR_VERIFY_FAILED, any other reply → EHEM_ERR_PROTOCOL) instead of "empty-body 200 = match, 406 = mismatch"; mode-0 verify of a missing or non-HMAC symmetric key is 404 → EHEM_ERR_NOT_FOUND; device statuses per REQ-API-013, with hmac/hash keeping its all-failures-406 rule. Hash half record only: the raw-ECDH-secret HMAC key is re-confirmed on 1.3.1, `alg` is validated in mode 0, SHA1 / AES keys are refused, Ed25519 + ECDH works. The 1.2.2 live records move to History; verified → needs-reverify until STEP-M14-040 is done
+revision: 5   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criteria ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 4: 2026-11-27 (STEP-M14-100 done): needs-reverify → implemented — its steps 040 and 100 are done (c20a285: the SHA1-key leg → NOT_FOUND / 404 live); the strict mode-0 leg (L16) and the physical criterion are carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): MEANING CHANGE (verify half) — `ehem_hmac_verify` reads the reply's `verified` field (true → EHEM_OK, false → EHEM_ERR_VERIFY_FAILED, any other reply → EHEM_ERR_PROTOCOL) instead of "empty-body 200 = match, 406 = mismatch"; mode-0 verify of a missing or non-HMAC symmetric key is 404 → EHEM_ERR_NOT_FOUND; device statuses per REQ-API-013, with hmac/hash keeping its all-failures-406 rule. Hash half record only: the raw-ECDH-secret HMAC key is re-confirmed on 1.3.1, `alg` is validated in mode 0, SHA1 / AES keys are refused, Ed25519 + ECDH works. The 1.2.2 live records move to History; verified → needs-reverify until STEP-M14-040 is done
 source: ARCHITECTURE.md §6, §11 (M6); encedo-hem-api-doc crypto/hmac-hash.md, crypto/hmac-verify.md; encedo_firmware api_crypto.c api_post_crypto_hmac_hash/_verify + crypto.c CRYPTO_Hash/CRYPTO_HashVerify (fw v1.2.2); HEM-SDK-7 (HMAC), HEM-OP-1; approved 2026-07-17; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D2 of the M14 decomposition (EHEM_ERR_VERIFY_FAILED; the device status mapping of REQ-API-013); ARCHITECTURE.md §11 M14 phase 2 (verify calls read `verified`); OAS 1.3.1 339 (verify endpoints answer 200 with `"verified": false`), 434-435 (status clean-up), 5295-5436 (`POST /api/crypto/hmac/hash`: key modes 5306-5317, access 5319-5326, all failures 406 5348-5351, statuses 5387-5431), 5437-5571 (`POST /api/crypto/hmac/verify`: always 200 for a valid request 5443-5447, status mapping 5491-5494, statuses 5515-5566), 11681-11692 (`CryptoHmacAlg`), 11724-11806 (`CryptoHmacHashRequest` — SHA1 and AES keys refused 11733-11736 — `CryptoHmacHashReply`, `CryptoHmacVerifyRequest` — `mac` ≤ 68 B 11781-11788 — and `CryptoHmacVerifyReply` 11796-11806) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:175 (`api_post_crypto_hmac_hash`), :421 (`api_post_crypto_hmac_verify`; 404 / 500 / `verify_reply` at :628-645) and :170 (`verify_reply`), Firmware/src/crypto.c:1205 (`CRYPTO_Hash`; modes 1/2 key the HMAC with the raw ECDH secret, :1272-1294) and :1388 (`CRYPTO_HashVerify`) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items hmac-verify-result, hmac-hash, crypto-status-reform; design questions 1 and 20; SDK src/proto_crypto.c:643-659 returns EHEM_OK for any 200 body — fail-open on 1.3.1); baseline run 2026-11-26 on the virtual HEM (test_hmac_live: a tampered MAC comes back 200 `{"verified":false}` and the SDK reports EHEM_OK — root cause 1; finding N10: the derived-mode HMAC still keys on the raw ECDH secret)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-OPS-004", "REQ-API-003", "REQ-API-013"]
 supersedes: null
@@ -161,7 +161,7 @@ The 1.2.2 records stay below (fw 1.2.2, history).
       flipped bit `EHEM_ERR_VERIFY_FAILED` http 200 "MAC does not match",
       the intact MAC with `alg` SHA2-256 `EHEM_OK`) and
       `test_direct_sha3_family_length` (48 B, `EHEM_OK`); tracked cleanup.
-- [ ] Live mode-0 refusals: `ehem_hmac_verify` against an `EHEMTEST`
+- [x] Live mode-0 refusals: `ehem_hmac_verify` against an `EHEMTEST`
       AES256 key → `EHEM_ERR_NOT_FOUND` (http_status 404) and against an
       `EHEMTEST` ED25519 key → `EHEM_ERR_VERIFY_FAILED`; `ehem_hmac` with an
       unknown kid → `EHEM_ERR_DEVICE` (http_status 406); `ehem_hmac` on an
@@ -185,6 +185,18 @@ The 1.2.2 records stay below (fw 1.2.2, history).
       5491-5494, 11733-11736), alone under the hem.lock 10:20-10:21Z and in
       the full run; the differences log row. Still open: the ED25519 leg,
       for STEP-M14-310.)*
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): Physical 1.3.1 PPA, test_hmac_live (#74), settling L16.
+      Verify in mode 0 on an EHEMTEST ED25519 key gives
+      EHEM_ERR_VERIFY_FAILED, http 200 ('MAC does not match'), the OAS
+      verified:false outcome; the virtual HEM's 404 differs. AES256 key:
+      verify gives NOT_FOUND/404, hash gives DEVICE/406. Just-deleted kid:
+      hash gives DEVICE/406, verify gives NOT_FOUND/404. SHA1 seed: hash gives
+      DEVICE/406, verify gives NOT_FOUND/404. Caveat: the test accepts
+      NOT_FOUND/404 as well, so the strict leg is shown by the printed
+      outcome.
 - [x] Live derived mode: the device MAC in the derived flow (pubkey mode,
       `SHA2-256`, an `EHEMTEST` CURVE25519 key and a local X25519 peer)
       byte-matches a local HMAC-SHA256 keyed with the raw ECDH secret, and
@@ -196,9 +208,18 @@ The 1.2.2 records stay below (fw 1.2.2, history).
       raw-secret HMAC-SHA256; the derived verify `EHEM_OK` (now a real
       `{"verified": true}`, not "any 200"), and with one flipped bit
       `EHEM_ERR_VERIFY_FAILED` http 200.
-- [ ] Physical validation (STEP-M14-310): the direct round trip with the
+- [x] Physical validation (STEP-M14-310): the direct round trip with the
       flipped-bit `EHEM_ERR_VERIFY_FAILED` and the derived-mode cross-check
       repeat on the physical 1.3.1 device.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): Physical 1.3.1 PPA, test_hmac_live (#74). SHA2-256 own
+      MAC: EHEM_OK, http 0. One flipped MAC bit: EHEM_ERR_VERIFY_FAILED, http
+      200. test_derived_hkdf_conflict_probe: the derived-mode device MAC
+      byte-equals a local HMAC-SHA256 keyed with the raw X25519 secret (no
+      HKDF). The derived verify gives EHEM_OK, and a flipped bit gives
+      VERIFY_FAILED, http 200.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):** *(the unit criterion is ticked when
 moved here: the rev-2 `verified` status rests on STEP-M6-030 —

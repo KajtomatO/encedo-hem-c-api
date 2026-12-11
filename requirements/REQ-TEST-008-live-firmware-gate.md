@@ -3,7 +3,7 @@ id: REQ-TEST-008
 title: The live suite refuses a target whose firmware is not 1.3.x
 status: implemented
 priority: must
-revision: 3   # 2026-11-27 (STEP-M14-010 done): status approved → implemented (the gate and test_live_gate.c in 181b17c); verified once the physical-validation criterion closes at STEP-M14-310. Rev 2:2026-11-27 (STEP-M14-010): record only — "the rule" bullet names the probe's context as ehem_test_ctx()'s options with the SDK's automatic check-in recovery off; that follows from "the gate's one unauthenticated, read-only version request is the only request such a run sends" and "TLS failure → exit 1" (an expired device certificate would otherwise start a check-in, whose last leg is a mutating device POST — found in review); obligations, criteria and status unchanged
+revision: 4   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 3: 2026-11-27 (STEP-M14-010 done): status approved → implemented (the gate and test_live_gate.c in 181b17c); verified once the physical-validation criterion closes at STEP-M14-310. Rev 2:2026-11-27 (STEP-M14-010): record only — "the rule" bullet names the probe's context as ehem_test_ctx()'s options with the SDK's automatic check-in recovery off; that follows from "the gate's one unauthenticated, read-only version request is the only request such a run sends" and "TLS failure → exit 1" (an expired device certificate would otherwise start a check-in, whose last leg is a mutating device POST — found in review); obligations, criteria and status unchanged
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D20 — a firmware gate in ehem_require_test_url over GET /api/system/version, fwv to read "… v1.3.<n>…", otherwise exit 1 with a clear message — not a skip —, override EHEM_TEST_ANY_FIRMWARE=1; the physical 1.2.2 unit is refused by the gate until phase 8; decision D1 — the SDK targets firmware 1.3.x only); ARCHITECTURE.md §11 M14 phase 1 (baseline and harness) and phase 8 (physical validation); OAS 1.3.1 1632-1634 (system/version: no token, no scope, plain HTTP allowed, any device state), 1666 (fwv "Encedo nGINE FW v1.3.1"), 14 (APP_NAME) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:288 (fwv = the firmware footer name) and Firmware/src/main.h:74-78 (APP_VERSION "1.3.1", APP_NAME "Encedo nGINE FW v" APP_VERSION) at tag 1.3.1; the M14 docs / harness study 2026-11-26 (harness item 2; tests/support/integration_env.h:207-240); baseline run 2026-11-26 (the virtual HEM reports "Encedo nGINE FW v1.3.1-sim")
 depends_on: ["REQ-TEST-002", "REQ-SYS-002"]
 supersedes: null
@@ -121,5 +121,18 @@ run red instead of green-with-skips (user decision D20).
       EHEM_TEST_ANY_FIRMWARE; the header comment and the comments at
       `ehem_test_fw_is_13x` / `ehem_test_require_firmware` /
       `ehem_require_test_url` — STEP-M14-010.)*
-- [ ] Physical validation (STEP-M14-310): after the upgrade the physical
+- [x] Physical validation (STEP-M14-310): after the upgrade the physical
       device passes the gate with its own fwv (recorded).
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): the second physical PPA (hwv 'PPA rev 2.2', the
+      official 1.3.1 release image, bootloader v2.0.2), v2.0.0-rc1 code: every
+      live binary logs '[firmware-gate] target firmware "Encedo nGINE FW
+      v1.3.1" (1.3.x) — OK'. That is 29/29 integration (static OpenSSL 3.5.9,
+      -V) and 5/5 disruptive, and the wolfSSL and OpenSSL 3.0.13 runs are
+      29/29 green. The gate exits 1 on any refusal, and EHEM_TEST_ANY_FIRMWARE
+      was not set (run-rel.sh unsets all EHEM_* variables, and hem.env sets
+      none). The unit the user upgraded had already passed the gate on
+      2026-12-05 with 'Encedo nGINE FW v1.3.1-DIAG-DEBUG'. fwv recorded:
+      'Encedo nGINE FW v1.3.1'.

@@ -3,7 +3,7 @@ id: REQ-SYS-016
 title: Binding for /api/system/defrag/check
 status: implemented
 priority: should
-revision: 2   # 2026-11-27 (STEP-M14-250 done): approved → implemented — 5 of 6 criteria ticked (615189a: ehem_system_defrag_check with the typed report, live on the virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 1: 
+revision: 3   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 2: 2026-11-27 (STEP-M14-250 done): approved → implemented — 5 of 6 criteria ticked (615189a: ehem_system_defrag_check with the typed report, live on the virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D17 — `ehem_system_defrag_check` returning a typed report; decision D2 — device status mapping, REQ-API-013); ARCHITECTURE.md §11 M14 phase 4 ("`defrag/check` / `start`"); OAS 1.3.1 340-341 and 357 (2xx task codes; 503 also for `defrag/check` / `start` when the reclaim buffers cannot be allocated), 397 (new route), 524-530 (DEV-521: broken key-chain ranges reported by `defrag/check`, removed only by `defrag/start`), 3946-4014 (`GET /api/system/defrag/check`: dry run, nothing written 3952-3955, broken ranges 3957-3966, builds / no FLS check 3968, check order 3970-3973, ~144 KB of heap and the key-storage lock 3975-3976, example 3987-3998, 409 4006-4007, 503 4013-4014), 11169-11216 (`SystemOpsDefragReport`: members and order, required list 11172) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:3254-3278 (`__defrag_access`: 409 busy → 409 not initialised → 401 → 403 exact `system:config`), :3280-3304 (`__defrag_report_json`: the eleven members), :3307-3335 (`api_get_system_defrag_check`: −101 → 503, −100 → 409, other errors → 500) at tag 1.3.1; the M14 system study 2026-11-26 (item defrag-check) and the cross-cutting study (item empty-2xx-helper); baseline run 2026-11-26 on the virtual HEM, finding N8 (the deleted-record counter is high and rising — 316 at the selftest, 368 by a later rerun, about 50 per suite run — with freeslots 510; repeated suite runs may eventually need a reclaim)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-005", "REQ-API-013"]
 supersedes: null
@@ -149,5 +149,14 @@ the check (:3307-3335).
       test accepts −1) and after the second reclaim (`deleted` 1); a 404
       would exit 77 (CTest "Skipped"), not pass; the route is served as
       the OAS says — the rows in docs/FW-1.3.1-DIFFERENCES.md.
-- [ ] Physical validation (STEP-M14-310): the same live test on the
+- [x] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): physical PPA rev 2.2 on 'Encedo nGINE FW v1.3.1'
+      (bootloader v2.0.2): test_defrag_live passed on wolfSSL, OpenSSL 3.0.13
+      and the static OpenSSL 3.5.9 build. The -V log shows the 1.3.1 branch
+      ('broken / broken_size required'), a report with invalid=0,
+      reclaimable=true, broken=0, broken_size=0 and reserved=idle, and a
+      second dry-run report with unchanged counters.

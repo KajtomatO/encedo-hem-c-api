@@ -3,7 +3,7 @@ id: REQ-TEST-009
 title: Live tests assume no device identity beyond what the target reports
 status: implemented
 priority: must
-revision: 3   # 2026-11-27 (STEP-M14-010 done): status approved → implemented (181b17c); the test_config_live criterion closes with STEP-M14-080, the physical one at STEP-M14-310. Rev 2:2026-11-27 (STEP-M14-010): record only — the host-name bullet's reason corrected: the virtual HEM's front end need not carry the module's configured name (on the 2026-11-26 module it does: the configured host name equals the URL host, docs/FW-1.3.1-DIFFERENCES.md); the rule (the expected name never derived from EHEM_TEST_URL), the criteria and the status unchanged
+revision: 4   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 3: 2026-11-27 (STEP-M14-010 done): status approved → implemented (181b17c); the test_config_live criterion closes with STEP-M14-080, the physical one at STEP-M14-310. Rev 2:2026-11-27 (STEP-M14-010): record only — the host-name bullet's reason corrected: the virtual HEM's front end need not carry the module's configured name (on the 2026-11-26 module it does: the configured host name equals the URL host, docs/FW-1.3.1-DIFFERENCES.md); the rule (the expected name never derived from EHEM_TEST_URL), the criteria and the status unchanged
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D20 — optional EHEM_TEST_HOSTNAME, no device-identity pins: hostname, key inventory, build); ARCHITECTURE.md §11 M14 phase 1 ("the my.ence.do host name pins leave the tests"); OAS 1.3.1 42 (factory host names: PPA my.ence.do, EPA _unknown_.cloud.ence.do), 1565-1568 (status hostname depends on the Host header), 1644-1647 (bootloader fields only with a matching footer Publisher; release CIDs only on release builds), 1935-1949 (newcrt is matched to the host name by SAN DNS, or CN when there is no SAN DNS; a wildcard only as the whole left-most label), 437 and 2062-2063 (devid removed in 1.3.0) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); the M14 docs / harness study 2026-11-26 (hostname_pins A–C; in the tree: tests/integration/test_config_live.c:50-56 (devid asserted, host name pinned to my.ence.do), tests/integration/test_checkin_live.c:45, :60 (leaf CN pinned to my.ence.do), test_keymgmt_live.c:44-46 (the protected TLS pair presumed), test_logger_live.c:9-10, :73-74 (PPA presumed), test_config_live.c:113-119 (the EPA 404 attestation branch), test_system_live.c:51 (`blv` asserted), test_auth_live.c:173-178 (the "~8%-fast RTC" ordering note)); baseline run 2026-11-26 (test_config_live failed on the hostname pin — the virtual HEM reports its own host name)
 depends_on: ["REQ-TEST-002", "REQ-TEST-003", "REQ-TEST-008"]
 supersedes: null
@@ -105,6 +105,20 @@ virtual HEM for exactly that reason (and on the removed `devid`). The
       attestation branch (read from the device; STEP-M14-260), the 1.2.2
       behaviour pins of the crypto / keymgmt / ext tests, the disruptive
       placements — the list in STEP-M14-010's evidence notes.)*
-- [ ] Physical validation (STEP-M14-310): the live suite runs on the
+- [x] Physical validation (STEP-M14-310): the live suite runs on the
       physical 1.3.1 device with no source edit, only environment
       variables.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): On the second physical PPA (fw 'Encedo nGINE FW
+      v1.3.1'), the v2.0.0-rc1 library and live tests ran unchanged. src/,
+      tests/integration and tests/disruptive equal the tag, and the only later
+      include change, f70573a's system.h, is comment-only. The unit was chosen
+      by environment variables only: EHEM_TEST_URL, EHEM_TEST_REPEAT=1,
+      EHEM_TEST_PASSPHRASE from hem.env and EHEM_ALLOW_DISRUPTIVE=1, with
+      EHEM_TEST_HOSTNAME and EHEM_TEST_KDF_ITERS unset. Results: integration
+      29/29 on wolfSSL (814 s), OpenSSL 3.0.13 (742 s) and static OpenSSL
+      3.5.9 (483 s; 98 cmocka cases OK, none skipped), and disruptive 5/5 (96
+      s). test_config_live ran its 'EHEM_TEST_HOSTNAME unset' branch, so no
+      host name was pinned.

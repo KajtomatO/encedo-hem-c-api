@@ -3,7 +3,7 @@ id: REQ-OPS-001
 title: Binding for /api/crypto/exdsa/sign — ECDSA and EdDSA signatures by KID
 status: implemented
 priority: must
-revision: 4   # 2026-11-29 (STEP-M14-287, record only): a dated note on the raw-curve criterion — MSYS2's wolfSSL 5.9.4 and the release prefix's 5.7.2 lack secp256k1 (no HAVE_ECC_KOBLITZ); the wolfSSL shim answers EHEM_ERR_UNSUPPORTED for a curve the build lacks and the unit test accepts that for secp256k1 only; no meaning change, status kept. Rev 3: 2026-11-27 (STEP-M14-050 done): needs-reverify → implemented — the unit, header and virtual-HEM criteria ticked (ce25fd8: raw r||s 64/96/132/64 verified locally, det:true only with the flag, two deterministic signatures byte-equal); the header criterion's examples clause reworded to what is proven (every ./dev ci leg + MinGW — no consumer gate builds the examples); the physical criterion is carried by STEP-M14-310. Rev 2: 2026-11-26 (M14): MEANING CHANGE — ECDSA signatures are raw r‖s of 64 / 96 / 132 / 64 bytes, never DER (user decision D6); `ehem_sign` gains `unsigned flags` before `out` with EHEM_SIGN_DETERMINISTIC → `det:true` and unknown bits → EHEM_ERR_ARG, and the alg vocabulary gains the prehashed `ECDSA` (decision D14, sign part); device statuses per REQ-API-013 (400 → EHEM_ERR_ARG, 404 → EHEM_ERR_NOT_FOUND, 406 → EHEM_ERR_DEVICE, 409 → EHEM_ERR_STATE) replace the "406 deliberately not NOT_FOUND" rule; the DER M4-gate record and the 1.x status criterion move to History; verified → needs-reverify until STEP-M14-050 is done
+revision: 5   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 4: 2026-11-29 (STEP-M14-287, record only): a dated note on the raw-curve criterion — MSYS2's wolfSSL 5.9.4 and the release prefix's 5.7.2 lack secp256k1 (no HAVE_ECC_KOBLITZ); the wolfSSL shim answers EHEM_ERR_UNSUPPORTED for a curve the build lacks and the unit test accepts that for secp256k1 only; no meaning change, status kept. Rev 3: 2026-11-27 (STEP-M14-050 done): needs-reverify → implemented — the unit, header and virtual-HEM criteria ticked (ce25fd8: raw r||s 64/96/132/64 verified locally, det:true only with the flag, two deterministic signatures byte-equal); the header criterion's examples clause reworded to what is proven (every ./dev ci leg + MinGW — no consumer gate builds the examples); the physical criterion is carried by STEP-M14-310. Rev 2: 2026-11-26 (M14): MEANING CHANGE — ECDSA signatures are raw r‖s of 64 / 96 / 132 / 64 bytes, never DER (user decision D6); `ehem_sign` gains `unsigned flags` before `out` with EHEM_SIGN_DETERMINISTIC → `det:true` and unknown bits → EHEM_ERR_ARG, and the alg vocabulary gains the prehashed `ECDSA` (decision D14, sign part); device statuses per REQ-API-013 (400 → EHEM_ERR_ARG, 404 → EHEM_ERR_NOT_FOUND, 406 → EHEM_ERR_DEVICE, 409 → EHEM_ERR_STATE) replace the "406 deliberately not NOT_FOUND" rule; the DER M4-gate record and the 1.x status criterion move to History; verified → needs-reverify until STEP-M14-050 is done
 source: ARCHITECTURE.md §6, §11 (M4), §12 risk 3; encedo-hem-api-doc crypto/exdsa-sign.md; encedo_firmware api_crypto.c api_post_crypto_exdsa_sign + crypto.c CRYPTO_Sign (fw v1.2.2); HEM-SDK-7 (sign), HEM-OP-1 (single-part); approved 2026-07-16; rev 2 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D6 (raw r‖s, `sig_len`) and D14 (sign `flags`, EHEM_SIGN_DETERMINISTIC, EHEM_SIGN_ALG_ECDSA) and D2 (device status mapping, REQ-API-013), ARCHITECTURE.md §11 M14 phases 2 and 4; OAS 1.3.1 436 and 439 (raw r‖s; deterministic / prehashed ECDSA among the 1.3.1 changes), 5735-5862 (`POST /api/crypto/exdsa/sign`: access 5748-5755, field check order 5777-5778, statuses 5816-5842), 11888-11953 (`CryptoExdsaSignRequest` — `msg` / ECDSA digest 11902-11910, `alg` 11911-11927, `ctx` 11928-11934, `det` 11936-11941 — and `CryptoExdsaSignReply` 11943-11953) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:809-816 (`det`) and :40-59 (`crypto_err_status`), Firmware/src/crypto.c:88-90 (`ECDSA`, digest 20..64) and :1811-1987 (`CRYPTO_Sign` with `det`) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (items ecdsa-raw-rs, sign-det-prehash, crypto-status-reform, crypto-scope-access; design questions 12-14); baseline run 2026-11-26 on the virtual HEM (test_sign_live: SHA256WithECDSA returns 64 bytes of raw r‖s, P-384 96 bytes; the keymgmt:get scope probe still gives 403)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-KEY-003", "REQ-KEY-006", "REQ-API-013"]
 supersedes: null
@@ -226,8 +226,20 @@ stay below (fw 1.2.2, history); the scope rule itself is unchanged (OAS
       — 2026-11-27 (STEP-M14-050), `v1.3.1-sim`, both builds:
       `test_sign_scope_probe` — `keymgmt:get` → SCOPE_DENIED (HTTP 403);
       get → sign on one `keymgmt:use:<kid>` token → OK (64 B).
-- [ ] Physical validation (STEP-M14-310): the four ECDSA curves and
+- [x] Physical validation (STEP-M14-310): the four ECDSA curves and
       Ed25519 sign and verify locally on the physical 1.3.1 device.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): STEP-M14-310, physical PPA rev 2.2, fw 1.3.1 release
+      image, static OpenSSL 3.5.9 build (also green on wolfSSL and OpenSSL
+      3.0.13): test_sign_live test_sign_ecdsa_raw_verifies_locally.
+      SECP256R1/384R1/521R1/256K1 (mode ExDSA) give 64/96/132/64-byte raw
+      r||s, each verified locally against the 33/49/67/33-byte compressed
+      pubkey, and a shortened message does not verify. The same holds for the
+      three NIST-P curves in mode ECDH,ExDSA.
+      test_sign_ed25519_verifies_locally: a 64-byte signature verified
+      locally, and a truncated message does not verify.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Pre-validation failures (`kid` malformed, empty msg, msg > 2048,

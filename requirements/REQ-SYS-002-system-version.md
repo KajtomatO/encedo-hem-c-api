@@ -3,7 +3,7 @@ id: REQ-SYS-002
 title: Binding for GET /api/system/version
 status: implemented
 priority: must
-revision: 4   # 2026-11-27 (STEP-M14-080 done): needs-reverify → implemented — the unit and virtual-HEM criteria ticked (5008dc6); the physical criterion is carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): criteria change — the struct gains the optional release CIDs `fwc` and `blc` (blc in the conditional bootloader group) and the parsed `int fw_major, fw_minor, fw_patch` (-1 when `fwv` does not parse; decisions D5 / D17); `fwk` / `fws`, required in the OAS, stay optional in the SDK; the `fwk` / `hwv` documentation is corrected; the live test's unconditional `blv` assert goes; the fw 1.2.2 live record moves to History; verified → needs-reverify until STEP-M14-080 is done. Normative statement unchanged
+revision: 5   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 4: 2026-11-27 (STEP-M14-080 done): needs-reverify → implemented — the unit and virtual-HEM criteria ticked (5008dc6); the physical criterion is carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): criteria change — the struct gains the optional release CIDs `fwc` and `blc` (blc in the conditional bootloader group) and the parsed `int fw_major, fw_minor, fw_patch` (-1 when `fwv` does not parse; decisions D5 / D17); `fwk` / `fws`, required in the OAS, stay optional in the SDK; the `fwk` / `hwv` documentation is corrected; the live test's unconditional `blv` assert goes; the fw 1.2.2 live record moves to History; verified → needs-reverify until STEP-M14-080 is done. Normative statement unchanged
 source: encedo-hem-api-doc system/version.md (fetched 2026-07-15); ARCHITECTURE.md §11 M1; rev 2 = STEP-M9-015 blv relaxation (user decision 2026-08-06; fw api_system.c `if (bldr != NULL)` — the blv/blk/bls triple is conditional); rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D5 (ehem_version_info gains `int fw_major, fw_minor, fw_patch`, -1 when unparseable — the parse behind ehem_system_check_firmware, REQ-SYS-015) and D17 (ehem_version_info gains `fwc`, `blc`) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 1622-1690 (`GET /api/system/version`: access 1632-1634, the token only adds `sd_csd` / `sd_cid` on an initialised PPA 1635-1637, bootloader fields and release CIDs 1644-1647, `hwv` values 1649-1650, examples `ppa` 1662-1673 and `epa` 1674-1680), 10137-10189 (`SystemVersionReply`: required `hwv`, `fwv`, `fwk`, `fws` 10140; `fwv` 10145-10147; `fwk` = the footer X25519 `ApplicationPublicKey` 10148-10151; `fwc` 10156-10162; `blc` 10174-10177) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:252 (`api_get_system_version`), :288 (`fwv` = the footer name), :295-299 (`fwc` only with a footer CID), :316-320 (`blc`), Firmware/src/main.h:41, :69, :74-78 (`APP_NAME` "Encedo nGINE FW v" + "1.3.1" + "-DIAG" / "-DEBUG") at tag 1.3.1; the M14 system study 2026-11-26 (item version-cid-fields; SDK src/proto_system.c:181-229, include/ehem/system.h:76-95) and the cross-cutting study (item firmware-version-check); baseline run 2026-11-26 on the virtual HEM (`{hwv:"PPA rev 2.2", fwv:"Encedo nGINE FW v1.3.1-sim", blv:"Encedo Secure Bootloader v2.0.2", fwk, fws, blk, bls, uis}`, no `fwc` / `blc`)
 depends_on: ["REQ-API-001", "REQ-NET-001", "REQ-API-005"]
 supersedes: null
@@ -113,9 +113,19 @@ The normative statement is unchanged.
       v2.0.2 fwc=(absent) blc=(absent)` printed, no `blv` assert; the
       version row of docs/FW-1.3.1-DIFFERENCES.md records the missing
       CIDs.
-- [ ] Physical validation (STEP-M14-310): the same live test on the
+- [x] Physical validation (STEP-M14-310): the same live test on the
       physical device after its 1.3.1 upgrade; whether that release image
       reports `fwc` (and `blc`) is recorded here.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): On the physical PPA on the official 1.3.1 release
+      image, test_system_live passed on all three builds (parsed 1.3.1
+      asserted). Log: 'version: hwv=PPA rev 2.2 fwv=Encedo nGINE FW v1.3.1
+      (1.3.1) blv=Encedo Secure Bootloader v2.0.2 fwc=<CID> blc=<CID>'. The
+      release image reports both fwc and blc; the virtual HEM's -sim build
+      reported neither. test_attest_live's device block agrees (fw_cid and
+      bl_cid present).
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] RESOLVED (M1 gate, 2026-07-15): verified against the real dev-machine

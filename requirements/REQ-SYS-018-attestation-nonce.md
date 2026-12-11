@@ -3,7 +3,7 @@ id: REQ-SYS-018
 title: Attestation bound to a caller nonce (GET /attestation/{nonce})
 status: implemented
 priority: should
-revision: 2   # 2026-11-27 (STEP-M14-260 done): approved → implemented — every criterion but the physical one ticked (9ed8346: ehem_system_attestation_nonce, 32..64 B pre-validated, unpadded base64url in the path, the genuine prefix echo checked; test_attest.c / test_config_live with random 32- and 64-byte challenges on the virtual HEM, both backends); the physical criterion is carried by STEP-M14-310. Rev 1: 
+revision: 3   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 2: 2026-11-27 (STEP-M14-260 done): approved → implemented — every criterion but the physical one ticked (9ed8346: ehem_system_attestation_nonce, 32..64 B pre-validated, unpadded base64url in the path, the genuine prefix echo checked; test_attest.c / test_config_live with random 32- and 64-byte challenges on the virtual HEM, both backends); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D17 — new `ehem_system_attestation_nonce` with a 32..64-byte challenge, base64url in the path, the genuine prefix checked; decision D11 — GET attestation keeps the scope `system:config`; decision D8 — nonce / challenge lengths pre-validated; decision D3 — attestation verification helpers stay in BACKLOG.md; decision D2 — device status mapping, REQ-API-013); ARCHITECTURE.md §11 M14 phase 4 ("POST attestation and GET with a nonce"); OAS 1.3.1 252-257 (GET attestation needs any valid token), 398-400 (the `/<nonce>` segment is new; both builds), 2610-2612 (prefix route: anything after `/` is the nonce), 2891-2966 (`GET /api/system/config/attestation/{nonce}`: same handler, access and fields as the nonce-less GET, `genuine` = `<nonce>.<SKID>.<TS>.<SIG>` with SIG raw r‖s over SHA-256 of `<nonce>.<SKID>.<TS>` 2897-2903, provisioning refuses a nonce-bound token 2905-2907, the whole path remainder is the nonce 2909-2911, check order 2913-2914, 400 rules 2932-2937, 409 2944-2948, 500 tags 2952-2963), 8993-9006 (`SystemAttestationNonce`: unpadded base64url, 32..64 B, 43..86 chars, a length of 1 mod 4 invalid), 10735-10743 (`genuine` with a nonce) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:3558-3565 (PPA: the path nonce decoded, 32..64 B) and :3665 (`atecc608_attestation_token_ts_nonce`), :3719-3723 (EPA: the same) and :3750 (`epa_att_genuine` with the nonce) at tag 1.3.1; the M14 system study 2026-11-26 (item attestation-get-nonce; design question 7 — a separate function, the SDK checks the prefix echo; ehem_tls_recover keeps the nonce-less form)
 depends_on: ["REQ-SYS-011", "REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-005", "REQ-API-013"]
 supersedes: null
@@ -149,5 +149,13 @@ device would refuse with 400.
       there and the `crt` string identical. The rows: the 2026-11-27
       `GET /api/system/config/attestation/{nonce}` row (matches the OAS)
       and the STEP-M14-260 run.
-- [ ] Physical validation (STEP-M14-310): the same live test on the
+- [x] Physical validation (STEP-M14-310): the same live test on the
       physical PPA after its 1.3.1 upgrade (ATECC signer).
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): physical PPA on fw 1.3.1: test_attestation_nonce_live
+      passed. For 32 B and 64 B challenges, genuine had 4 segments with the
+      challenge prefix echoed (43 / 86 chars) and SIG 64 bytes. The SKID and
+      the crt material equal the nonce-less call's, so the PPA's ATECC signer
+      is used.

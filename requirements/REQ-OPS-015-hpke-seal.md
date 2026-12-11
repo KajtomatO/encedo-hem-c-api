@@ -3,7 +3,7 @@ id: REQ-OPS-015
 title: Binding for /api/crypto/hpke/seal — RFC 9180 Base-mode seal to a stored or an external recipient
 status: implemented
 priority: must
-revision: 3   # 2026-11-27 (STEP-M14-230 done): approved → implemented — 14 of 17 criteria ticked (d47a1f5: ehem_hpke_seal to a kid, a kid + ext_kid X-Wing pair or an external pubkey; the any-token posture for the pubkey seal; every pre-validation case local; test_hpke.c 11/11, test_hpke_ref.c 9/9 on RFC 9180 A.1 / A.2 / A.3 / A.6; test_hpke_live 8/8 on the virtual HEM, every KEM, both backends). Open: the COVERAGE row (STEP-M14-270); the live ED25519 key-pair 400 — the virtual HEM answers 403 (difference-log row) — and the physical round trips (STEP-M14-310). Rev 2: rationale only (lead reading L18, the two-cause 403 detail is a kid recipient's). Rev 2: 2026-11-28 (STEP-M14-230): rationale only — the two-cause 403 detail is a `kid` recipient's (lead reading L18); the meaning is unchanged
+revision: 4   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criteria ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 3: 2026-11-27 (STEP-M14-230 done): approved → implemented — 14 of 17 criteria ticked (d47a1f5: ehem_hpke_seal to a kid, a kid + ext_kid X-Wing pair or an external pubkey; the any-token posture for the pubkey seal; every pre-validation case local; test_hpke.c 11/11, test_hpke_ref.c 9/9 on RFC 9180 A.1 / A.2 / A.3 / A.6; test_hpke_live 8/8 on the virtual HEM, every KEM, both backends). Open: the COVERAGE row (STEP-M14-270); the live ED25519 key-pair 400 — the virtual HEM answers 403 (difference-log row) — and the physical round trips (STEP-M14-310). Rev 2: rationale only (lead reading L18, the two-cause 403 detail is a kid recipient's). Rev 2: 2026-11-28 (STEP-M14-230): rationale only — the two-cause 403 detail is a `kid` recipient's (lead reading L18); the meaning is unchanged
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D23 — one `ehem_hpke_params` struct with abi_size + `ehem_hpke_params_init` shared by seal and open, suite names as device strings with EHEM_HPKE_KEM_* / KDF_* / AEAD_* macros, outputs carrying the names and the IANA ids, seal to exactly one recipient (kid[+ext_kid] xor pubkey+kem), the 403 detail naming both causes, a two-value scope set with ext_kid, kid == ext_kid → EHEM_ERR_ARG; decision D11 — `hpke/seal` to a pubkey is an any-token endpoint; decision D4 — scope sets; decision D19 — the plaintext-bearing request wiped; decision D8 — deterministic device rejections pre-validated; decision D2 — device-request status mapping); ARCHITECTURE.md §11 M14 phase 4 ("HPKE seal / open"); OAS 1.3.1 252-257 (endpoints that need a valid token but no scope; `hpke/seal` to a `pubkey` refuses role M), 263-268 and 286 (scope arrays; `keymgmt:use:<kid>` as sent), 396 (new routes), 503 and 552 (role M refused for a pubkey recipient; DHKEM-X448 out of memory → 500), 4742-4760 (mode `HPKE` on create), 5016-5018 and 5036-5037 (an imported public key is sealed to without a flag; import refuses `HPKE`), 7333-7486 (`POST /api/crypto/hpke/seal`: Base mode single shot 7339-7345, suite table 7347-7368, `info` raw / `aad` / ct = msg + 16 7370-7372, recipient rules 7374-7386, check order 7390-7397, statuses 7450-7486), 12541-12557 (KEM / KDF / AEAD names and ids), 12559-12622 (`CryptoHpkeSealRequest`), 12624-12653 (`CryptoHpkeSuiteFields`, `CryptoHpkeSealReply`), 11275-11277 (the `HPKE` flag: no `ECDH` / `ExDSA`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:4273-4291 (`hpke_status`: −1/−3 → 400, −2 → 404, −4 → 500, −6 → 403 key pair without the HPKE flag, −100 → 409, default 406), :4294-4344 (`hpke_kid`, `hpke_b64`), :4401-4535 (`api_post_crypto_hpke_seal`: 409 → 401 → 418 → recipient checks, exactly one recipient, Npk with the NIST compressed alternative, the plaintext wiped after use), Firmware/src/hem_hpke.c:44-82 (suite tables and per-KEM defaults), :716-730 (`hpke_load`: a key pair needs the HPKE flag), :764-814 (`HEM_HPKE_Seal`), Firmware/src/hem_hpke.h:39-42 (`HPKE_TAG_SIZE` 16, `HPKE_ENC_MAX` / `HPKE_PK_MAX` 1568, `HPKE_INFO_MAX` 128), Firmware/src/crypto.h:26 (aad ≤ 256) and Firmware/src/api.h:284 (msg ≤ 2048) at tag 1.3.1; the M14 PQC study 2026-11-26 (items hpke-seal, hpke-key-mode-classifier, multi-scope-token, mldsa-verify-body-cap — the worst seal body is about 5.4 KB —, crypto-ref-pqc-hpke; design questions 5, 6, 7, 8, 11, 12)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-014", "REQ-OPS-010", "REQ-OPS-014", "REQ-KEY-005", "REQ-API-005", "REQ-API-012", "REQ-API-013", "REQ-API-014", "REQ-NET-007"]
 supersedes: null
@@ -366,7 +366,7 @@ the OpenSSL-backend build (decision D13, study design question 11).
       suites with info + aad, each suite's names / ids in the reply, each
       opened; msg 2048 + info 128 + aad 256 sealed and opened; msg 2049 →
       ARG / 0 locally).
-- [ ] Live: an `EHEMTEST` CURVE25519 key pair with the default mode
+- [x] Live: an `EHEMTEST` CURVE25519 key pair with the default mode
       (`ECDH`, no `HPKE` flag) as `kid` → `EHEM_ERR_SCOPE_DENIED`,
       http_status 403, the two-cause detail; an `EHEMTEST` ED25519 key →
       `EHEM_ERR_ARG`, http_status 400; an unknown `kid` →
@@ -379,6 +379,17 @@ the OpenSSL-backend build (decision D13, study design question 11).
       check the type first). An imported ED25519 public key and an AES256
       key → ARG / 400 there; the key-pair 400 is for the physical device
       (STEP-M14-310).
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): the physical 1.3.1-release PPA, deps-openssl -V log,
+      test_hpke_seal_refusals: 'seal to a CURVE25519 key pair without the HPKE
+      flag -> EHEM_ERR_SCOPE_DENIED, http 403' (the SEAL_403 two-cause detail
+      asserted by substring); 'seal to an ED25519 key pair -> EHEM_ERR_ARG,
+      http 400 (the OAS / firmware 1.3.1 order)' (SECP256K1 also 400); 'seal
+      to a deleted kid -> EHEM_ERR_NOT_FOUND, http 404'. The test was green on
+      all three builds. The printed 400 branch is on record only for the
+      deps-openssl run, because the other logs are summary-only.
 - [x] Live (`pubkey` recipient, backend-free): `pubkey` =
       `ehem_key_get(kid).pubkey` of the CURVE25519 and the SECP256R1
       `HPKE` keys (the P-256 one in its compressed 33-byte form) with the
@@ -410,6 +421,16 @@ the OpenSSL-backend build (decision D13, study design question 11).
       checked; the key-pair type check order — the sim's 403 differs from
       the OAS 400; the HPKE-flag 403, key rules, 406 cases and the pubkey
       token — as the OAS) and a run section.
-- [ ] Physical validation (STEP-M14-310): the CURVE25519, SECP256R1 and
+- [x] Physical validation (STEP-M14-310): the CURVE25519, SECP256R1 and
       X-Wing seal → open round trips and the no-`HPKE`-flag 403 repeat on
       the physical 1.3.1 device.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): the physical 1.3.1-release PPA: test_hpke_live
+      (test_hpke_every_kem, test_hpke_seal_refusals) green on all three
+      builds. -V log: seal/open 'SECP256R1 (default suite)', 'CURVE25519
+      (default suite)' and 'X-Wing pair (default suite)' -> EHEM_OK, with the
+      plaintext and suite asserted equal ('X-Wing: suite 647a-0001-0002, enc
+      1120 B'). Also 'seal to a CURVE25519 key pair without the HPKE flag ->
+      EHEM_ERR_SCOPE_DENIED, http 403'.

@@ -3,7 +3,7 @@ id: REQ-OPS-014
 title: Bindings for /api/crypto/pqc/xwing/encaps and /decaps — X-Wing on an ML-KEM-768 + X25519 key pair
 status: implemented
 priority: must
-revision: 2   # 2026-11-27 (STEP-M14-220 done): approved → implemented — 13 of 15 criteria ticked (da5cdfa: ehem_xwing_encaps / ehem_xwing_decaps on a two-KID scope set, live on the virtual HEM incl. the OpenSSL 3.5.9 external checks); the COVERAGE criterion is carried by STEP-M14-270, the physical one by STEP-M14-310. Rev 1: 
+revision: 3   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 2: 2026-11-27 (STEP-M14-220 done): approved → implemented — 13 of 15 criteria ticked (da5cdfa: ehem_xwing_encaps / ehem_xwing_decaps on a two-KID scope set, live on the virtual HEM incl. the OpenSSL 3.5.9 external checks); the COVERAGE criterion is carried by STEP-M14-270, the physical one by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D23 — X-Wing reuses ehem_mlkem_encaps_result / ehem_mlkem_secret with alg "X-Wing", X-Wing uses a two-value scope set (D4), kid == ext_kid → EHEM_ERR_ARG; decision D4 — scope sets in the token cache; decision D3 — X-Wing in the 2.0.0 scope, the X-Wing public-key assembly helper NOT (BACKLOG.md); decision D19 — secret-bearing buffers wiped; decision D2 — device-request status mapping); ARCHITECTURE.md §11 M14 phase 4 ("X-Wing encaps / decaps"); OAS 1.3.1 263-268 (scope arrays: 1..8 values, no duplicates), 286 (`keymgmt:use:<kid>` compared case-sensitively with the kid as sent), 395 (new routes), 4759-4760 and 11243-11244 (no X-Wing key type: an MLKEM768 + a CURVE25519 key), 5016-5018 (imported public keys usable for X-Wing encapsulation), 7171-7254 (`POST /api/crypto/pqc/xwing/encaps`: computation 7183-7188, keys 7190-7195, access 7197-7199, check order 7201-7205, statuses 7232-7254), 7256-7331 (`POST /api/crypto/pqc/xwing/decaps`: keys 7267-7270, implicit rejection 7272-7273, check order 7278-7281, statuses 7308-7331), 12493-12539 (`CryptoPqcXwingEncapsRequest` / `Reply`, `CryptoPqcXwingDecapsRequest` / `Reply`), 12439-12444 (shared secret 32 B) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:3962-3986 (`xwing_kids`: both scopes exact, built from the hex as sent, role M refused), :3989-4128 (`api_post_crypto_pqc_xwing_encaps`), :4131-4270 (`api_post_crypto_pqc_xwing_decaps`, `ct` exactly 1120 B), Firmware/src/crypto.c:3469-3530 (`xwing_mlkem_check`, `xwing_x25519_pub`, the SHA3-256 combiner `xwing_combine` with the label `\.//^\`), :3534-3598 (`CRYPTO_XWING_Encaps`), :3602-3637 (`CRYPTO_XWING_Decaps`) at tag 1.3.1; the M14 PQC study 2026-11-26 (items xwing-encaps, xwing-decaps, multi-scope-token, crypto-ref-pqc-hpke; design questions 3, 4, 11, 12, 14; SDK src/proto_auth.c:42-44 — the token cache keyed by one scope string today)
 depends_on: ["REQ-OPS-007", "REQ-AUTH-002", "REQ-AUTH-003", "REQ-AUTH-013", "REQ-AUTH-014", "REQ-API-013", "REQ-API-014", "REQ-NET-007"]
 supersedes: null
@@ -250,5 +250,14 @@ OpenSSL-backend build and report `CRYPTO_REF_UNSUPPORTED` elsewhere
       statuses above).
       — 2026-11-27 (STEP-M14-220): the X-Wing row — both routes and the
       scope array as the OAS; 403 / 409 not probed (noted).
-- [ ] Physical validation (STEP-M14-310): the encaps → decaps round trip
+- [x] Physical validation (STEP-M14-310): the encaps → decaps round trip
       and the low-order `ct_X` 406 repeat on the physical 1.3.1 device.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): the physical 1.3.1-release PPA: test_xwing_live green
+      on all three builds. -V log: 'X-Wing encaps -> EHEM_OK', 'X-Wing decaps
+      -> EHEM_OK' (same ss, asserted), 'acquisitions for encaps + decaps + two
+      gets: 1', 'X-Wing decaps with an all-zero ct_X -> EHEM_ERR_DEVICE, http
+      406'. The OpenSSL 3.5.9 external cross-check also ran: device encaps ->
+      local decaps and local encaps -> device decaps, same ss.

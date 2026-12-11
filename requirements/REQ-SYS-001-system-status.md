@@ -3,7 +3,7 @@ id: REQ-SYS-001
 title: Binding for GET /api/system/status
 status: implemented
 priority: must
-revision: 4   # 2026-11-27 (STEP-M14-080 done): needs-reverify → implemented — the unit and virtual-HEM criteria ticked (5008dc6); the physical criterion is carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): criteria change — the struct gains the 1.3.x optional fields `cc_mode` (has_cc_mode), `logger`, `defrag` and `keystore` (decision D17) and the public EHEM_FLS_* bit constants; the field documentation follows OAS 1.3.1 (`storage` = "<sectors-1>:<rw|ro|->", "0:-" before the card is mapped; `temp` an integer; `inited` / `tts` present only as false, `fw_upgrade` only as true; `hostname` depends on the request Host header); the unit fixture becomes the OAS examples; the soft-brick 503 maps by REQ-API-013; the fw 1.2.2 live record moves to History; verified → needs-reverify until STEP-M14-080 is done. Normative statement unchanged
+revision: 5   # 2026-12-11 (record only, STEP-M14-310): the physical-validation criterion ticked from the final runs on a physical PPA with the official 1.3.1 release image. Rev 4: 2026-11-27 (STEP-M14-080 done): needs-reverify → implemented — the unit and virtual-HEM criteria ticked (5008dc6); the physical criterion is carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): criteria change — the struct gains the 1.3.x optional fields `cc_mode` (has_cc_mode), `logger`, `defrag` and `keystore` (decision D17) and the public EHEM_FLS_* bit constants; the field documentation follows OAS 1.3.1 (`storage` = "<sectors-1>:<rw|ro|->", "0:-" before the card is mapped; `temp` an integer; `inited` / `tts` present only as false, `fw_upgrade` only as true; `hostname` depends on the request Host header); the unit fixture becomes the OAS examples; the soft-brick 503 maps by REQ-API-013; the fw 1.2.2 live record moves to History; verified → needs-reverify until STEP-M14-080 is done. Normative statement unchanged
 source: encedo-hem-api-doc system/status.md (fetched 2026-07-15); ARCHITECTURE.md §11 M1; rev 2 = STEP-M9-015 record (dead status-side repo_stats surface removed); rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decision D17 of the M14 decomposition (ehem_status_info gains has_cc_mode/cc_mode, logger, defrag, keystore — NULL when absent; EHEM_FLS_* bit constants 0x01 KAT … 0x80 SOFT_BRICK) and D2 (device status mapping, REQ-API-013); ARCHITECTURE.md §11 M14 phase 3 ("new `status` fields (`keystore`, …)"); OAS 1.3.1 157-166 (busy rule: status is served while software installs or disks format), 357 (503 soft brick), 544-547 (DEV-517: `storage` "0:-" before the card is mapped), 1545-1602 (`GET /api/system/status`: access 1554-1557, the 401 for an invalid sent token 1562, `hostname` by Host header 1566-1568, PPA / EPA 1570-1571, examples `ppa` / `epaFresh` 1581-1602), 10008-10135 (`SystemStatusReply`: required list 10011 incl. `cc_mode`, `storage` 10049-10062, `temp` integer 10070-10072, `fls_state` bits 10073-10093, `logger` 10094-10103, `cc_mode` 10104-10108, `defrag` 10113-10121, `keystore` 10122-10135) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_system.c:90 (`api_get_system_status`), :216-229 (`temp`, `fls_state`, `logger`, `cc_mode`, `defrag`, `keystore`) at tag 1.3.1; the M14 system study 2026-11-26 (items status-new-fields, busy-409-fls-503; design questions 2 and 17; SDK src/proto_system.c:63-138, include/ehem/system.h:35-65); baseline run 2026-11-26 on the virtual HEM (status 200 `{ctx, uptime, ts, time, storage ["8388607:-","22727677:-"], format "done", temp 32, fls_state 0, cc_mode 0}`, no `hostname`; test_system_live passes)
 depends_on: ["REQ-API-001", "REQ-NET-001", "REQ-API-005", "REQ-API-013"]
 supersedes: null
@@ -139,8 +139,20 @@ normative statement is unchanged.
       keystore=(absent) format=done hostname=(absent)` printed; no
       difference — the status row of docs/FW-1.3.1-DIFFERENCES.md records
       the reply (`cc_mode` present, no fault strings, `format` `done`).
-- [ ] Physical validation (STEP-M14-310): the same live test passes on
+- [x] Physical validation (STEP-M14-310): the same live test passes on
       the physical device after its 1.3.1 upgrade.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, policy 0x6, the v2.0.0-rc1 code;
+      integration 29/29 on wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9,
+      disruptive 5/5): On the physical PPA on fw 1.3.1 (release image; the
+      upgraded unit on the DIAG image passed too), test_system_live passed on
+      wolfSSL, OpenSSL 3.0.13 and static OpenSSL 3.5.9. Its asserts:
+      has_cc_mode, and the PPA branch's two storage entries matching
+      ^\d+:(rw|ro|-)$. Log: 'status: fls_state=0 cc_mode=4 logger=(absent)
+      defrag=(absent) keystore=(absent) format=(absent) hostname=(absent)
+      storage=[<n>:rw, <n>:-]'. Differences from the virtual HEM, to record in
+      the status row: cc_mode 4 where the sim reported 0, and format absent
+      where the sim reported 'done'.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Non-2xx HTTP responses map to `ehem_rc` per REQ-API-003 (the 1.x
