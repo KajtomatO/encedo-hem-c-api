@@ -155,9 +155,19 @@ them; the SDK sends no `X-Request-ID` and no `Connection: keep-alive`.
   331); a per-context counter for log correlation would be the shape.
 - **Keep-alive opt-in** — 1.3.1 keeps a connection open only when the
   request carries `Connection: keep-alive` (OAS 298-319); 2.0.0 keeps one
-  connection per request (REQ-NET-002). To be measured on the physical
-  device: TLS handshake cost against the 2 s idle close, three HTTPS
-  workers, `request_pace_ms`.
+  connection per request (REQ-NET-002). Measured on the physical 1.3.1
+  device (STEP-M14-310, 2026-12-12, a PPA rev 2.2 with the release image,
+  from the development host): a new TCP + TLS 1.3 connection costs 66-89
+  ms (median 78 ms of 10), the request itself ~3 ms on a new connection
+  (median of 10) and 2-3 ms on a kept one; a kept connection is reused up to 1.9 s idle and closed by
+  the device from 2.1 s — so keep-alive would save ~75 ms per request that
+  follows within 2 s (a 150 ms pace included), nothing after a longer
+  pause. Pacing on the same unit: the integration suite
+  took 554 s / 574 s unpaced against 830 s at 150 ms on wolfSSL
+  (2026-12-12; 2026-12-11: 483 s unpaced on static OpenSSL 3.5, 814 s /
+  742 s paced on wolfSSL / OpenSSL 3.0), all green
+  (docs/FW-1.3.1-DIFFERENCES.md, row "HTTP version (ALPN) and connection
+  lifetime"). Not measured: concurrency across the three HTTPS workers.
 - **A token-lifetime option** — the SDK requests one hour; the firmware
   caps at 12 h (OAS 231). An append-only `ehem_options` field if a consumer
   (disk unlock, VPN sessions) needs longer bearers.

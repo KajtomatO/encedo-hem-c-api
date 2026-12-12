@@ -3,7 +3,7 @@ id: REQ-SYS-010
 title: Bindings for /api/storage/unlock and /api/storage/lock — USB-MSC partition visibility
 status: implemented
 priority: must
-revision: 4   # 2026-11-27 (STEP-M14-180 done): needs-reverify → implemented — every criterion but the physical one ticked (413dd6b: disks 0..1 only, 403 → SCOPE_DENIED / 409 → STATE / 404 → NOT_FOUND, the 406 case and the UB comments gone; test_storage_live once on the virtual HEM with EHEM_ALLOW_DISRUPTIVE=1); the physical criterion is carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): criteria change — `disk` is limited to 0..1 client-side (2 → EHEM_ERR_ARG without I/O; decisions D8 / D17 — release firmware refuses a `storage:disk2` scope at login); the device's disk / mode / role refusals are 403 → EHEM_ERR_SCOPE_DENIED (was 406 → EHEM_ERR_DEVICE) and 409 → EHEM_ERR_STATE (REQ-API-013); lock works in an FLS state, unlock does not and is not lasting; the 1.2.2 uninitialised-`sub` firmware bug is fixed in 1.3.x (record → history); the disruptive label stays for the USB-exposure reason; the fw 1.2.2 criteria move to History; verified → needs-reverify until STEP-M14-180 is done
+revision: 5   # 2026-12-12 (record only, STEP-M14-310): the physical runs recorded under the physical criterion — test_storage_live restores disk 0's starting mode (045d06b, test-only); the host side read on the development host; the box waits for the user's confirmation. Rev 4: 2026-11-27 (STEP-M14-180 done): needs-reverify → implemented — every criterion but the physical one ticked (413dd6b: disks 0..1 only, 403 → SCOPE_DENIED / 409 → STATE / 404 → NOT_FOUND, the 406 case and the UB comments gone; test_storage_live once on the virtual HEM with EHEM_ALLOW_DISRUPTIVE=1); the physical criterion is carried by STEP-M14-310. Rev 3: 2026-11-26 (M14): criteria change — `disk` is limited to 0..1 client-side (2 → EHEM_ERR_ARG without I/O; decisions D8 / D17 — release firmware refuses a `storage:disk2` scope at login); the device's disk / mode / role refusals are 403 → EHEM_ERR_SCOPE_DENIED (was 406 → EHEM_ERR_DEVICE) and 409 → EHEM_ERR_STATE (REQ-API-013); lock works in an FLS state, unlock does not and is not lasting; the 1.2.2 uninitialised-`sub` firmware bug is fixed in 1.3.x (record → history); the disruptive label stays for the USB-exposure reason; the fw 1.2.2 criteria move to History; verified → needs-reverify until STEP-M14-180 is done
 source: ARCHITECTURE.md §11 (M7: storage group); encedo-hem-api-doc storage/unlock.md, storage/lock.md, discrepancies/DISCREPANCIES-HEM-TEST.md §5; encedo_firmware api_storage.c (fw v1.2.2 — including the uninitialized `sub` read in both handlers' scope checks, api_storage.c:44-46/132-134); encedo-hem-python-api storage.py (OQ-24 no-op observation); approved 2026-07-17; rev 3 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D8 (storage disk 0..1 pre-validated) and D17 ("Storage: disk 0..1 (release firmware), refusals are 403") and D2 (device status mapping, REQ-API-013) of the M14 decomposition; ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 287 (`storage:disk<N>[:ro|:rw]`: N = 0..1, 0..2 in a DEBUG build), 504-506 (DEV-519: lock works in FLS; FLS / USB reset lock disk 1), 7802-7864 (`GET /api/storage/lock`: check order — 409 not in FLS, then the scope prefix and role `M` refused — 7814-7820, disks 0 / 1 (2 DEBUG) 7821, a locked disk reports no medium also to raw READ(10) 7822-7826, automatic lock 7830-7834, 403 7851-7856, 409 7858), 7866-7918 (`GET /api/storage/unlock`: mode from the scope 7873-7876, check order incl. the FLS 409 7882-7885, not lasting 7889-7891, 403 7906-7909, 409 7911), 7919-7982 (`/rw`, `/ro` suffixes: 403 instead of 406) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_storage.c:19-131 (`api_get_storage_unlock`: FLS 409 at :29-31, `sub` set before use at :54 — DEV-463 E3, 403 for a bad digit at :131 — DEV-438, was 406), :135-203 (`api_get_storage_lock`: no FLS check — DEV-519 M17 at :144, 403 at :203), Firmware/src/api.c:111-125 (`isvalid_scope`: a disk digit 0..1, 0..2 only in DEBUG — the token request fails otherwise) at tag 1.3.1; the M14 system study 2026-11-26 (items storage-lock-unlock, storage-unlock-suffixes; design questions 13 and 20 — the user decided 0..1 over the study's "keep 0..2"; SDK src/proto_storage.c:47-79, include/ehem/storage.h) and the cross-cutting study (item logger-storage-409)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-013"]
 supersedes: null
@@ -154,6 +154,27 @@ only).
       the physical device after its 1.3.1 upgrade (attended: the user
       confirms the disk appears to the USB host while unlocked and
       disappears after the lock).
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, v2.0.0-rc1): test_storage_live
+      2 / 2 in the disruptive label (5/5): unlock disk 0 ro → `EHEM_OK`,
+      status served mid-unlock, lock → `EHEM_OK`; the `:rw` form → `EHEM_OK`,
+      re-locked. Finding: the unit's disk 0 powers up unlocked rw, and the
+      test left it locked until the next reboot.
+      — 2026-12-12 (STEP-M14-310, the same unit; 045d06b): the test now
+      reads disk 0's mode from the status `storage` array first and unlocks
+      it again in that mode at the end (on the virtual HEM, 22:13Z, log
+      step-m14-310/runs-1212/storage-virtual.txt: locked at the start, left
+      locked; unlocked rw by hand first, restored rw; then locked again as
+      found). On the
+      unit, with the host side read by `lsblk` on the development host the
+      unit's USB port is plugged into (`SD/MMC Card Slot`; disk 0 = 29360128
+      sectors — status `29360127`, the last sector — = 14 GiB, lsblk's
+      14G): status `29360127:rw` / host 14 GB writable → lock →
+      `:-` / 0 B → unlock ro → `:ro` / 14 GB read-only → lock → `:-` / 0 B →
+      unlock rw → `:rw` / 14 GB writable; then test_storage_live 2 / 2 —
+      "disk0 at start: 29360127:rw", "restore disk0 rw: rc=EHEM_OK",
+      "disk0 at end: 29360127:rw", the host's 14 GB disk back. Disk 1
+      stayed `:-` / 0 B. Unticked until the user confirms the host side.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Unit (fake transport): unlock(0,false) requests scope

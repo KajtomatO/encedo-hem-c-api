@@ -3,7 +3,7 @@ id: REQ-API-013
 title: Device HTTP status mapping for firmware 1.3.x
 status: implemented
 priority: must
-revision: 2   # 2026-11-27 (STEP-M14-030 done): approved → implemented — the device / cloud tables and the unit criteria (04a84be); the search-404 and duplicate-import legs are carried by STEP-M14-100, the ECDH 400 leg by STEP-M14-170, the header-notes sweep by STEP-M14-270, the physical criterion by STEP-M14-310. Rev 1: 
+revision: 3   # 2026-12-12 (record only, STEP-M14-310): the physical criterion ticked from the final runs' logs — every live status assertion compared with the OAS; the one difference (the OTP step above 2^31) is in the difference log. Rev 2: 2026-11-27 (STEP-M14-030 done): approved → implemented — the device / cloud tables and the unit criteria (04a84be); the search-404 and duplicate-import legs are carried by STEP-M14-100, the ECDH 400 leg by STEP-M14-170, the header-notes sweep by STEP-M14-270, the physical criterion by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D2 — EHEM_ERR_STATE and EHEM_ERR_VERIFY_FAILED appended, the device-request table, the 403-on-/api/auth/* rule, the cloud legs keep the 1.x table, map_406_not_found and the search 404→empty remap removed); ARCHITECTURE.md §11 M14 phase 2 ("status mapping: not found 404, bad input 400, device state / busy 409, 406 = storage or operation failure"); OAS 1.3.1 334-358 (status table), 327 (error bodies empty), 157-166 and 507-511 (busy 409 on every /api/ endpoint but status / version), 289-296 (418), 434-435 (status clean-up), 643-645, 685-687, 716, 833-835, 863, 903-905, 934, 1029-1031, 1312, 1385-1387, 1417, 1509-1511 (403 = RTC not set on auth/token, auth/init, ext/request, ext/token), 1074, 1114-1116, 1148, 1211-1213, 1247, 1279-1281 (403 = scope / role on ext/init, ext/validate, ext/mac) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:209-235 (FLS / not initialised / busy → 409, then 401, then 418) and Firmware/src/api.c:1757-1760 (the soft-brick 503 for every path but check-in), Firmware/src/api_system.c:3319-3323, :3358-3362 (the defrag check / start 503) at tag 1.3.1; the M14 cross-cutting study 2026-11-26 (items status-map-device-2-0, status-map-cloud-split, keymgmt-406-not-found-removal, search-404-empty-page, auth-403-remaps-unchanged; SDK src/proto_common.c:39-51, :245-251, src/proto_keymgmt.c:365-381, :870, src/proto_notify.c:126-130); baseline run 2026-11-26 on the virtual HEM (404 for an unknown KID on get / delete / update, 409 for a duplicate import, 400 for an ECDH family mismatch)
 depends_on: ["REQ-API-003", "REQ-API-004"]
 supersedes: null
@@ -224,7 +224,34 @@ over cleartext.
       of STEP-M14-070 / -180); alone again on OpenSSL at 18:15Z; the keys removed in the teardown. Also observed there: an
       all-zero X25519 pubkey → ARG / 400 and an unknown `ext_kid` →
       NOT_FOUND / 404 (`ehem_ecdh` and `ehem_ecdh_hkdf`).
-- [ ] Physical validation (STEP-M14-310): the live suite's status
+- [x] Physical validation (STEP-M14-310): the live suite's status
       assertions hold on the physical 1.3.1 device; any status the device
       answers differently from the OAS is recorded in
       docs/FW-1.3.1-DIFFERENCES.md.
+      — 2026-12-12 (STEP-M14-310; from the logs of the final runs of
+      2026-12-11 on a physical PPA rev 2.2 with the official 1.3.1 release
+      image — integration 29/29 under `ctest -V` on the static OpenSSL
+      3.5.9 build, the disruptive label 5/5 — no new device run): every
+      status assertion of the 34 live binaries compared with the OAS
+      operation of its endpoint by six reviewers over the test sources and
+      the logs, each of their 164 non-local rows re-checked by a second,
+      adversarial reviewer (none refuted; two OAS line citations and one
+      log line corrected; the reviewer added two OK rows of its own — the
+      7297-B ML-DSA-87 verify, the P-256 prehash verify — both as the OAS).
+      Of the device-status rows: 144 strict assertions equal the status
+      the OAS documents for that endpoint and condition; 18 lenient ones
+      (two outcomes accepted, or a skip) where the log shows the unit's
+      answer, the OAS's in each — among them `hpke/seal` to an Ed25519 / secp256k1 key pair → 400 (the
+      virtual HEM's 403 not taken), mode-0 `hmac/verify` on an Ed25519 key
+      → 200 `verified: false` → `EHEM_ERR_VERIFY_FAILED`, the raw-ECDH 403
+      under policy 0x6, the open log file → 409, the `storage:disk2` login
+      → 400; 2 differ from the OAS in the reply body, not the status — the
+      OTP `step` above 2^31 (both answer 200 as the OAS documents; generate
+      names another step, its value not logged; verify answers `step`
+      2147483647; the SDK fails closed with `EHEM_ERR_PROTOCOL`), the
+      "differs" row of docs/FW-1.3.1-DIFFERENCES.md already. Not device
+      statuses: 9 local SDK refusals (`http_status` 0, nothing sent), the broker's 202
+      "pending" (cloud), and the restart-window probes of
+      `test_reboot_live` (connection failures in the down gap; the test
+      counts them without printing their rc). No other status of the unit
+      differs from the OAS.

@@ -24,6 +24,21 @@ its "Open probes" list what no run could provoke yet.
 gate, STEP-M14-300, 2026-12-02). **Affected:** every `v2.0.0-rc<N>` used
 with a physical firmware 1.3.x device.
 
+**Physical runs so far (STEP-M14-310):** `v2.0.0-rc1` ran the integration
+suite on two physical PPAs, rev 2.2 — on the 1.3.1 DIAG image (2026-12-05)
+and on the 1.3.1 release image (2026-12-11 / 12) — green on the wolfSSL,
+OpenSSL 3.0 and static OpenSSL 3.5 builds, the `disruptive` label 5/5
+included. The physical column of
+[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md) is filled:
+one row differs from the OAS (the OTP `step` above 2^31, refused by the
+SDK), seven rows are not exercised yet. Still to run, attended: the SDK
+wipe and init over `http://`, `ehem_tls_recover`, the factory wipe, a
+delivered `newcrt`, the phone flows. The text below is the pre-hardware
+expectation; on hardware the two refusals behaved as the OAS
+(`hmac/verify` mode 0 → `{"verified": false}`, `hpke/seal` to an Ed25519 /
+secp256k1 key pair → 400), and the unit was unreachable for ~12 s after
+a reboot and ~20 s after a defrag restart.
+
 The candidates are developed and verified against the virtual HEM
 (hem-playground, `v1.3.1-sim`): the hosted development module, and fresh
 local modules — the CI `live` job and the disposable wipe / init tests. No
@@ -167,7 +182,7 @@ from several sessions sets `total_timeout_ms` to at least 65000; the SDK
 does not extend the timeout per call (REQ-OPS-008, REQ-NET-004). Not
 provoked live (no route holds the lock long enough on the virtual HEM).
 
-### OPEN — Device clock drift (measured on firmware 1.2.2; re-measure on 1.3.1)
+### OPEN — Device clock drift (firmware 1.2.2: +8 %; firmware 1.3.1 PPA: about −60 ppm)
 
 **Status:** open (physical-device issue; client recoveries shipped).
 **Affected:** the login and the mobile flow on a device whose clock drifts
@@ -202,9 +217,26 @@ REQ-AUTH-009), the opt-in `checkin_on_login` (REQ-AUTH-005 — the
 "check-in at session start" recommended for encedo-pkcs11 in 2026-07); a
 device whose clock is still its uptime (challenge `exp` below 1631050000)
 is no drift evidence, so its 401 is `EHEM_ERR_AUTH_FAILED` at once. The
-virtual HEM takes its clock from its host and shows no drift. **To do:**
-re-measure the drift and read the `RTC_SET` lines on the physical unit at
-STEP-M14-310. **Upstream:** calibrate the clock source.
+virtual HEM takes its clock from its host and shows no drift.
+
+**Firmware 1.3.1, measured (STEP-M14-310, 2026-12-12, a PPA rev 2.2 with
+the release image, `trusted_ts` on):** the clock ran **slow by about 60
+ppm** — 6.7-7.5 s behind the NTP-synchronised host (nine reads,
+21:25-21:29Z) 32.9 h (118 300 s) after the check-in that set it right
+after a reboot (2026-12-11 12:33Z), read from the status `ts` (whole
+seconds): about 55-62 ppm, some 5 s a day — assuming no check-in in
+between (none by these runs; a later one moving the clock by less than 60
+s writes no audit line, so a faster drift is not ruled out), far inside the SDK's 3600 s bearer `exp`. The 1.2.2 unit's +8 % is not
+seen on this hardware. Every boot starts with the clock unset (the audit
+log has a "first set" `RTC_SET` after each of the unit's four readable
+boots since 2026-12-07; the OAS: "before the first RTC set `time()` is the
+device uptime"), so with `trusted_ts` on the clock comes back only with
+the next check-in — the SDK's one check-in on the login's RTC 403
+(REQ-AUTH-003) is what makes a re-login after a reboot work (test_reboot_live:
+the transparent re-login ~1 s after the unit was back). No `RTC_SET` of a
+later move (over 60 s) in the readable audit files, none expected at this
+rate. **Upstream:** none needed at this rate; the 1.2.2 hardware's
+calibration remains unexplained.
 
 ### OPEN — ExtAuth / broker findings that still hold (cloud and app, from M8)
 
@@ -253,7 +285,9 @@ upgrade entry above) serves plain HTTP only.
   against the physical device at STEP-M14-310.
 - **The 1.2.2 load stall** — the firmware 1.3.1 watchdog and fault hooks
   change the failure mode (history below); the re-test on the physical
-  unit is STEP-M14-310. The client mitigations stay: `./dev test it`'s
+  unit (STEP-M14-310) found no stall — the paced and unpaced suites and
+  the unpaced keygen matrix green, no watchdog reset (the history entry's
+  re-test paragraph). The client mitigations stay: `./dev test it`'s
   `EHEM_TEST_REPEAT` (3 attempts), `EHEM_TEST_PACE_MS` (150 ms) and the
   opt-in `--reboot-each` diagnostic (REQ-TEST-005). The CI `live` job,
   against a fresh virtual module that does not emulate the stall, runs
@@ -265,7 +299,7 @@ Entries of the 1.x era, kept for the record. Each heading says what it
 became on firmware 1.3.1; the text below the status line is the 1.x
 record as it was.
 
-### HISTORY (fw 1.2.2) — Device stalls/hangs under sustained load (dev HEM, fw v1.2.2) — re-test on 1.3.1 pending
+### HISTORY (fw 1.2.2) — Device stalls/hangs under sustained load (dev HEM, fw v1.2.2) — not reproduced on 1.3.1
 
 **On firmware 1.3.1 (STEP-M14-270, 2026-11-28):** two of the three upstream
 fixes below are in. The RSWDT watchdog is armed at 16 s (DEV-464; firmware
@@ -286,6 +320,22 @@ are `./dev test it`'s defaults for any target, `--reboot-each`
 (REQ-TEST-005) is a diagnostic for ruling out accumulated device state, and
 the keygen matrix keeps its `disruptive` label until the physical 1.3.1
 device has run it (REQ-TEST-004).
+
+**Re-test on firmware 1.3.1 (STEP-M14-310):** no stall. Two physical PPAs,
+rev 2.2: on the DIAG image (2026-12-05) three integration runs and the
+`disruptive` label; on the release image (2026-12-11) the integration
+suite paced 150 ms on wolfSSL (814 s) and OpenSSL 3.0 (742 s), unpaced on
+the static OpenSSL 3.5 build (483 s, plain `ctest`), and the `disruptive`
+label; then (2026-12-12) back to back over 33 min: the integration suite unpaced (`EHEM_TEST_PACE_MS=0`, 554 s), paced
+150 ms (830 s), unpaced again (574 s) and the keygen matrix unpaced (24
+types, 49 s) — every run green with one attempt per test
+(`EHEM_TEST_REPEAT=1`). The unit's uptime ran on without a reset through
+the 2026-12-12 runs (118 556 s → 120 563 s, `fls` 0), and its readable
+audit files since 2026-12-07 have no `FAULT_RESET` (the current session's
+file, open since 2026-12-11 12:33Z, is readable only after the next
+boot). The client mitigations stay as they are; whether `./dev`'s 150 ms
+default and the matrix's `disruptive` label can go is a decision for the
+user (REQ-TEST-004's placement).
 
 **Status (1.x record):** open (device/firmware issue; client-side mitigation shipped
 2026-07-17). **Affected:** all `integration`-labeled tests; surfaced running

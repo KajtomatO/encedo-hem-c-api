@@ -3,7 +3,7 @@ id: REQ-OPS-010
 title: ehem_random over GET /api/crypto/random (supersedes REQ-OPS-002)
 status: implemented
 priority: must
-revision: 2   # 2026-11-27 (STEP-M14-200 done): approved → implemented — 13 of 14 criteria ticked (57e5d61: ehem_random(ctx, buf, len) over GET /api/crypto/random/<n> in 8192-byte chunks, exact length, the whole buffer zeroized on failure, the any-token rule; test_random_live on both backends; 828e297: a never-logged-in draw on the freshly wiped virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 1: 
+revision: 3   # 2026-12-12 (record only, STEP-M14-310): the physical criterion ticked — 8193 B in two requests on the wire. Rev 2: 2026-11-27 (STEP-M14-200 done): approved → implemented — 13 of 14 criteria ticked (57e5d61: ehem_random(ctx, buf, len) over GET /api/crypto/random/<n> in 8192-byte chunks, exact length, the whole buffer zeroized on failure, the any-token rule; test_random_live on both backends; 828e297: a never-logged-in draw on the freshly wiped virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 1: 
 source: user decision 2026-11-26 (M14 decomposition — 'Decompose the requirements. Follow the process, I accept all of them'; decision D12 — `ehem_random(ctx, buf, len)` without `kid` over `GET /api/crypto/random/<n>`, chunks ≤ 8192 B (`EHEM_RANDOM_MAX_PER_REQUEST`), exact length else EHEM_ERR_PROTOCOL, `buf` zeroized on failure, REQ-OPS-002 superseded, "device DRBG output" not "hardware RNG"; decision D11 — any-token endpoints reuse the newest unexpired cached bearer, acquire `keymgmt:search` on a miss, send no Authorization header from a context that never logged in); ARCHITECTURE.md §11 M14 phase 4 ("`crypto/random` (replaces the IV-harvest emulation of `ehem_random`; the MFW `misc/rnd` item closes)"); OAS 1.3.1 252-257 (endpoints that need a valid token but no scope; `random` accepts role M), 392 (new route), 497-499 (mode-0 `alg` must match the stored AES key size — the end of the IV harvest), 6872-6934 (`GET /api/crypto/random`), 6936-7000 (`GET /api/crypto/random/{n}`), 9038-9047 (`n` = 1..8192, decimal), 12419-12428 (`CryptoRandomReply` `rnd`) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_crypto.c:2989-3075 (`api_get_crypto_random`: 409 → 418 → 401 only when initialised and no token → suffix → `wc_RNG_GenerateBlock`) and Firmware/src/api.h:212-213 (`API_CRYPTO_RANDOM_DEFAULT` 32, `API_CRYPTO_RANDOM_MAX` 8192) at tag 1.3.1; the M14 classic-crypto study 2026-11-26 (item crypto-random, design questions 2-4; SDK src/proto_crypto.c:1695-1747 — the IV harvest — and include/ehem/crypto.h:546-565); baseline run 2026-11-26 on the virtual HEM, finding N3 (`ehem_random` with an AES256 key → EHEM_ERR_DEVICE, HTTP 400; with an AES128 key it works; no live test covers it)
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-003", "REQ-API-013", "REQ-NET-007", "REQ-API-014"]
 supersedes: "REQ-OPS-002"
@@ -259,6 +259,20 @@ item `misc/rnd` closes with this binding (phase 4).
       both times, 32 non-zero bytes, the two draws differ — the any-token
       rule's no-header leg (the absence of the header itself:
       `test_random_one_request`).
-- [ ] Physical validation (STEP-M14-310): 8193 bytes on the physical
+- [x] Physical validation (STEP-M14-310): 8193 bytes on the physical
       1.3.1 device; any difference from the OAS is recorded in
       docs/FW-1.3.1-DIFFERENCES.md.
+      — 2026-12-11 (STEP-M14-310, the final runs on a physical PPA rev 2.2
+      with the official 1.3.1 release image, v2.0.0-rc1; test_random_live
+      on three crypto builds): `ehem_random` of 1 / 32 / 8192 / 8193 B →
+      `EHEM_OK` with exactly those lengths, two 32-B draws differ, the key
+      store's record count unchanged; a never-logged-in context → 401 →
+      `EHEM_ERR_AUTH_FAILED` with the log-in-first hint.
+      — 2026-12-12 (STEP-M14-310, the same unit; a scratch program linking
+      the static library with `curl_easy_perform` wrapped to count the
+      requests): `ehem_random(8193)` → `EHEM_OK` in exactly two device
+      requests, `GET /api/crypto/random/8192` then `/1` (after the two
+      token legs), 34 zero bytes in 8193 (~32 expected). Both rows of the
+      difference log for this route agree with the OAS; nothing differs.
+      The no-token draw on an uninitialised physical unit stays with the
+      step's attended wipe.
