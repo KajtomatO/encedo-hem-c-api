@@ -8,30 +8,31 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-12-05 (STEP-M14-300 DONE — the RC gate: v2.0.0-rc1, the user's annotated tag on 3d4d281, "
-    "pre-release 469867834 with the 8 assets (release run 47450597009; ci.yml tag run 47450597333 with both live "
-    "legs green; the public assets checked: checksums, listings, version files, SONAME libencedo-hem.so.2, the "
-    "package-mode consumer gate, the status example). Before the tag: the local matrix, the MinGW, GCC 16 and "
-    "clang pre-checks, the replay of the live job, the hosted virtual HEM on three crypto builds, ./dev from a "
-    "fresh clone; the user's push run 47445687566, release dispatch 47445770646 and ci.yml dispatch 47449524044. "
-    "The 2.0 export baseline frozen (133). Fixed at the gate: the wolfSSL small-order X25519 refusal, ./dev clean "
-    "--all, one const-pointer read. REQ-API-002, REQ-NET-003, REQ-SYS-005 (test_reboot_live), REQ-API-012 and "
-    "REQ-API-007 verified; open: the physical and attended criteria (STEP-M14-310; REQ-SYS-013 needs-reverify) "
-    "and the main push and playground pin (STEP-M14-320). On 2026-11-30: STEP-M14-290 done (the virtual HEM in "
-    "CI). Earlier: on 2026-11-29 STEP-M14-287, 288, 289 and REQ-BUILD-012 rev 3 / 4; on 2026-11-28 STEP-M14-270, "
-    "230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, 070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, "
-    "220, 100, 160, 050, 150, 060, 130, 040, 080, 030, 020, 010 and the decomposition (below).)"
+    "Generated: 2026-12-13 (STEP-M14-310 DONE — the physical validation on two PPAs rev 2.2 with firmware 1.3.1 "
+    "(the DIAG image 2026-12-05, the release image 2026-12-11 / 12): the integration suite green on three crypto "
+    "builds, paced and unpaced, the disruptive label, the read-only probes, no load stall, the clock about -60 ppm; "
+    "the attended items (the SDK wipe and init over http://, ehem_tls_recover, the factory wipe, a delivered "
+    "certificate, the expired-certificate recovery, the phone flows) skipped by the user on 2026-12-13, each open "
+    "criterion recording it. 33 REQs verified at the close, REQ-SYS-013 implemented. STEP-M14-311 done the same "
+    "day: ./dev test it unpaced by default, the keygen matrix in the integration label (REQ-TEST-004 rev 6, "
+    "REQ-NET-006 rev 3). This regeneration (§4.3) verifies REQ-API-014, KEY-002, 005, 009, 010, 011, 012 and "
+    "TEST-010 (every criterion ticked, every step done, the suites green). On 2026-12-05: STEP-M14-300 done "
+    "(v2.0.0-rc1, 3d4d281). Earlier: on 2026-11-30 STEP-M14-290; on 2026-11-29 STEP-M14-287, 288, 289 and "
+    "REQ-BUILD-012 rev 3 / 4; on 2026-11-28 STEP-M14-270, 230, 260, 090, 240; on 2026-11-27: STEP-M14-285, 280, "
+    "070, 180, 170, 140, 200, 210, 195, 110, 190, 250, 120, 220, 100, 160, 050, 150, 060, 130, 040, 080, 030, "
+    "020, 010 and the decomposition (below).)"
 )
 
 TOTALS_NOTE = (
-    "M14 is open (its steps are listed in the scan inputs above). No REQ is approved: every new M14 requirement's "
-    "step is done. The one needs-reverify REQ, REQ-SYS-013, is a §6.2 revision of the M14 decomposition "
-    "(2026-11-26) that STEP-M14-310 reworks. Implemented REQs either wait for a criterion a later step carries "
-    "(each listed in that step's implements: STEP-M14-310's physical and attended criteria, STEP-M14-320's push "
-    "to `main` and playground pin), or have every criterion ticked (the transition candidates), or are the "
-    "CI/script-proven build REQs without a `verifies:` test (BUILD-004, BUILD-006). Superseded rows: the hem-tool "
-    "requirements (27 + REQ-TOOL-026), REQ-BUILD-005/009 → REQ-BUILD-010, and from M14 REQ-API-008 → "
-    "REQ-API-012 and REQ-OPS-002 → REQ-OPS-010, whose code tags STEP-M14-020 and STEP-M14-200 retag."
+    "M14 is open (its last step, the release gate STEP-M14-320, is listed in the scan inputs above). No REQ is "
+    "approved or needs-reverify. The implemented REQs are of three kinds: ten keep one physical or attended "
+    "criterion that STEP-M14-310 closed without, because the user skipped the remaining physical tests on "
+    "2026-12-13 (REQ-SYS-013, NET-005, NET-007, SYS-003, SYS-004, SYS-022, AUTH-009, AUTH-010, AUTH-011, "
+    "AUTH-014 — STEP-M14-320's exception list); REQ-BUILD-010 waits for the push to `main` and REQ-BUILD-012 for "
+    "the virtual-HEM pin (both STEP-M14-320's); and the CI/script-proven build REQs without a `verifies:` test "
+    "(BUILD-004, BUILD-006). Superseded rows: the hem-tool requirements (27 + REQ-TOOL-026), REQ-BUILD-005/009 "
+    "→ REQ-BUILD-010, and from M14 REQ-API-008 → REQ-API-012 and REQ-OPS-002 → REQ-OPS-010, whose code tags "
+    "STEP-M14-020 and STEP-M14-200 retag."
 )
 UNIMPL_NOTE = (
     "each is a new M14 requirement; the Steps column names the step that implements it."
@@ -48,10 +49,9 @@ SUPERSEDED_NOTE = (
     "REQ-API-008 → REQ-API-012 and REQ-OPS-002 → REQ-OPS-010 (M14). Excluded from every figure above."
 )
 OPEN_CRITERIA = (
-    "the M14 criteria still open are STEP-M14-310's — those marked \"physical validation (STEP-M14-310)\" and "
-    "the attended ones, waiting for the physical HEM on 1.3.1, and REQ-SYS-013's rev-2 unit and docs criteria "
-    "(that step implements the REQ) — and REQ-BUILD-010's push to `main` (the release gate STEP-M14-320). "
-    "The superseded REQs' criteria are frozen records."
+    "the M14 criteria still open are the ten physical / attended ones STEP-M14-310 closed without (the user "
+    "skipped the remaining physical tests on 2026-12-13; each records it) and REQ-BUILD-010's push to `main` "
+    "(the release gate STEP-M14-320). The superseded REQs' criteria are frozen records."
 )
 CONVENTIONS_NOTE = (
     "REQ-TEST-001/002/003/004 verified via their test files / support (the test *is* the implementation); "
