@@ -227,7 +227,12 @@ after a reboot (2026-12-11 12:33Z), read from the status `ts` (whole
 seconds): about 55-62 ppm, some 5 s a day — assuming no check-in in
 between (none by these runs; a later one moving the clock by less than 60
 s writes no audit line, so a faster drift is not ruled out), far inside the SDK's 3600 s bearer `exp`. The 1.2.2 unit's +8 % is not
-seen on this hardware. Every boot starts with the clock unset (the audit
+seen on this hardware. The integration run that started at 21:29Z checks
+in, and the next read (21:30:38Z) was within a second of the host; 32
+reads every 300 s from then to 00:04Z (2 h 34 min) read between −1.0 and
++0.3 s, inside the `ts` field's one-second resolution (60 ppm is 0.55 s
+over that window, too little to see). The sampler was stopped there: the user skipped the
+remaining physical tests on 2026-12-13. Every boot starts with the clock unset (the audit
 log has a "first set" `RTC_SET` after each of the unit's four readable
 boots since 2026-12-07; the OAS: "before the first RTC set `time()` is the
 device uptime"), so with `trusted_ts` on the clock comes back only with
