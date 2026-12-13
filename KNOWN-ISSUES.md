@@ -1,79 +1,89 @@
 # Known issues
 
-Three parts: what a user of the **2.0.0 release candidates** should know,
-what holds for **firmware 1.3.x** — the firmware SDK 2.0.0 supports — and
-the **history** of firmware 1.2.2 and SDK ≤ 1.2.1, each entry with its
-outcome on 1.3.1. Swept for 2.0.0 by STEP-M14-270 (2026-11-28): every 1.2.2
-entry re-checked against the OpenAPI file of firmware 1.3.1
+Three parts: what a user of **SDK 2.0.0** should know, what holds for
+**firmware 1.3.x** — the firmware SDK 2.0.0 supports — and the **history**
+of firmware 1.2.2 and SDK ≤ 1.2.1, each entry with its outcome on 1.3.1.
+Swept for 2.0.0 by STEP-M14-270 (2026-11-28): every 1.2.2 entry re-checked
+against the OpenAPI file of firmware 1.3.1
 (`requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml`, cited
 `OAS <line>`) and the firmware source at tag `1.3.1`; every current entry
 re-checked against the final code for `v2.0.0-rc1` at the RC gate
-(STEP-M14-300, 2026-12-02).
+(STEP-M14-300, 2026-12-02), against the physical units at STEP-M14-310
+(2026-12-05 … 13) and for `v2.0.0` at the release gate (STEP-M14-320,
+2026-12-13; `src/` unchanged since `v2.0.0-rc1`).
 
 Where the virtual HEM the 2.0.0 development ran on, the OpenAPI file and
-(from STEP-M14-310) the physical device disagree, the finding is a row of
+the physical device disagree, the finding is a row of
 [docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md) with the SDK's
 disposition — that log, not this file, is the record of those differences;
 its "Open probes" list what no run could provoke yet.
 
-## SDK 2.0.0 release candidates
+## SDK 2.0.0
 
-### OPEN — 2.0.0-rc: verified on the virtual HEM only; a physical device validates before 2.0.0
+### OPEN — 2.0.0: the attended paths were not run on a physical 1.3.x device
 
-**Status:** open until STEP-M14-310 (re-checked for `v2.0.0-rc1` at the RC
-gate, STEP-M14-300, 2026-12-02). **Affected:** every `v2.0.0-rc<N>` used
-with a physical firmware 1.3.x device.
+**Status:** open (STEP-M14-310 closed on 2026-12-13 without them: the
+remaining physical tests were skipped). **Affected:** the calls below,
+used with a physical firmware 1.3.x device.
 
-**Physical runs so far (STEP-M14-310):** `v2.0.0-rc1` ran the integration
-suite on two physical PPAs, rev 2.2 — on the 1.3.1 DIAG image (2026-12-05)
-and on the 1.3.1 release image (2026-12-11 / 12) — green on the wolfSSL,
-OpenSSL 3.0 and static OpenSSL 3.5 builds, the `disruptive` label 5/5
-included. The physical column of
-[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md) is filled:
-one row differs from the OAS (the OTP `step` above 2^31, refused by the
-SDK), seven rows are not exercised yet. Still to run, attended: the SDK
-wipe and init over `http://`, `ehem_tls_recover`, the factory wipe, a
-delivered `newcrt`, the phone flows. The text below is the pre-hardware
-expectation; on hardware the two refusals behaved as the OAS
-(`hmac/verify` mode 0 → `{"verified": false}`, `hpke/seal` to an Ed25519 /
-secp256k1 key pair → 400), and the unit was unreachable for ~12 s after
-a reboot and ~20 s after a defrag restart.
+**What the physical runs covered (STEP-M14-310):** `v2.0.0-rc1` — the
+code of 2.0.0 — ran the integration suite on two physical PPAs, rev 2.2:
+on the 1.3.1 DIAG image (2026-12-05) and on the 1.3.1 release image
+(2026-12-11 / 12), green on the wolfSSL, OpenSSL 3.0 and static OpenSSL
+3.5 builds, the `disruptive` label 5/5 included, plus read-only probes of
+the device's TLS, plain HTTP, request limits and clock. The physical
+column of [docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md)
+has a cell in every row: 91 rows agree with the OAS, one differs (an OTP
+`step` above 2^31: the device answers with a wrong step, which the SDK
+refuses as `EHEM_ERR_PROTOCOL` — keep HOTP counters below 2^31) and seven
+were not exercised. Both units were upgraded, wiped and initialised with the
+owner's own tooling, not with the SDK.
 
-The candidates are developed and verified against the virtual HEM
-(hem-playground, `v1.3.1-sim`): the hosted development module, and fresh
-local modules — the CI `live` job and the disposable wipe / init tests. No
-physical 1.3.1 device has run the 2.0 suite yet; that run (STEP-M14-310)
-comes before the 2.0.0 tag, and every row of
-[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md) keeps its
-physical-device column *pending* until then. Where the virtual HEM
-differs from the OpenAPI file and the firmware source, the SDK follows
-the latter two, so on hardware expect:
+**Not run on a physical device:**
 
-- **Other error codes in a few refusals** (never `EHEM_OK` either way):
-  `ehem_hmac_verify` in mode 0 on an asymmetric key — the virtual HEM
-  answers 404 (`EHEM_ERR_NOT_FOUND`), the OAS and the source
-  `{"verified": false}` (`EHEM_ERR_VERIFY_FAILED`); `ehem_hpke_seal` to a
-  stored key pair of a type that is no HPKE KEM (Ed25519, Ed448,
-  secp256k1, ML-DSA) — 403 there (`EHEM_ERR_SCOPE_DENIED`), 400 by the OAS
-  (`EHEM_ERR_ARG`); a login to a wiped device whose clock is not set — the
-  virtual HEM refuses the challenge with 409 (`EHEM_ERR_STATE`, not
-  initialised), the firmware source with the RTC 403 first, which the SDK
-  answers with its one check-in and a retry (REQ-AUTH-003) before the same
-  409.
-- **Reboots take time.** The virtual HEM answered again within about a
-  second of a wipe or `ehem_system_defrag_start()` (no down gap seen); a
-  physical unit is expected to be unreachable for a while after any reboot
-  (`EHEM_ERR_NETWORK` until it answers again).
-- **What the virtual HEM cannot show:** the device's own TLS 1.3 listener
-  (the playground's front end terminates TLS — the entry "TLS 1.3 only"
-  below), a drifting or uptime-only clock (the entry "Device clock drift"
-  below; the SDK's recoveries for both are unit-proven), the USB exposure
-  of `ehem_storage_unlock()`, and the 1.2.2 load stall (history).
-- **What it shows differently:** the self-test's `repo_stats`
-  `fragmented` / `freeslots` are constant there (decide a reclaim with
-  `ehem_system_defrag_check()`); a key keeps its list position after
-  `ehem_key_update()`, where the OAS and the source move it to the end —
-  do not rely on the list order.
+- the SDK's own wipe (`ehem_system_wipeout`) and initialisation
+  (`ehem_device_init`) over `http://`, the factory wipe, and the
+  initialisation with a device policy;
+- `ehem_tls_recover` (a full key + certificate bundle from the
+  provisioning cloud), a certificate delivered by the check-in (`newcrt`)
+  and its install, and the automatic recovery from an expired device
+  certificate;
+- the phone flows: mobile login, the confirmation wait, and
+  `ehem_auth_prefetch` of a scope set in mobile mode.
+
+The SDK's wipe (classic and factory) and initialisation ran on the
+virtual HEM — in attended runs and in every CI `live` run's disposable
+tests; `ehem_tls_recover`, a delivered certificate, the
+expired-certificate recovery and the phone flows are proven by unit tests
+only on firmware 1.3.x. The first use of one of these on hardware is the
+first time it meets a physical 1.3.x device: run it on a unit you can
+re-provision another way, and report what you see. One expectation from
+the firmware source: a login to a wiped unit whose clock is not set meets
+the challenge's RTC 403 first — the SDK answers it with one check-in and a
+retry (REQ-AUTH-003) — and then the 409 of an uninitialised device
+(`EHEM_ERR_STATE`); the virtual HEM answers the 409 at once.
+
+**Seen on hardware and not on the virtual HEM:**
+
+- **Reboots take time.** The units were unreachable for about 12 s after
+  a reboot and about 20 s after `ehem_system_defrag_start()`'s restart
+  (`EHEM_ERR_NETWORK` until they answer again); the virtual HEM answers
+  again within about a second, with no down gap.
+- **Refusals as the OAS.** `ehem_hmac_verify` in mode 0 on an asymmetric
+  key → `{"verified": false}` (`EHEM_ERR_VERIFY_FAILED`) and
+  `ehem_hpke_seal` to an Ed25519 / secp256k1 key pair → 400
+  (`EHEM_ERR_ARG`), where the virtual HEM answers 404 and 403.
+
+**What the virtual HEM cannot show** (for developers testing on it): the
+device's own TLS 1.3 listener (the playground's front end terminates TLS
+— the entry "TLS 1.3 only" below), a drifting or uptime-only clock (the
+entry "Device clock drift" below), the USB exposure of
+`ehem_storage_unlock()`, and the 1.2.2 load stall (history). **What it
+shows differently:** the self-test's `repo_stats` `fragmented` /
+`freeslots` are constant there (decide a reclaim with
+`ehem_system_defrag_check()`); a key keeps its list position after
+`ehem_key_update()`, where the OAS and the source move it to the end —
+do not rely on the list order.
 
 ### OPEN — `--reboot-each` aborts every binary on the virtual HEM
 
@@ -88,7 +98,8 @@ back only when a status probe has **failed** first (a down gap) and a
 later one answers. The virtual HEM shows no gap: hem-playground swaps in
 the new boot inside the reboot request itself (`server/sim/index.mjs:184`
 at the commit the CI job pins, c740331 — unchanged since f475f49; the
-"Reboots take time" bullet above), so every probe answers and the hook gives up at its bound —
+"Reboots take time" bullet above), so every probe answers and the hook
+gives up at its bound —
 `[reboot-each] device did not return within the bound (180 s / 180
 status probes; …) — aborting`, exit 1 — in every live binary it runs in,
 the `disruptive` ones included, after rebooting the module each time;
@@ -102,7 +113,7 @@ gap it returned after ~7 s. Not run against a virtual HEM itself.
 **Workaround:** no `--reboot-each` on the virtual HEM — a fresh local
 module or the CI `live` job gives the clean state it is for, and a shared
 module must never be rebooted anyway; keep it for a physical device
-(STEP-M14-310, attended). The live reboot proof on the virtual HEM is the
+(attended). The live reboot proof on the virtual HEM is the
 disruptive `test_reboot_live` (REQ-SYS-005), whose wait also accepts an
 uptime below the one read before the reboot.
 
@@ -123,8 +134,9 @@ back is a wipe over `http://` and a new initialisation: docs/API-GUIDE.md
 "Upgrading a device to firmware 1.3.1" gives the SDK calls (REQ-SYS-014,
 REQ-AUTH-011, REQ-SYS-013). Every key on the device is lost — keys that must
 survive need a backup outside the device before the upgrade (the device
-exports no private key). The attended run on the physical unit is
-STEP-M14-310.
+exports no private key). The SDK's procedure has not run on a physical
+unit: STEP-M14-310's units were upgraded, wiped and initialised with the
+owner's own tooling (the entry "SDK 2.0.0" above).
 
 ### OPEN — The key store is append-only until a reclaim (`defrag/start`)
 
@@ -259,7 +271,9 @@ does not change:
    the mobile login within minutes of a resync. **SDK:**
    `ehem_ext_confirm_begin()` runs one drift-gated check-in and re-fires the
    push (REQ-AUTH-009; the 2 s forward gate). Depends on the device clock
-   (previous entry); re-check on the physical unit (STEP-M14-310).
+   (previous entry); not re-checked on 1.3.1 hardware — the phone flows
+   were not run at STEP-M14-310 ("SDK 2.0.0" above); the 1.3.1 PPA's clock
+   ran about −60 ppm, slow rather than ahead.
 2. **`ext/request` ignores a request-body `exp`.** The authreq lifetime is
    fixed: `iat` + 3600 s, or `iat` + 900 s when the first `keymgmt:use:<kid>`
    value names an existing key (OAS 1328-1336). A tester / doc note.

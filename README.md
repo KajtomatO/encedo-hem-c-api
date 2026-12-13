@@ -5,16 +5,19 @@ A portable **C99 client library** (the *Encedo HEM C SDK*, symbol prefix
 device over its REST/HTTPS API. Its first consumer is the `encedo-pkcs11`
 module.
 
-> **Status: 2.0.0-rc1 (2026-12-02) — the release candidate of SDK 2.0.0
-> for HEM firmware 1.3.x** (milestone M14, ARCHITECTURE.md §11). This tree
-> is the candidate the RC gate (STEP-M14-300) tags as `v2.0.0-rc1`, a GitHub
-> pre-release, verified on the **virtual HEM** only. **Next:** the
-> physical validation on a firmware 1.3.1 device (STEP-M14-310), then the
-> release gate (STEP-M14-320) and 2.0.0; a broken candidate is replaced by
-> `-rc2`. The latest release is
-> [1.2.1](https://github.com/KajtomatO/encedo-hem-c-api/releases/latest)
-> (2026-11-03), for firmware 1.2.2. What a 2.0.0-rc user should know first:
-> [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
+> **Status: 2.0.0 (2026-12-13) — SDK 2.0 for HEM firmware 1.3.x**
+> (milestone M14, ARCHITECTURE.md §11). Verified on the **virtual HEM**
+> (hem-playground `c740331`, firmware string `v1.3.1-sim`; the CI `live`
+> job) and validated on **physical PPA rev 2.2 units with firmware 1.3.1**
+> (STEP-M14-310: the integration suite on the wolfSSL, OpenSSL 3.0 and
+> static OpenSSL 3.5 builds, and the disruptive tests). The attended paths —
+> the SDK's own wipe and initialisation over `http://`, `ehem_tls_recover`,
+> the factory wipe, a certificate delivered by the check-in, the
+> expired-certificate recovery and the phone (mobile) flows — were not run
+> on a physical 1.3.x device; what that means:
+> [KNOWN-ISSUES.md](KNOWN-ISSUES.md). Devices that stay on firmware 1.2.2
+> stay on [1.2.1](https://github.com/KajtomatO/encedo-hem-c-api/releases/tag/v1.2.1).
+> **Next:** no milestone is open — [BACKLOG.md](BACKLOG.md).
 >
 > 2.0.0 speaks the HEM REST API of **firmware 1.3.x only** — devices that stay
 > on firmware 1.2.2 stay on 1.2.1 ([Supported firmware](#supported-firmware)) —
@@ -45,12 +48,11 @@ module.
 > the firmware 1.3.1 OpenAPI file to its binding — 56 of the 89 paths are
 > bound; firmware / UI upgrade, factory provisioning and the DIAG-build
 > diagnostics are parked in [BACKLOG.md](BACKLOG.md). 2.0.0 is developed and
-> verified on a **virtual HEM** ([hem-playground](https://github.com/encedo/hem-playground));
-> a **physical 1.3.1 device** validates it before the release
-> (STEP-M14-310). Device initialisation and wipe are verified live in
-> attended runs (for the candidate on the hosted virtual HEM, on the
-> physical device at STEP-M14-310) and by disposable-class tests on a module the
-> run itself created (REQ-TEST-007 rev 3) — in CI the `live` job of
+> verified on a **virtual HEM** ([hem-playground](https://github.com/encedo/hem-playground))
+> and validated on **physical 1.3.1 devices** (STEP-M14-310). Device
+> initialisation and wipe are verified live in attended runs on the hosted
+> virtual HEM and by disposable-class tests on a module the run itself
+> created (REQ-TEST-007 rev 3) — in CI the `live` job of
 > `ci.yml` starts such a module (hem-playground) on a dispatch or a `v*`
 > tag, once per device policy (0x0 and 0x7), and runs the integration,
 > disruptive and disposable labels against it. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design
@@ -71,7 +73,7 @@ module.
 
 | SDK | HEM firmware |
 |---|---|
-| **2.x** (2.0.0-rc1; 2.0.0 after the physical validation) | **1.3.x** — developed against 1.3.1, whose OpenAPI file is vendored at [requirements/start_point/hem-api-1.3.1/](requirements/start_point/hem-api-1.3.1/); `ehem_system_check_firmware()` refuses a device below 1.3.0 |
+| **2.x** (2.0.0) | **1.3.x** — developed against 1.3.1, whose OpenAPI file is vendored at [requirements/start_point/hem-api-1.3.1/](requirements/start_point/hem-api-1.3.1/); `ehem_system_check_firmware()` refuses a device below 1.3.0 |
 | 1.0.0 … 1.2.1 | 1.2.2 |
 
 The SDK never probes the firmware by itself: call
@@ -95,8 +97,8 @@ guide). Moving code from 1.x: [Migrating from 1.x](docs/API-GUIDE.md#migrating-f
 - **[docs/COVERAGE.md](docs/COVERAGE.md)** — path-by-path coverage
   record against the firmware 1.3.1 OpenAPI file: every path and method
   with its disposition, SDK symbols and REQ.
-- **[KNOWN-ISSUES.md](KNOWN-ISSUES.md)** — what to know about the 2.0.0
-  release candidates (verified on the virtual HEM only) and firmware 1.3.x
+- **[KNOWN-ISSUES.md](KNOWN-ISSUES.md)** — what to know about 2.0.0 (the
+  paths not run on a physical device) and firmware 1.3.x
   (the upgrade from 1.2.2, the append-only key store, reboots and tokens,
   …) and, as history, the firmware 1.2.2 bugs and the 1.x binary issues.
 - **[docs/FW-1.3.1-DIFFERENCES.md](docs/FW-1.3.1-DIFFERENCES.md)** —
@@ -318,8 +320,8 @@ The SDK library packages come from the release workflow
 workflow artifacts (version suffixed `+g<sha>`), and a `v*` tag publishes
 them as a GitHub Release together with `SHA256SUMS` (a `v<version>-rc<N>`
 tag publishes a pre-release; the release text is the annotated tag's
-message). `<version>` in the names is the tag without its `v` — `2.0.0-rc1`
-on the candidate. Linux and Windows (x86_64) each get — 8 assets per release:
+message). `<version>` in the names is the tag without its `v` — `2.0.0` for
+this release (`2.0.0-rc1` for its candidate). Linux and Windows (x86_64) each get — 8 assets per release:
 
 | Asset | Contents |
 |---|---|

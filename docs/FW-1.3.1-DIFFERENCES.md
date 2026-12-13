@@ -18,7 +18,8 @@ otherwise, and the physical validation settles the row.
 **Rules for this file.** Findings only: no device configuration bodies, no
 credentials, tokens, key ids or wire logs (the raw logs of the runs stay in
 the developer's scratch space). One row per finding; the "physical device"
-column stays *pending* until STEP-M14-310 fills it. A row names the M14 step
+column was filled by STEP-M14-310 — a row its runs did not reach reads
+*not exercised*. A row names the M14 step
 that acts on it.
 
 **The physical column** (STEP-M14-310, 2026-12-11) records the final runs on
@@ -1363,7 +1364,8 @@ still open is listed at the end of this section.
   module of STEP-M14-280 (19:30Z), and both in every run of the
   `disposable` tests on fresh local modules since 2026-11-29 (STEP-M14-290;
   the sections above, the factory-wipe status row). The physical device's
-  wipe stays with STEP-M14-310.
+  wipe was not run (the user skipped the remaining physical tests on
+  2026-12-13, STEP-M14-310).
 - ~~**`GET /api/crypto/random` without a token on an UNINITIALISED
   module**~~ (OAS 252-257, 6886-6888) — 200 with the bytes and no
   `Authorization` header on the wire (REQ-OPS-010). Seen on the virtual HEM
@@ -1374,7 +1376,8 @@ still open is listed at the end of this section.
   2026-11-29: the `disposable` tests run it after every wipe of a local
   module (STEP-M14-290, the section above). The wire-level "no
   `Authorization` header" stays unit-proven; the physical device's run
-  stays with STEP-M14-310, between the wipe and `ehem_device_init`.
+  was not made (it sits between the SDK wipe and `ehem_device_init`, which
+  the user skipped on 2026-12-13, STEP-M14-310).
 - **The ECDH-MAC, KEM-MAC and HPKE proofs of possession of
   `POST /api/system/config/attestation`** (OAS 2734-2775) — `ehem_system_attest`
   passes `verifier_eph_pub` / `ciphertext` / `enc` through (unit-tested bodies

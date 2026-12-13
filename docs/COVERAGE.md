@@ -15,7 +15,11 @@ row's `OAS` line is its path or method line, each device request in
 named symbol sends it (the UNBOUND-DELIBERATE forms — the bare
 `crypto/random` and `logger/list`, the storage `/rw` / `/ro` suffixes —
 are sent by no call), and every symbol and macro named here exists in
-`include/ehem/` or `src/` — no row changed.
+`include/ehem/` or `src/` — no row changed. For `v2.0.0` at the release
+gate (STEP-M14-320, 2026-12-13): `src/` unchanged since `v2.0.0-rc1`
+(`include/` one comment), so no row changed; the physical findings of
+STEP-M14-310 are in docs/FW-1.3.1-DIFFERENCES.md, and the init / wipe
+rows say what did not run on a physical device.
 
 **Precedence** (REQUIREMENTS-MANAGEMENT.md §8): the OpenAPI file is the
 contract this record is built against; where it and the firmware source at
@@ -78,7 +82,7 @@ the error model and the device status table are docs/API-GUIDE.md
 | GET | `/api/auth/token` | 633 | All | BOUND | the passphrase login: `ehem_login` (lazy — the first authenticated call or `ehem_auth_prefetch` runs the exchange), the drift / RTC recoveries | REQ-AUTH-001, REQ-AUTH-003, REQ-AUTH-004, REQ-AUTH-005 |
 | POST | `/api/auth/token` | 702 | All | BOUND | the same exchange (the signed eJWT → the bearer); `ehem_auth_prefetch` for a scope set | REQ-AUTH-001, REQ-AUTH-002, REQ-AUTH-013, REQ-AUTH-014 |
 | GET | `/api/auth/init` | 853 | All | BOUND | `ehem_device_init` (the challenge) | REQ-AUTH-011 |
-| POST | `/api/auth/init` | 920 | All | BOUND | `ehem_device_init`, `ehem_init_params_init`, `ehem_init_info_free`; the master secret from `ehem_mnemonic_generate` / `ehem_master_secret_from_mnemonic`; verified attended on hosted and physical modules, by disposable-class tests on a module the run created (REQ-TEST-007 rev 3) | REQ-AUTH-011, REQ-AUTH-012 |
+| POST | `/api/auth/init` | 920 | All | BOUND | `ehem_device_init`, `ehem_init_params_init`, `ehem_init_info_free`; the master secret from `ehem_mnemonic_generate` / `ehem_master_secret_from_mnemonic`; verified attended on the hosted virtual HEM and by disposable-class tests on a module the run created (REQ-TEST-007 rev 3); not run on a physical 1.3.x device (KNOWN-ISSUES.md, "SDK 2.0.0") | REQ-AUTH-011, REQ-AUTH-012 |
 | POST | `/api/auth/ext/init` | 1059 | All | BOUND | `ehem_ext_init` | REQ-AUTH-006 |
 | POST | `/api/auth/ext/validate` | 1134 | All | BOUND | `ehem_ext_validate` | REQ-AUTH-006 |
 | POST | `/api/auth/ext/mac` | 1234 | All | BOUND | `ehem_ext_mac` | REQ-AUTH-006 |
@@ -173,8 +177,9 @@ What firmware 1.3.1 changed on the bound routes:
   `{"wipeout":"factory"}`, REQ-SYS-022). A 1.3.1 wipe also runs in an FLS
   state and over `http://` (the upgrade path, OAS 452-463); a PPA classic
   wipe keeps the `/tmp` TLS files (OAS 46, 540-543); verified attended on
-  hosted and physical modules, by disposable-class tests on a module the
-  run created (REQ-TEST-007 rev 3). The other writes — `user`, `email`,
+  the hosted virtual HEM and by disposable-class tests on a module the run
+  created (REQ-TEST-007 rev 3); not run on a physical 1.3.x device
+  (KNOWN-ISSUES.md, "SDK 2.0.0"). The other writes — `user`, `email`,
   `origin`, the option booleans, `storage_*`, `userkey*`, `gen_csr` — stay
   unbound: no consumer requirement needs device administration; the passphrase change
   (`userkey` with the 1.3.1 proof of the current password, OAS 490-496) is

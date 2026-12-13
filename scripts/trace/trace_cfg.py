@@ -8,7 +8,10 @@ MILESTONE = "M14"   # the open milestone: its open steps are listed in the scan 
 SHOW = []           # REQ ids to print with their code/test tags in the summary (debug)
 
 STAMP = (
-    "Generated: 2026-12-13 (STEP-M14-320 started — the virtual HEM pinned at hem-playground c740331, its main "
+    "Generated: 2026-12-13 (STEP-M14-320: the user approved the §6.2 report of REQ-BUILD-012 rev 7 and the ten "
+    "exceptions; the dispatch 49101753917 at the pin green (REQ-BUILD-012 rev 8); PR #11 merged to main (36f5db9); the "
+    "docs checklist for 2.0.0 (README Status, KNOWN-ISSUES 'SDK 2.0.0', COVERAGE re-check). Earlier the same day: "
+    "STEP-M14-320 started — the virtual HEM pinned at hem-playground c740331, its main "
     "of 2026-12-13 (the user's decision): REQ-BUILD-012 rev 7 (§6.2) needs-reverify until STEP-M14-320 is done; "
     "the job replayed locally at the pin, both policies green on all three labels. Before it the same day: "
     "STEP-M14-310 DONE — the physical validation on two PPAs rev 2.2 with firmware 1.3.1 "
@@ -31,7 +34,7 @@ TOTALS_NOTE = (
     "approved; REQ-BUILD-012 needs-reverify (below). The implemented REQs are of three kinds: ten keep one physical or attended "
     "criterion that STEP-M14-310 closed without, because the user skipped the remaining physical tests on "
     "2026-12-13 (REQ-SYS-013, NET-005, NET-007, SYS-003, SYS-004, SYS-022, AUTH-009, AUTH-010, AUTH-011, "
-    "AUTH-014 — STEP-M14-320's exception list); REQ-BUILD-010 waits for the push to `main` (STEP-M14-320's); and the CI/script-proven build REQs without a `verifies:` test "
+    "AUTH-014 — approved by the user as the release gate's exceptions on 2026-12-13); REQ-BUILD-010 waits for the push to `main` (STEP-M14-320's); and the CI/script-proven build REQs without a `verifies:` test "
     "(BUILD-004, BUILD-006). Superseded rows: the hem-tool requirements (27 + REQ-TOOL-026), REQ-BUILD-005/009 "
     "→ REQ-BUILD-010, and from M14 REQ-API-008 → REQ-API-012 and REQ-OPS-002 → REQ-OPS-010, whose code tags "
     "STEP-M14-020 and STEP-M14-200 retag."
