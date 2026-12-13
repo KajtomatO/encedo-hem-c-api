@@ -2,7 +2,7 @@
 id: STEP-M14-320
 title: "M14 gate — 2.0.0 released: the docs checklist (README Status, COVERAGE, KNOWN-ISSUES; docs/RELEASING.md \"Final release\"), TRACE with every M14 REQ verified, the user merges development → main and tags v2.0.0, the release checked and recorded"
 milestone: M14
-implements: ["REQ-BUILD-010"]
+implements: ["REQ-BUILD-010", "REQ-BUILD-012"]
 traces:
   architecture: ["ARCHITECTURE.md#11-milestones"]
 depends_on: ["STEP-M14-310"]
