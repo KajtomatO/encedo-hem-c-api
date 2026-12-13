@@ -111,13 +111,13 @@ ctest_run() {
 # EHEM_TEST_REPEAT (=1 shows flakes instead of hiding them).
 integration_repeat="${EHEM_TEST_REPEAT:-3}"
 
-# ctest_run_it <dir> — the integration suite with stall-retry (until-pass) and a
-# client-side request pace (EHEM_TEST_PACE_MS, REQ-NET-006) that throttles the
-# back-to-back load. Override either knob in the environment;
-# EHEM_TEST_PACE_MS=0 disables pacing.
+# ctest_run_it <dir> — the integration suite with stall-retry (until-pass).
+# Unpaced unless EHEM_TEST_PACE_MS is set (a client-side request pace in ms,
+# REQ-NET-006): the 150 ms default that answered the fw 1.2.2 load stall was
+# dropped on 2026-12-13 (STEP-M14-311) — the physical 1.3.1 device ran the
+# suite unpaced without a stall (STEP-M14-310, KNOWN-ISSUES).
 ctest_run_it() {
-  EHEM_TEST_PACE_MS="${EHEM_TEST_PACE_MS:-150}" \
-    ctest_run "$1" integration --repeat "until-pass:${integration_repeat}"
+  ctest_run "$1" integration --repeat "until-pass:${integration_repeat}"
 }
 
 # --- device credentials ---------------------------------------------------
@@ -483,7 +483,7 @@ Environment:
   EHEM_DEV_CC                    default compiler (gcc|clang); gcc when unset
   EHEM_* / ./hem.env             device credentials for 'test it/all'
   VIRTUAL_EHEM_URL / _PASSPHRASE the virtual HEM for 'test it/all --virtual'
-  EHEM_TEST_REPEAT / _PACE_MS    until-pass attempts (3) / request pace (150 ms)
+  EHEM_TEST_REPEAT / _PACE_MS    until-pass attempts (3) / request pace (ms; unset = none)
   EHEM_TEST_HOSTNAME             the device's configured host name, if checked
   EHEM_TEST_ANY_FIRMWARE=1       disable the live firmware gate (1.3.x only)
 

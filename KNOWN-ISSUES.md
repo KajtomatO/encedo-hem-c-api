@@ -292,9 +292,11 @@ upgrade entry above) serves plain HTTP only.
   change the failure mode (history below); the re-test on the physical
   unit (STEP-M14-310) found no stall — the paced and unpaced suites and
   the unpaced keygen matrix green, no watchdog reset (the history entry's
-  re-test paragraph). The client mitigations stay: `./dev test it`'s
-  `EHEM_TEST_REPEAT` (3 attempts), `EHEM_TEST_PACE_MS` (150 ms) and the
-  opt-in `--reboot-each` diagnostic (REQ-TEST-005). The CI `live` job,
+  re-test paragraph). So on 2026-12-13 (the user's decision, STEP-M14-311)
+  `./dev test it` stopped pacing by default (`EHEM_TEST_PACE_MS` set by
+  hand still paces) and the keygen matrix moved to `integration`
+  (REQ-TEST-004 rev 6). `EHEM_TEST_REPEAT` (3 attempts) and the opt-in
+  `--reboot-each` diagnostic (REQ-TEST-005) stay. The CI `live` job,
   against a fresh virtual module that does not emulate the stall, runs
   unpaced with one attempt per test (tests/README.md, "Live tests in CI").
 
@@ -338,9 +340,9 @@ types, 49 s) — every run green with one attempt per test
 the 2026-12-12 runs (118 556 s → 120 563 s, `fls` 0), and its readable
 audit files since 2026-12-07 have no `FAULT_RESET` (the current session's
 file, open since 2026-12-11 12:33Z, is readable only after the next
-boot). The client mitigations stay as they are; whether `./dev`'s 150 ms
-default and the matrix's `disruptive` label can go is a decision for the
-user (REQ-TEST-004's placement).
+boot). On 2026-12-13 the user dropped `./dev`'s 150 ms default pace and
+moved the matrix to `integration` (REQ-TEST-004 rev 6, STEP-M14-311);
+`EHEM_TEST_REPEAT`'s 3 attempts stay.
 
 **Status (1.x record):** open (device/firmware issue; client-side mitigation shipped
 2026-07-17). **Affected:** all `integration`-labeled tests; surfaced running

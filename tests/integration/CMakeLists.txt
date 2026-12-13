@@ -158,6 +158,19 @@ target_compile_options(test_sign_live PRIVATE ${EHEM_WARNING_FLAGS})
 add_test(NAME test_sign_live COMMAND test_sign_live)
 set_tests_properties(test_sign_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
 
+# REQ-TEST-004: the per-family generation matrix — all 24 create types, one
+# key alive at a time. In the `disruptive` label from 2026-08-06 (rev 3: it
+# hard-stalled the fw 1.2.2 unit) to 2026-12-13; `integration` since rev 6
+# (STEP-M14-311): no stall on the physical 1.3.1 device, unpaced or paced
+# (STEP-M14-310, KNOWN-ISSUES). Internal-linking (crypto shim local verify),
+# like test_sign_live.
+add_executable(test_keygen_matrix_live test_keygen_matrix_live.c)
+target_link_libraries(test_keygen_matrix_live PRIVATE ehem_test_support cmocka::cmocka)
+target_include_directories(test_keygen_matrix_live PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+target_compile_options(test_keygen_matrix_live PRIVATE ${EHEM_WARNING_FLAGS})
+add_test(NAME test_keygen_matrix_live COMMAND test_keygen_matrix_live)
+set_tests_properties(test_keygen_matrix_live PROPERTIES LABELS integration SKIP_RETURN_CODE 77 TIMEOUT ${EHEM_LIVE_TEST_TIMEOUT})
+
 # REQ-OPS-003: live sign → device-side verify + tamper negatives (public API).
 ehem_add_integration_test(test_verify_live SOURCES test_verify_live.c)
 

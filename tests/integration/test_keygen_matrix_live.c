@@ -22,9 +22,12 @@
  * capacity. A mid-family failure still deletes the live key (teardown cleanup
  * over the tracked registry). Links the STATIC lib + internal headers (via
  * ehem_test_support) for the crypto shim's local verify, the same exception
- * test_sign_live takes. Skipped (exit 77) unless EHEM_TEST_URL +
- * EHEM_TEST_PASSPHRASE. Keys are EHEMTEST-labeled and cleaned pass-or-fail
- * (REQ-TEST-003).
+ * test_sign_live takes. Label `integration` (REQ-TEST-004 rev 6; it was
+ * `disruptive` from 2026-08-06 to 2026-12-13 for the fw 1.2.2 stall). Skipped
+ * (exit 77) unless EHEM_TEST_URL + EHEM_TEST_PASSPHRASE. Keys are
+ * EHEMTEST-labeled and cleaned pass-or-fail (REQ-TEST-003). Every delete
+ * leaves a deleted record in the append-only key store (24 per run) until a
+ * reclaim (REQ-SYS-017).
  */
 #define _POSIX_C_SOURCE 199309L   /* nanosleep, struct timespec under -std=c99 */
 
@@ -450,10 +453,15 @@ static void test_family_matrix(void **state)
 
 int main(void)
 {
-    /* QUARANTINED to the disruptive label (M8 gate, user decision
-     * 2026-08-06): reproducibly hard-stalls the current device — physical
-     * power-cycle to recover. See KNOWN-ISSUES + REQ-TEST-004 rev 3. */
-    ehem_require_disruptive();
+    /* The `integration` label since REQ-TEST-004 rev 6 (STEP-M14-311, the
+     * user's decision of 2026-12-13): the fw 1.2.2 hard stall that put it in
+     * the `disruptive` label (rev 3, 2026-08-06) did not recur on the
+     * physical 1.3.1 device, unpaced or paced (STEP-M14-310; KNOWN-ISSUES). */
+    ehem_require_test_url();
+    if (ehem_test_passphrase() == NULL) {
+        fprintf(stderr, "EHEM_TEST_PASSPHRASE not set — skipping the keygen matrix\n");
+        return EHEM_SKIP_EXIT;
+    }
     const struct CMUnitTest tests[] = {
         cmocka_unit_test_setup_teardown(test_family_matrix, setup, teardown),
     };

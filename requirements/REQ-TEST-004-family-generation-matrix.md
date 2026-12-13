@@ -1,10 +1,10 @@
 ---
 id: REQ-TEST-004
 title: Per-family generation matrix — every fw create type exercised live
-status: implemented
+status: needs-reverify
 priority: must
-revision: 5   # 2026-11-27 (STEP-M14-100 done): needs-reverify → implemented — its steps 050 and 100 are done (c20a285: 24 types incl. SHA1, raw ECDSA sign leg, the get flag-set record — the matrix green on the virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 4: 2026-11-26 (M14): meaning change — the matrix covers the 24 types firmware 1.3.1 creates (SHA1 added); the ECDSA sign leg checks a raw r||s signature of exactly the classifier's sig_len and verifies it locally in raw form; the get leg checks the flag-set record (type equal to the list's, the created label, created / updated); the absence check expects 404; placement stays `disruptive` (the stall history is the physical 1.2.2 device's) and the matrix runs explicitly at every virtual-HEM gate and at the physical validation; the 1.2.2 records move to History; verified → needs-reverify until STEP-M14-050 (raw sign leg) and STEP-M14-100 (vocabulary, get record). Rev 3 = 2026-08-06 (M8 gate): `disruptive` placement; rev 2 = the 21 → 23 type-count fix
-source: ARCHITECTURE.md §11 (M5 gate); user decision 2026-07-16 (M5 decomposition); firmware v1.2.2 api_keymgmt.c:866-963 (create type vocabulary, ground truth per REQ-MGMT §8); approved 2026-07-16; rev 4 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D6 (ECDSA raw r||s; the crypto shim's local ehem_ecdsa_verify takes raw r||s; sig_len), D16 (24 creatable types with SHA1; get returns the flag-set record) and D20 (keygen matrix stays `disruptive`, run explicitly at the gates on the virtual HEM) of the M14 decomposition; ARCHITECTURE.md §11 M14 phases 2-3 and 7-8; OAS 1.3.1 436 (raw r||s), 4742-4760 (resulting flags per type; NIST keys without a mode have none), 11227-11241 (type / mode table), 11417-11420 (24 type names), 11949-11953 (signature sizes), 4627-4630 (get of a deleted KID → 404) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:1410-1418 (SHA1) at tag 1.3.1; the M14 keymgmt study 2026-11-26 (items keygen-matrix-1-3-1, keytype-ecdsa-raw) and classic study (item ecdsa-raw-rs; tests/disruptive/test_keygen_matrix_live.c:41, :59-93, :282-305); baseline run 2026-11-26 on the virtual HEM (the disruptive label was not run; test_sign_live received 64-byte P-256 and 96-byte P-384 raw signatures)
+revision: 6   # 2026-12-13 (STEP-M14-311; the placement decision this REQ's physical criterion left to the physical validation — the user's decision of 2026-12-13, "Ok" to "the keygen matrix's `disruptive` label could go"): MEANING CHANGE of the suite placement — the matrix runs under the `integration` label (no `EHEM_ALLOW_DISRUPTIVE`), because the fw 1.2.2 stall did not recur on the physical 1.3.1 device (unpaced and paced, STEP-M14-310); the physical criterion ticked; a rev-6 criterion added; implemented → needs-reverify until STEP-M14-311 is done. Rev 5: 2026-11-27 (STEP-M14-100 done): needs-reverify → implemented — its steps 050 and 100 are done (c20a285: 24 types incl. SHA1, raw ECDSA sign leg, the get flag-set record — the matrix green on the virtual HEM); the physical criterion is carried by STEP-M14-310. Rev 4: 2026-11-26 (M14): meaning change — the matrix covers the 24 types firmware 1.3.1 creates (SHA1 added); the ECDSA sign leg checks a raw r||s signature of exactly the classifier's sig_len and verifies it locally in raw form; the get leg checks the flag-set record (type equal to the list's, the created label, created / updated); the absence check expects 404; placement stays `disruptive` (the stall history is the physical 1.2.2 device's) and the matrix runs explicitly at every virtual-HEM gate and at the physical validation; the 1.2.2 records move to History; verified → needs-reverify until STEP-M14-050 (raw sign leg) and STEP-M14-100 (vocabulary, get record). Rev 3 = 2026-08-06 (M8 gate): `disruptive` placement; rev 2 = the 21 → 23 type-count fix
+source: ARCHITECTURE.md §11 (M5 gate); user decision 2026-07-16 (M5 decomposition); firmware v1.2.2 api_keymgmt.c:866-963 (create type vocabulary, ground truth per REQ-MGMT §8); approved 2026-07-16; rev 4 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D6 (ECDSA raw r||s; the crypto shim's local ehem_ecdsa_verify takes raw r||s; sig_len), D16 (24 creatable types with SHA1; get returns the flag-set record) and D20 (keygen matrix stays `disruptive`, run explicitly at the gates on the virtual HEM) of the M14 decomposition; rev 6 2026-12-13: the user's decision after the physical 1.3.1 runs (STEP-M14-310: no stall; KNOWN-ISSUES "Device stalls/hangs", re-test paragraph); ARCHITECTURE.md §11 M14 phases 2-3 and 7-8; OAS 1.3.1 436 (raw r||s), 4742-4760 (resulting flags per type; NIST keys without a mode have none), 11227-11241 (type / mode table), 11417-11420 (24 type names), 11949-11953 (signature sizes), 4627-4630 (get of a deleted KID → 404) (requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); firmware Firmware/src/api_keymgmt.c:1410-1418 (SHA1) at tag 1.3.1; the M14 keymgmt study 2026-11-26 (items keygen-matrix-1-3-1, keytype-ecdsa-raw) and classic study (item ecdsa-raw-rs; tests/disruptive/test_keygen_matrix_live.c:41, :59-93, :282-305); baseline run 2026-11-26 on the virtual HEM (the disruptive label was not run; test_sign_live received 64-byte P-256 and 96-byte P-384 raw signatures)
 depends_on: ["REQ-KEY-001", "REQ-KEY-003", "REQ-KEY-004", "REQ-KEY-005", "REQ-KEY-006", "REQ-OPS-001", "REQ-TEST-002", "REQ-TEST-003", "REQ-TEST-008"]
 supersedes: null
 superseded_by: null
@@ -50,17 +50,26 @@ time** (repo capacity is small), and cleanup failures fail the test
 seed, ML-KEM, ML-DSA, ECDH) belong to the operation REQs' own live tests,
 not to the matrix.
 
-**Suite placement (rev 3, M8 gate, user decision 2026-08-06; kept by rev
-4):** the matrix runs under the **`disruptive`** CTest label, not
-`integration`. On the physical fw 1.2.2 device it reproducibly
+**Suite placement (rev 6, user decision 2026-12-13):** the matrix runs
+under the **`integration`** CTest label, with the rest of the live suite:
+it needs `EHEM_TEST_URL` and `EHEM_TEST_PASSPHRASE` only (exit 77 without
+them), not `EHEM_ALLOW_DISRUPTIVE`. The physical 1.3.1 device ran it
+without a stall — alone, paced and unpaced, after the full suite
+(STEP-M14-310) — so the reason for the `disruptive` label below is
+history. Each run leaves 24 deleted records in the append-only key store
+until a reclaim (REQ-SYS-017), against a few hundred per integration run.
+
+*History of the placement (rev 3, M8 gate, user decision 2026-08-06;
+kept by rev 4 and 5):* the matrix ran under the `disruptive` CTest label,
+not `integration`. On the physical fw 1.2.2 device it reproducibly
 HARD-STALLED the firmware — 4/4 that day, including alone on a freshly
 power-cycled, orphan-free, otherwise idle device (died in the FIRST
 family's sign; near-identical ops in test_sign_live passed minutes
 earlier) — and recovery was a physical power-cycle, the definition of
 disruptive here (fw 1.2.2, history; the KNOWN-ISSUES stall entry has the
 full record). Rev 4: the virtual HEM has no such history, but the label
-stays until the physical 1.3.1 device has run the matrix (STEP-M14-310);
-until then it runs **explicitly** at every virtual-HEM gate
+stayed until the physical 1.3.1 device had run the matrix (STEP-M14-310);
+until then it ran **explicitly** at every virtual-HEM gate
 (`./dev test it -d --virtual`, which selects the `disruptive` label and
 sets `EHEM_ALLOW_DISRUPTIVE=1`; REQ-BUILD-004) and is reported with the
 gate's evidence. ML-KEM / ML-DSA key generation is slow; the per-operation
@@ -172,11 +181,28 @@ matrix runs.
       shape guard replaced the count assert (11:08:49-11:10:21Z, the test's
       clock 89 s): 24 / 24 green, the same strings and signature lengths;
       no `EHEMTEST` record left.
-- [ ] Physical validation (STEP-M14-310): the full matrix is green on the
+- [x] Physical validation (STEP-M14-310): the full matrix is green on the
       physical 1.3.1 device; whether the 1.2.2 stall recurs is recorded
       here and in KNOWN-ISSUES, and the placement (`disruptive` or
       `integration`) is decided then and recorded as a revision of this
       REQ.
+      — STEP-M14-310, two physical PPAs rev 2.2 on v2.0.0-rc1's tree,
+      `EHEM_ALLOW_DISRUPTIVE=1`, all 24 rows create → list → get / classify
+      → sign (64 / 96 / 132 / 64 / 64 / 114 B, verified locally) → delete
+      → 404: on the 1.3.1 DIAG image 2026-12-05 (the disruptive label, 48
+      s) and on the 1.3.1 release image 2026-12-11 (the disruptive label,
+      45 s) and 2026-12-12 (alone and unpaced, right after
+      three back-to-back integration runs — unpaced 554 s, paced 830 s,
+      unpaced 574 s — 49 s; uptime on without a reset, `fls` 0, no
+      `FAULT_RESET` in the readable audit files). No stall: recorded in
+      KNOWN-ISSUES ("Device stalls/hangs", re-test paragraph). Placement:
+      the user's decision of 2026-12-13 — `integration` (rev 6).
+- [ ] Rev 6: `test_keygen_matrix_live` lives in `tests/integration/`,
+      carries the CTest label `integration` (not `disruptive`), skips with
+      77 without `EHEM_TEST_URL` or `EHEM_TEST_PASSPHRASE` and needs no
+      `EHEM_ALLOW_DISRUPTIVE`; the `integration` label is green with it on
+      the virtual HEM (`./dev test it --virtual`), and the `disruptive`
+      label runs the other four tests.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):** the 1.2.2 vocabulary
 (api_keymgmt.c:866-963) had 23 types; the NIST keys defaulted to

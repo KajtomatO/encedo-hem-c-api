@@ -299,7 +299,8 @@ static inline int ehem_test_cert_name_matches(const char *cert_name,
  * Apply the optional client-side request pace (REQ-NET-006) from
  * EHEM_TEST_PACE_MS onto `opts`. Pacing throttles the suite's back-to-back
  * load (it was the first line against the fw-1.2.2 unit's stalls —
- * KNOWN-ISSUES; ./dev defaults it to 150 ms). The SDK itself reads no
+ * KNOWN-ISSUES; unset = no pace, ./dev's 150 ms default went on 2026-12-13,
+ * STEP-M14-311). The SDK itself reads no
  * environment — the test harness does, and passes it as the option, keeping
  * the "config arrives as parameters" rule.
  */

@@ -575,10 +575,12 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
 - **Disruptive** (label `disruptive`; renamed from *dangerous*, user
   decision 2026-07-16): operations that mutate device availability or
   state — on firmware 1.3.x the storage unlock (USB exposure), a dangling
-  broker registration, the key-generation matrix (kept until the physical
-  1.3.1 device has run it), the key-storage reclaim (a reboot) and the
+  broker registration, the key-storage reclaim (a reboot) and the
   device reboot itself (`test_reboot_live`, REQ-SYS-005 rev 5, user
-  decision 2026-12-03); a firmware upgrade would belong here too. Device wipe and initialisation
+  decision 2026-12-03); a firmware upgrade would belong here too. The
+  key-generation matrix was here from 2026-08-06 (the fw 1.2.2 stall) until
+  the physical 1.3.1 device ran it without a stall; it is `integration`
+  since 2026-12-13 (REQ-TEST-004 rev 6, STEP-M14-311). Device wipe and initialisation
   are not in this label (below). Run deliberately, attended, against a
   device you own; in CI only by the live job, against the module that job
   created (user decision 2026-11-29). Excluded from the default CTest run;
@@ -1546,7 +1548,8 @@ REQUIREMENTS-MANAGEMENT.md §4.2. `src/tools/hem-tool/` — the CLI, inside
           leaves state at `api.encedo.com`, a broker registration),
           `test_defrag_start_live` (its accepted 202 restarts the module;
           with `trusted_ts` on the next login needs the SDK's recovery
-          check-in) and `test_keygen_matrix_live` — runs against the job's
+          check-in) and `test_keygen_matrix_live` (moved to `integration`
+          on 2026-12-13, REQ-TEST-004 rev 6 — four binaries since) — runs against the job's
           own module only, never against a hosted or physical one.
           `disposable` (REQ-TEST-010, decision 3) runs last: its tests wipe
           the module (classic and factory), probe it uninitialised, check
@@ -1856,7 +1859,9 @@ not in a milestone (user decision 2026-10-07).
    daily accumulates thousands of deleted records, and a full store answers
    409. *Mitigation:* `ehem_system_defrag_check` / `_start` (REQ-SYS-016,
    REQ-SYS-017) — the reclaim reboots the device, so it is a disruptive,
-   attended action; the keygen matrix stays `disruptive`.
+   attended action. The keygen matrix (24 deleted records a run) is in
+   `integration` since 2026-12-13 (REQ-TEST-004 rev 6): the store's growth
+   is a reclaim question, not a reason to keep it out of the suite.
 11. **Cross-repository harness coupling** (M14). encedo-hem-tool's live
    suites include `tests/support/integration_env.h` and `ehem_test_keys.h`
    from the SDK submodule, so a change to the firmware gate, the target

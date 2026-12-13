@@ -148,8 +148,11 @@ environment or `./hem.env` as before — the firmware gate below refuses a
 target that is not on 1.3.x.
 
 `./dev` retries a failed test (`EHEM_TEST_REPEAT`, the number of attempts per
-failing test, default 3 — ctest `--repeat until-pass:<n>`) and paces requests
-(`EHEM_TEST_PACE_MS`, default 150 ms). `EHEM_TEST_REPEAT=1`
+failing test, default 3 — ctest `--repeat until-pass:<n>`). It paces requests
+only when `EHEM_TEST_PACE_MS` is set (milliseconds before each request); the
+150 ms default that answered the fw 1.2.2 load stall was dropped on 2026-12-13
+(STEP-M14-311: the physical 1.3.1 device ran the suite unpaced without a
+stall). `EHEM_TEST_REPEAT=1`
 shows flakes instead of hiding them; record runs use it. The live tests sweep
 and create `EHEMTEST` keys on the module, so never run two live suites against
 one module at the same time.
@@ -276,18 +279,20 @@ export EHEM_TEST_PASSPHRASE="..."
 EHEM_ALLOW_DISRUPTIVE=1 ctest --test-dir build -L disruptive --output-on-failure
 ```
 
-The five disruptive tests and why each is gated (firmware 1.3.x):
+The four disruptive tests and why each is gated (firmware 1.3.x):
 
 | Test | REQ | Why disruptive |
 |---|---|---|
 | `test_storage_live` | REQ-SYS-010 | a successful unlock exposes the disk to whatever host the device's USB port is attached to (a virtual HEM has none). The 1.2.2 reason — the handlers read an uninitialised pointer — is fixed in 1.3.1 (KNOWN-ISSUES history) |
 | `test_notify_register_live` | REQ-AUTH-008 | a broker pairing registration that stays dangling in the cloud |
-| `test_keygen_matrix_live` | REQ-TEST-004 | 24 key types created and deleted in one run — long (ML-KEM / ML-DSA key generation is slow) and every delete adds a deleted record to the append-only key store (KNOWN-ISSUES); kept here until the physical 1.3.1 device has run it (STEP-M14-310), because it reproducibly stalled the fw-1.2.2 unit |
 | `test_defrag_start_live` | REQ-SYS-017 | the key-storage reclaim request: when the module has something to reclaim it **reboots** and rewrites its key storage — every token of every user ends; the test waits for the restart and checks that its `EHEMTEST` key keeps its KID and label |
 | `test_reboot_live` | REQ-SYS-005 | `ehem_system_reboot()` **reboots** the module — every token of every user ends. The test waits for the new instance (a down gap, or an uptime below the one read before: the virtual HEM swaps the boot in inside the reboot request), bounded at 180 s / 180 status probes, then makes an authenticated call on the same context, which succeeds only through the transparent re-login (the virtual HEM has no clock after a reboot: with `trusted_ts` on, the init default, that login goes through the SDK's RTC check-in); it prints the timings. `RUN_SERIAL`: never beside another test under `ctest -j` |
 
 To run one of them alone, call its binary with `EHEM_ALLOW_DISRUPTIVE=1`
-(`./dev test it -d` runs all five). Device wipe and initialisation are not
+(`./dev test it -d` runs all four). The keygen matrix
+(`test_keygen_matrix_live`, REQ-TEST-004) was the fifth until 2026-12-13: it
+reproducibly stalled the fw 1.2.2 unit, not the physical 1.3.1 device
+(STEP-M14-310), and runs in `integration` since (REQ-TEST-004 rev 6). Device wipe and initialisation are not
 in this label: against a hosted or physical module they are attended only,
 and their live tests are the `disposable` class below, which runs only
 against a module the run itself created (REQ-TEST-007 rev 3). hem-tool's
@@ -473,8 +478,9 @@ A fresh module per policy: the policy is set once at init, and so is the
 KDF count — a module initialised at one count accepts sign-ins at that
 count only, so keep `EHEM_TEST_KDF_ITERS` the same for the helper and every
 `ctest` call (or unset for all of them). The job runs
-unpaced (`EHEM_TEST_PACE_MS=0`): the 150 ms default of `./dev` answers a fw
-1.2.2 device stall the playground does not emulate; unpaced, a leg's tests
+unpaced (`EHEM_TEST_PACE_MS=0`, which is also `./dev`'s default since
+2026-12-13: the 150 ms pace answered a fw 1.2.2 device stall that neither the
+playground nor the physical 1.3.1 device shows); unpaced, a leg's tests
 take about 8 minutes instead of about 13 (measured locally 2026-11-29). Most
 of the rest was sign-ins: the client's PBKDF2 (600 000 rounds, ~0.56 s on the
 dev host) — 1000 rounds since REQ-BUILD-012 rev 3 — and the module's 500 ms
@@ -488,6 +494,7 @@ default 300; unit tests keep CTest's default). The slowest binary took
 101 s on the hosted virtual HEM and 72 s on a local one, and `./dev test
 it`'s `until-pass` retries get the limit per attempt. CTest applies
 `ctest --timeout` only to tests without the property, so a slower target —
-the physical 1.3.1 device of STEP-M14-310, where the 24-type
-`test_keygen_matrix_live` may take longer — needs a configure with a larger
-value: `cmake -B build -DEHEM_LIVE_TEST_TIMEOUT=900`.
+a slower device than the ones measured — needs a configure with a larger
+value: `cmake -B build -DEHEM_LIVE_TEST_TIMEOUT=900`. (The 24-type
+`test_keygen_matrix_live` took 45-49 s on the physical 1.3.1 device,
+STEP-M14-310.)

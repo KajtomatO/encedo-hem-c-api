@@ -248,9 +248,11 @@ ctest --test-dir build -L unit --output-on-failure
 
 - **`disruptive`** — mutates device availability or state: the storage
   unlock/lock (it exposes a disk to the USB host), a dangling broker
-  registration, the key-generation matrix (kept here until the physical
-  1.3.1 device has run it — it stalled the firmware 1.2.2 unit) and the
-  key-storage reclaim (it reboots the device). Run deliberately and
+  registration, the key-storage reclaim and the device reboot (both
+  restart the device and end every token). The key-generation matrix,
+  here until 2026-12-13 because it stalled the firmware 1.2.2 unit, runs
+  in `integration` since the physical 1.3.1 device ran it without a
+  stall. Run deliberately and
   attended against a real device; in CI only the `live` job runs it,
   against the module that job created; requires both the label and
   `EHEM_ALLOW_DISRUPTIVE=1`.
