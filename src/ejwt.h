@@ -2,7 +2,8 @@
  * ejwt.h — base64 codecs + compact eJWT builder for the login flow.
  *
  * implements: REQ-AUTH-001 (the eJWT the passphrase login POSTs to
- *             /api/auth/token — ARCHITECTURE.md §5)
+ *             /api/auth/token — ARCHITECTURE.md §5), REQ-AUTH-014 (its scope
+ *             claim for a scope set)
  *
  * INTERNAL header — not shipped in include/ehem/, never part of the public ABI.
  *
@@ -14,6 +15,7 @@
 #ifndef EHEM_EJWT_H
 #define EHEM_EJWT_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -49,6 +51,20 @@ size_t ehem_b64url_decode(const char *in, size_t in_len,
                           uint8_t *out, size_t out_cap);
 
 /*
+ * The firmware 1.3.x strict check for standard base64 input (OAS 1.3.1
+ * "Encodings", 362-372): true when the `n` chars at `s` are non-empty, a
+ * multiple of 4 long, use only the standard alphabet (A-Z a-z 0-9 + /, so
+ * '-' / '_' and every whitespace character are refused), carry '=' padding
+ * only at the end (at most two), and are canonical — the unused low bits of
+ * the last data character are zero ("Zg==" passes, "Zh==" does not). A
+ * NULL `s` is false. The device answers 400 to anything else, so a binding
+ * that forwards caller base64 checks it first.
+ *
+ * implements: REQ-SYS-004 (the install-cert chain, D26)
+ */
+bool ehem_b64_std_is_canonical(const char *s, size_t n);
+
+/*
  * Build the compact eJWT for a login challenge (REQ-AUTH-001). Mirrors the
  * python client's build_ejwt boundary, except the passphrase-derived material
  * (shared secret + user public key) is produced by the crypto shim and passed
@@ -56,7 +72,9 @@ size_t ehem_b64url_decode(const char *in, size_t in_len,
  *
  *   jti           challenge.jti           → "jti" claim (string)
  *   spk           challenge.spk           → "aud" claim (verbatim passthrough)
- *   scope         requested scope         → "scope" claim
+ *   scope         requested scope set     → "scope" claim: one value → a
+ *                 (values joined by one    JSON string (the 1.x bytes); more
+ *                 space, REQ-AUTH-014)     → a JSON array in that order
  *   user_pub[32]  user X25519 public key  → "iss" (standard base64, padded)
  *   shared[32]    ECDH shared secret      → HMAC-SHA256 key
  *   now           current unix time       → "iat" claim
@@ -74,8 +92,10 @@ size_t ehem_b64url_decode(const char *in, size_t in_len,
  * jti/aud/exp/iat/iss/scope; the signature is HMAC-SHA256 over
  * "<header>.<payload>". On success *out_ejwt is a freshly allocated,
  * NUL-terminated token — free it with ehem_ejwt_free(). Returns EHEM_ERR_ARG on
- * a NULL argument, EHEM_ERR_NOMEM on allocation failure, EHEM_ERR_PROTOCOL if a
- * crypto step fails.
+ * a NULL argument or a `scope` with an empty value (a leading, trailing or
+ * double space — the grammar itself is the caller's, REQ-AUTH-013),
+ * EHEM_ERR_NOMEM on allocation failure, EHEM_ERR_PROTOCOL if a crypto step
+ * fails.
  */
 ehem_rc ehem_ejwt_build(const char *jti, const char *spk,
                         const char *scope,

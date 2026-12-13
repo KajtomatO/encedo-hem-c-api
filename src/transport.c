@@ -1,7 +1,7 @@
 /*
  * transport.c — transport vtable dispatch and response ownership helpers.
  *
- * implements: REQ-NET-001
+ * implements: REQ-NET-001, REQ-API-014 (ehem_response_free wipes every body)
  *
  * Implementation-agnostic glue only: no libcurl here (that is transport_curl.c,
  * STEP-M1-060) and no fake here (tests/support). This file just dispatches
@@ -10,6 +10,8 @@
 #include "transport.h"
 
 #include <stdlib.h>
+
+#include "crypto_shim.h"   /* ehem_zeroize */
 
 ehem_rc ehem_transport_send(const ehem_transport *t,
                             const ehem_request *req,
@@ -65,7 +67,14 @@ void ehem_response_free(ehem_response *resp)
         free((void *)resp->headers[i].value);
     }
     free(resp->headers);
-    free(resp->body);
+    /* Every body is wiped before release (REQ-API-014): the transport cannot
+     * tell a reply carrying a shared secret, a plaintext or a bearer from
+     * any other, and device bodies are a few KB at most. The NUL terminator
+     * past body_len is already zero. */
+    if (resp->body != NULL) {
+        ehem_zeroize(resp->body, resp->body_len);
+        free(resp->body);
+    }
 
     resp->status       = 0;
     resp->headers      = NULL;

@@ -44,6 +44,10 @@ native() { if [ "$OS" = "windows" ]; then cygpath -m "$1"; else printf '%s' "$1"
 
 VERSION="$(sed -n -E '/^project\(encedo-hem/,/\)/{s/^[[:space:]]*VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+).*/\1/p}' CMakeLists.txt | head -1)"
 [ -n "$VERSION" ] || fail "cannot read the project version from CMakeLists.txt"
+# The shared library's SONAME follows the project major (SOVERSION, REQ-API-012):
+# libencedo-hem.so.<major>. Nothing below spells a major — the Linux -shared
+# checks read the SONAME from the built library and hold it to this.
+MAJOR="${VERSION%%.*}"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 CURL_VERSION="$(pkg-config --modversion libcurl)"
 if [ "$OS" = "windows" ]; then EXT=zip; X=.exe; else EXT=tar.gz; X=; fi
@@ -124,10 +128,21 @@ if [ "$VARIANT" = shared ]; then
   else
     LIB="$(find "$STAGE/lib" -name 'libencedo-hem.so.*.*' -type f)"
     [ -n "$LIB" ] || fail "no libencedo-hem.so.<version> in the package"
+    [ "$(basename "$LIB")" = "libencedo-hem.so.$VERSION" ] \
+      || fail "the library is $(basename "$LIB"), not libencedo-hem.so.$VERSION"
     DYN="$(readelf -d "$LIB")"
     echo "$(basename "$LIB"):"
     # shellcheck disable=SC2001  # indenting a multi-line value
     echo "$DYN" | grep -E 'SONAME|NEEDED|RUNPATH|RPATH' | sed 's/^/  /'
+    # The SONAME (DT_SONAME) the consumers record and resolve: derived here,
+    # never hard-coded (REQ-BUILD-010 rev 5 — major 1 up to 1.2.1, major 2
+    # from 2.0.0), and it must be the project major's; the package ships the
+    # link of that name, which the loader looks up.
+    SONAME="$(echo "$DYN" | sed -n -E 's/.*\(SONAME\).*\[(.*)\].*/\1/p')"
+    [ -n "$SONAME" ] || fail "no SONAME in $(basename "$LIB")"
+    [ "$SONAME" = "libencedo-hem.so.$MAJOR" ] \
+      || fail "SONAME $SONAME does not follow the project major (libencedo-hem.so.$MAJOR)"
+    [ -L "$STAGE/lib/$SONAME" ] || fail "no lib/$SONAME link in the package"
     # shellcheck disable=SC2016  # comparing against the literal $ORIGIN
     echo "$DYN" | grep -q 'RUNPATH.*\[\$ORIGIN\]' || fail "RUNPATH is not \$ORIGIN"
     echo "$DYN" | grep -q "NEEDED.*\[$WLIB_NAME\]" || fail "the library does not need $WLIB_NAME"
@@ -377,7 +392,7 @@ for c in $CONSUMERS; do
     if echo "$L" | grep -q 'not found'; then fail "$c: a library is not found"; fi
     if [ "$VARIANT" = shared ]; then
       # Fixed strings: the label in the path carries a '+'.
-      echo "$L" | grep -q -F "libencedo-hem.so.1 => $PKG/lib/" || fail "$c: libencedo-hem not from the package"
+      echo "$L" | grep -q -F "$SONAME => $PKG/lib/" || fail "$c: $SONAME not from the package"
       echo "$L" | grep -q -F "$WLIB_NAME => $PKG/lib/$WLIB_NAME" \
         || fail "$c: $WLIB_NAME not from the package (a system copy?)"
     elif echo "$L" | grep -E -q 'libencedo-hem|libcurl|libssl|libcrypto|libwolfssl'; then

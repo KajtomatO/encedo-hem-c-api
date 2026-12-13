@@ -41,6 +41,8 @@ requirements/
   TEMPLATE.md                    requirement template (copy to start a new REQ)
   REQ-<AREA>-<NNN>-<slug>.md     one file per requirement; never renamed, never deleted
   TRACE.md                       GENERATED traceability matrix — do not hand-edit
+  start_point/                   vendored external contracts (the encedo-pkcs11 extract, the HEM API 1.3.1 OpenAPI)
+scripts/trace/                   the §4.3 generator (trace_gen.py) and its per-run prose (trace_cfg.py)
 workplan/
   TEMPLATE.md                    step template
   todo/                          approved steps, not started (freely editable here)
@@ -160,8 +162,16 @@ points, not every touched line. The greppable ground-truth patterns are
    - REQs in `needs-reverify`
 7. Report the summary in chat.
 
+The procedure is scripted: `scripts/trace/trace_gen.py` performs steps 1–4
+and 6 and prints the step-5 transition candidates; the statuses themselves
+are edited in the REQ files. Its hand-kept prose (the generation stamp, the
+notes under the totals, the open milestone) is in
+`scripts/trace/trace_cfg.py`, which is edited on every regeneration. Run it
+without an argument for the summary only; with `requirements/TRACE.md` it
+rewrites the matrix.
+
 **Read-only variant** ("coverage check"): steps 1–4 + report only; no files
-written, no status changes.
+written, no status changes (`scripts/trace/trace_gen.py` without an argument).
 
 ## 5. Implementation work (workplan)
 
@@ -298,14 +308,20 @@ Claude SHOULD propose capturing it as a REQ on the spot.
   | Source | Authoritative for |
   |---|---|
   | the real HEM device (dev machine, later CI) | final arbiter for all device behavior; wins over every document |
+  | encedo_firmware source at the targeted release tag (`1.3.1`, 38b47c5f, since M14) | what the firmware does where a document leaves room; the OpenAPI file below was generated from it and defers to it |
+  | `requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml` (vendored 2026-11-26, SHA-256 in its README) | the contract since M14 (firmware 1.3.x): endpoints, payloads, status codes, limits. Cited as `OAS <line>`. Its companion `openapi_1.3.1_vs_HEM_API_reference_1.3.x.md` lists where the human reference `HEM_API_reference_1.3.x.md` is wrong |
+  | the virtual HEM ([hem-playground](https://github.com/encedo/hem-playground)) | the development test vehicle since M14, not the contract: every difference from the OpenAPI file is logged in `docs/FW-1.3.1-DIFFERENCES.md`, and the physical device settles it |
   | Encedo Manager (implementation) | the auth flow: KDF choice and exact KDF parameters (user decision 2026-07-15). "Implementation" means what the Manager's pages load — `assets/build.js` via `index.html`/`index.htm`; the legacy `assets/encedo.js` and `assets/core2.js` still in its repository are not run by the login/init pages and are not a source |
-  | https://github.com/KajtomatO/encedo-hem-api-doc | HEM REST API endpoints, request/response payloads, error codes; its `DISCREPANCIES.md` records known doc/implementation divergences |
+  | https://github.com/KajtomatO/encedo-hem-api-doc | HEM REST API endpoints, request/response payloads, error codes of firmware 1.2.2 (the SDK up to 1.2.1); its `DISCREPANCIES.md` records known doc/implementation divergences. History since M14 — the OpenAPI file above replaces it |
   | https://github.com/KajtomatO/encedo-hem-python-api | working client reference: auth/token caching behavior, TLS handling, `wipe_keys.py` protected-key policy |
   | `requirements/start_point/encedo-pkcs11/` (`hem.h`, `REQUIREMENTS-hem.md`) | the consumer contract: what encedo-pkcs11 needs from this SDK (HEM-SDK-1…9, error-condition set) |
   | https://github.com/KajtomatO/encedo-hem-tool | hem-tool — its behaviour, release procedure and the `REQ-TOOL-*` ids (moved there at SDK 1.2.0 with the split of 2026-10-27, same ids); the `REQ-TOOL-*` files in this repository are superseded records with frozen text, and `superseded_by` may name a requirement there |
 
   Precedence when sources conflict: device > Encedo Manager > API doc;
-  conflicts are recorded in the affected REQ, not silently resolved.
+  for firmware 1.3.x (M14 on): device > firmware source > the OpenAPI file >
+  the HEM API reference, with Encedo Manager still authoritative for the
+  login KDF; conflicts are recorded in the affected REQ, not silently
+  resolved.
 
 - **No silent state changes.** Every status transition, folder move, or
   generated-file update appears in a commit and/or a chat report.

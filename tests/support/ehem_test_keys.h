@@ -6,7 +6,8 @@
  *           a prefix sweep clears leftovers from interrupted runs)
  *
  * Header-only and PUBLIC-API-only (like integration_env.h) so it works for
- * integration tests that link the shared library. A test:
+ * live tests that see the public headers only (ehem_add_integration_test's
+ * targets: the static SDK target, include/ on the path, no src/). A test:
  *   1. mints labels with ehem_test_label() (always EHEMTEST-prefixed),
  *   2. registers each created kid with ehem_test_track(),
  *   3. calls ehem_test_cleanup() from its teardown (runs whether the body
@@ -42,7 +43,14 @@ typedef struct ehem_test_keyreg {
 /*
  * Mint a unique EHEMTEST-prefixed label into `buf` (cap ≥ 32). Unique per call
  * within a run — prefix + wall-clock seconds + a monotonic counter — and always
- * within the device's 31-byte label limit (worst case ~26 chars).
+ * within the label limit (worst case ~26 chars): firmware 1.3.x's and the
+ * SDK's 1..EHEM_KEY_LABEL_MAX (64) printable ASCII (OAS 1.3.1 11397-11404,
+ * include/ehem/keymgmt.h; fw 1.2.2 allowed 32 — history). A test that needs a
+ * 64-character label builds it from this prefix itself. The descr prefix
+ * "EXTAID" is reserved for paired authenticators (create / import / derive /
+ * update refuse it), so no test key made through those calls carries it; the
+ * pairing record test_ext_pair_live makes through ext/validate does (descr
+ * "EXTAID" + pid), and its EHEMTEST label lets ehem_test_sweep() remove it.
  */
 static inline void ehem_test_label(char *buf, size_t cap)
 {
@@ -107,7 +115,7 @@ static inline int ehem_test_sweep(ehem_ctx *ctx)
     size_t i;
     int swept = 0;
 
-    if (ehem_key_list_all(ctx, &page) != EHEM_OK) {
+    if (ehem_key_list_all(ctx, 0, &page) != EHEM_OK) {
         return -1;
     }
     for (i = 0; i < page->listed; i++) {

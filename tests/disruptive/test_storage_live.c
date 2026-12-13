@@ -1,18 +1,25 @@
 /*
  * test_storage_live.c — ATTENDED live probe of storage unlock/lock.
  *
- * verifies: REQ-SYS-010 (live: unlock disk 0 read-only → lock disk 0; the
- *           device stays responsive — resolving the uninitialized-`sub`
- *           firmware bug's practical behavior and the python OQ-24 "no-op"
- *           observation; rw-scope variant probed)
+ * verifies: REQ-SYS-010 (live: unlock disk 0 read-only → status still
+ *           served mid-unlock → lock disk 0; the rw-scope variant probed and
+ *           re-locked; an EPA build's 404 skips with a note; disk 0 left in
+ *           the mode the run found it in)
  *
- * DISRUPTIVE-gated ON PURPOSE for the first runs (REQ-SYS-010): both
- * v1.2.2 storage handlers read an UNINITIALIZED pointer in their scope
- * check — a hard-fault would self-reset the device mid-call. Run attended.
- * Once proven stable, the REQ's open criterion decides whether this moves
- * to the plain `integration` label. Side effect while unlocked: the microSD
- * partition becomes visible to whatever host the device's USB is plugged
- * into (locked again before exit).
+ * DISRUPTIVE-labelled (REQ-SYS-010, decided 2026-07-18): a successful unlock
+ * exposes the microSD partition to whatever host the device's USB port is
+ * plugged into — not an unattended every-suite side effect (locked again
+ * before exit). The label's other 1.x reason, the uninitialised-`sub` read in
+ * the firmware 1.2.2 handlers, is history: firmware 1.3.x sets it before the
+ * check (DEV-463). On the virtual HEM there is no USB host, so a run there
+ * proves the API path only.
+ *
+ * The run leaves disk 0 as it found it (STEP-M14-310 finding, 2026-12-05: a
+ * PPA whose disk 0 powers up unlocked rw lost the card on its USB host until
+ * the next reboot). The group setup reads disk 0's mode from the status
+ * `storage` array ("<sectors-1>:rw" / ":ro" / ":-"); the group teardown
+ * unlocks it again in that mode — after a lock it stays locked. No `storage`
+ * array (EPA) or a mode the setup cannot read: nothing to restore.
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -26,6 +33,91 @@
 #include "ehem/storage.h"
 #include "ehem/system.h"
 #include "integration_env.h"
+
+/* Disk 0's mode at the start of the run: 'w' (rw), 'r' (ro), '-' (locked or
+ * not ready), 0 = not known (no status, no storage array, an unknown form). */
+static char g_disk0_start;
+
+static char disk0_mode(ehem_ctx *ctx, char *text, size_t text_len)
+{
+    ehem_status_info *st = NULL;
+    char mode = 0;
+
+    if (text_len > 0) {
+        snprintf(text, text_len, "(none)");
+    }
+    if (ehem_system_status(ctx, &st) != EHEM_OK) {
+        return 0;
+    }
+    if (st->storage_count >= 1 && st->storage[0] != NULL) {
+        const char *colon = strrchr(st->storage[0], ':');
+        if (text_len > 0) {
+            snprintf(text, text_len, "%s", st->storage[0]);
+        }
+        if (colon != NULL) {
+            if (strcmp(colon, ":rw") == 0) {
+                mode = 'w';
+            } else if (strcmp(colon, ":ro") == 0) {
+                mode = 'r';
+            } else if (strcmp(colon, ":-") == 0) {
+                mode = '-';
+            }
+        }
+    }
+    ehem_system_status_free(st);
+    return mode;
+}
+
+static int group_setup(void **state)
+{
+    (void)state;
+    ehem_ctx *ctx = NULL;
+    char text[64];
+
+    g_disk0_start = 0;
+    if (ehem_test_ctx(&ctx) != EHEM_OK) {
+        return 0; /* the tests' own ehem_test_ctx() asserts report it */
+    }
+    g_disk0_start = disk0_mode(ctx, text, sizeof text);
+    printf("[storage probe] disk0 at start: %s\n", text);
+    ehem_ctx_destroy(ctx);
+    return 0;
+}
+
+static int group_teardown(void **state)
+{
+    (void)state;
+    ehem_ctx *ctx = NULL;
+    char text[64];
+    ehem_rc rc;
+    int failed = 0;
+
+    if (g_disk0_start != 'w' && g_disk0_start != 'r') {
+        return 0; /* locked, not ready or unknown at the start: nothing to restore */
+    }
+    if (ehem_test_ctx(&ctx) != EHEM_OK) {
+        fprintf(stderr, "[storage probe] restore: no context\n");
+        return -1;
+    }
+    rc = ehem_login(ctx, ehem_test_passphrase());
+    if (rc == EHEM_OK) {
+        rc = ehem_storage_unlock(ctx, 0, g_disk0_start == 'w' ? 1 : 0);
+    }
+    printf("[storage probe] restore disk0 %s: rc=%s http=%ld\n",
+           g_disk0_start == 'w' ? "rw" : "ro", ehem_rc_str(rc),
+           ehem_last_error(ctx)->http_status);
+    if (rc != EHEM_OK) {
+        failed = -1;
+    } else if (disk0_mode(ctx, text, sizeof text) != g_disk0_start) {
+        fprintf(stderr, "[storage probe] restore: disk0 reads %s\n", text);
+        failed = -1;
+    } else {
+        printf("[storage probe] disk0 at end: %s\n", text);
+    }
+    ehem_logout(ctx);
+    ehem_ctx_destroy(ctx);
+    return failed;
+}
 
 static void test_storage_unlock_lock_ro(void **state)
 {
@@ -49,8 +141,8 @@ static void test_storage_unlock_lock_ro(void **state)
     }
     assert_int_equal(rc, EHEM_OK);
 
-    /* The device survived the uninitialized-`sub` scope check — confirm it
-     * is still serving requests, then withdraw the partition. */
+    /* Confirm the device still serves requests mid-unlock, then withdraw
+     * the partition. */
     assert_int_equal(ehem_system_status(ctx, &st), EHEM_OK);
     ehem_system_status_free(st);
 
@@ -98,5 +190,5 @@ int main(void)
         cmocka_unit_test(test_storage_unlock_lock_ro),
         cmocka_unit_test(test_storage_rw_scope_variant),
     };
-    return cmocka_run_group_tests(tests, NULL, NULL);
+    return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }

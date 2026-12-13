@@ -6,7 +6,11 @@
  *           hand-decrypt against the firmware construction — K = HMAC(key=
  *           ECDH, msg=jti), AES-128-CBC K[0..15]/K[16..31], pad-byte=count,
  *           trailer = HMAC(key=K, msg=unpadded); HS256 JWT build/open/peek
- *           with the byte-identical login-eJWT header)
+ *           with the byte-identical login-eJWT header; two REAL captured
+ *           authreqs verified + decrypted offline — firmware 1.2.2 (one
+ *           value) and firmware 1.3.1 from the virtual HEM (a two-value set
+ *           sent as an array, ctx, note: the plaintext is the space-joined
+ *           set, and the sim's own sealing reproduces the device's value))
  */
 #include <stdarg.h>
 #include <stddef.h>
@@ -268,7 +272,8 @@ static void test_scheme_a_matches_firmware_construction(void **state)
     assert_int_equal(ehem_sim_scheme_a_encrypt(scope, jti, ecdh, &value), 0);
     assert_int_equal(value[0], 'A');
 
-    /* K = HMAC-SHA256(key=ECDH secret, msg=jti raw) — api_auth.c:1744. */
+    /* K = HMAC-SHA256(key=ECDH secret, msg=jti raw) — fw 1.3.1
+     * api_auth.c:2477. */
     uint8_t k[32];
     assert_int_equal(ehem_hmac_sha256(ecdh, 32, jti, 32, k), EHEM_OK);
 
@@ -280,17 +285,18 @@ static void test_scheme_a_matches_firmware_construction(void **state)
     size_t ct_len = blob_len - 32;
     assert_int_equal(ct_len, 16);   /* 12-char scope pads to one block */
 
-    /* AES-128-CBC with key=K[0..15], iv=K[16..31] — api_auth.c:1762. */
+    /* AES-128-CBC with key=K[0..15], iv=K[16..31] — api_auth.c:2514. */
     uint8_t plain[64];
     assert_int_equal(ehem_aes128_cbc_decrypt(k, k + 16, blob, ct_len, plain),
                      EHEM_OK);
 
-    /* Pad byte = pad count (api_auth.c:1770), scope before it. */
+    /* Pad byte = pad count (api_auth.c:2524-2534), scope before it. */
     uint8_t pad = plain[ct_len - 1];
     assert_int_equal(pad, 16 - strlen(scope));
     assert_memory_equal(plain, scope, strlen(scope));
 
-    /* Trailer = HMAC-SHA256(key=K, msg=unpadded scope) — api_auth.c:1782. */
+    /* Trailer = HMAC-SHA256(key=K, msg=unpadded scope) — api_auth.c:
+     * 2538-2546 (sealed at :2166). */
     uint8_t tag[32];
     assert_int_equal(ehem_hmac_sha256(k, sizeof k, (const uint8_t *)scope,
                                       strlen(scope), tag), EHEM_OK);
@@ -379,6 +385,96 @@ static void test_live_authreq_fixture(void **state)
     ehem_json_free(payload);
 }
 
+/* The frozen firmware-1.3.1 authreq (ext_authreq_fixture.h, EXT_FX131_*,
+ * captured from the virtual HEM with a two-value scope sent as a JSON array,
+ * a ctx and a note): the HS256 signature verifies with ECDH(request
+ * ephemeral, EIDkey), the claims carry the ctx and the note, the lifetime is
+ * the plain-scope 3600 s, the scope object holds exactly our entry, and that
+ * entry decrypts to the requested values joined by one space — the form the
+ * device seals (OAS 1337-1344) and ext/token parses back into a set.
+ * verifies: REQ-TEST-006 (a 1.3.1 capture verified + decrypted offline) */
+static void test_live_authreq_fixture_131(void **state)
+{
+    (void)state;
+    uint8_t id_priv[32], id_pub[32], eph_priv[32], eid[32], vkey[32];
+    uint8_t jti[32], ecdh[32];
+    unhex(EXT_FX131_IDENTITY_PRIV_HEX, id_priv);
+    unhex(EXT_FX131_REQ_EPH_PRIV_HEX, eph_priv);
+    unhex(EXT_FX131_EID_HEX, eid);
+
+    /* The identity keypair is consistent (the public key the device stored;
+     * re-clamping the clamped scalar is the identity). */
+    {
+        uint8_t want_pub[32];
+        unhex(EXT_FX131_IDENTITY_PUB_HEX, want_pub);
+        assert_int_equal(ehem_x25519_keypair_from_seed(id_priv, NULL, id_pub),
+                         EHEM_OK);
+        assert_memory_equal(id_pub, want_pub, 32);
+    }
+
+    /* Signature: ECDH(EIDkey, our request ephemeral); a wrong key fails. */
+    assert_int_equal(ehem_x25519_shared(eph_priv, eid, vkey), EHEM_OK);
+    ehem_json *payload = ehem_sim_jwt_open(EXT_FX131_AUTHREQ, vkey);
+    assert_non_null(payload);
+    {
+        uint8_t wrong[32];
+        memcpy(wrong, vkey, sizeof wrong);
+        wrong[0] ^= 1;
+        assert_null(ehem_sim_jwt_open(EXT_FX131_AUTHREQ, wrong));
+    }
+
+    const char *sv = NULL;
+    int64_t iat = 0, exp = 0;
+    assert_true(ehem_json_get_string(payload, "ctx", &sv));
+    assert_string_equal(sv, EXT_FX131_CTX);
+    assert_true(ehem_json_get_string(payload, "note", &sv));
+    assert_string_equal(sv, EXT_FX131_NOTE);
+    assert_true(ehem_json_get_int64(payload, "iat", &iat));
+    assert_true(ehem_json_get_int64(payload, "exp", &exp));
+    assert_int_equal(exp - iat, EXT_FX131_LIFETIME);
+    assert_true(ehem_json_get_string(payload, "iss", &sv));
+    {
+        uint8_t iss[32];
+        assert_int_equal(ehem_sim_b64_key(sv, iss), 0);
+        assert_memory_equal(iss, eid, 32);       /* iss = the EID */
+    }
+    assert_true(ehem_json_get_string(payload, "jti", &sv));
+    assert_int_equal(ehem_sim_b64_key(sv, jti), 0);
+
+    /* Exactly one entry — ours, keyed by base64(pid) — on a module with no
+     * other pairing; it decrypts to the space-joined set. */
+    const ehem_json *scope_obj = ehem_json_get(payload, "scope");
+    assert_true(ehem_json_is_object(scope_obj));
+    {
+        char *printed = ehem_json_print(scope_obj);
+        assert_non_null(printed);
+        assert_int_equal(strncmp(printed, "{\"" EXT_FX131_PID_B64 "\":\"A",
+                                 strlen("{\"" EXT_FX131_PID_B64 "\":\"A")), 0);
+        assert_null(strchr(printed, ','));
+        ehem_json_string_free(printed);
+    }
+    const char *value = NULL;
+    assert_true(ehem_json_as_string(ehem_json_get(scope_obj,
+                                                  EXT_FX131_PID_B64), &value));
+    assert_int_equal(ehem_x25519_shared(id_priv, eid, ecdh), EHEM_OK);
+    char *plain = NULL;
+    assert_int_equal(ehem_sim_scheme_a_decrypt(value, jti, ecdh, &plain), 0);
+    assert_string_equal(plain, EXT_FX131_SCOPE);
+    assert_string_equal(plain, "keymgmt:list system:config");
+    free(plain);
+
+    /* The sim's own sealing of the same set under the same K reproduces the
+     * device's value byte for byte (deterministic: CBC with IV = K[16..31]). */
+    {
+        char *mine = NULL;
+        assert_int_equal(ehem_sim_scheme_a_encrypt(EXT_FX131_SCOPE, jti, ecdh,
+                                                   &mine), 0);
+        assert_string_equal(mine, value);
+        free(mine);
+    }
+    ehem_json_free(payload);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -391,6 +487,7 @@ int main(void)
         cmocka_unit_test(test_scheme_a_matches_firmware_construction),
         cmocka_unit_test(test_scheme_a_tamper),
         cmocka_unit_test(test_live_authreq_fixture),
+        cmocka_unit_test(test_live_authreq_fixture_131),
     };
     /* wolfCrypt process-global init — required on Windows (RNG mutex). */
     if (ehem_global_init() != EHEM_OK) {

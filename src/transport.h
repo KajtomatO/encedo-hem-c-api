@@ -157,8 +157,9 @@ void    ehem_transport_backend_describe(ehem_build_info *out);
  * caller-supplied override — the caller owns that one. */
 void ehem_transport_destroy(ehem_transport *t);
 
-/* Release the contents of a response filled by send(). NULL-safe; leaves the
- * struct zeroed so double-free is safe. */
+/* Release the contents of a response filled by send(), the body zeroized
+ * first (REQ-API-014 — every response, secret-bearing or not). NULL-safe;
+ * leaves the struct zeroed so double-free is safe. */
 void ehem_response_free(ehem_response *resp);
 
 #endif /* EHEM_TRANSPORT_H */

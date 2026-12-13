@@ -224,7 +224,8 @@ ehem_json *ehem_sim_jwt_peek(const char *jwt)
 
 /* --- scheme A ------------------------------------------------------------- */
 
-/* K = HMAC-SHA256(key = ecdh, msg = jti) — fw api_auth.c:1527/1744. */
+/* K = HMAC-SHA256(key = ecdh, msg = jti) — fw 1.3.1 api_auth.c:2157 (seal) /
+ * :2477 (open). */
 static int scheme_a_key(const uint8_t jti[EHEM_SIM_KEY_SIZE],
                         const uint8_t ecdh[EHEM_SIM_KEY_SIZE],
                         uint8_t k_out[EHEM_SHA256_SIZE])
@@ -317,7 +318,8 @@ int ehem_sim_scheme_a_decrypt(const char *value,
         goto out;
     }
 
-    /* fw pad check: last byte in 1..16 and <= ct_len (api_auth.c:1770). */
+    /* fw pad check: last byte in 1..16 and <= ct_len (1.3.1 api_auth.c:
+     * 2524-2532). */
     uint8_t pad = blob[ct_len - 1];
     if (pad == 0 || pad > EHEM_AES_BLOCK_SIZE || pad > ct_len) {
         goto out;

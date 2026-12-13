@@ -12,18 +12,26 @@
  * The pieces, mirroring the firmware's expectations:
  *   - X25519 keypairs: an "identity" pair (what /ext/validate imports and
  *     /ext/token authenticates) and per-exchange ephemerals. Per-run-unique
- *     generation (time-seeded) avoids the REQ-KEY-008 repo dedup trap.
+ *     generation (time-seeded) avoids the repo dedup trap (re-pairing an
+ *     identical key is HTTP 409 on firmware 1.3.1, OAS 1220-1222 — it was
+ *     406 on 1.2.2).
  *   - Compact HS256 JWTs with the header {"ecdh":"x25519","alg":"HS256",
  *     "typ":"JWT"} (byte-identical to the login eJWT header): build for
  *     reply/authreply, open (verify+parse) for request/authreq when the
  *     test holds the counterpart secret, peek (parse only) otherwise.
- *   - The scheme-A scope codec (fw api_auth.c:1526-1545 encrypt /
- *     :1743-1801 decrypt):
+ *   - The scheme-A scope codec, unchanged in firmware 1.3.1 (OAS 1337-1344,
+ *     9975-9988; Firmware/src/api_auth.c at tag 1.3.1: :2134-2183 sealing in
+ *     ext/request, :2476-2546 opening in ext/token):
  *       K   = HMAC-SHA256(key = ECDH secret, msg = jti raw 32 bytes)
  *       ct  = AES-128-CBC(key = K[0..15], iv = K[16..31],
  *                         scope padded with pad-byte = pad-count, >= 1)
  *       tag = HMAC-SHA256(key = K (32 bytes), msg = UNPADDED scope)
  *       value = "A" + base64_std(ct || tag)
+ *
+ * The ctx binding of firmware 1.3.x (DEV-514; OAS 413-414, 1318-1323,
+ * 1432-1438) sits inside the device's jti MAC: an authreply only has to echo
+ * the request's `ctx` claim verbatim (a test builds the claim set itself), so
+ * no codec or API here changes for it.
  *
  * All functions return 0 on success, -1 on failure unless noted.
  */

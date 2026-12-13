@@ -39,6 +39,8 @@ const char *ehem_rc_str(ehem_rc rc)
     case EHEM_ERR_NOMEM:         return "EHEM_ERR_NOMEM";
     case EHEM_ERR_UNSUPPORTED:   return "EHEM_ERR_UNSUPPORTED";
     case EHEM_ERR_BACKEND_MISMATCH: return "EHEM_ERR_BACKEND_MISMATCH";
+    case EHEM_ERR_STATE:         return "EHEM_ERR_STATE";
+    case EHEM_ERR_VERIFY_FAILED: return "EHEM_ERR_VERIFY_FAILED";
     }
     /* Out-of-range value (never for a valid ehem_rc). */
     return "EHEM_ERR_UNKNOWN";
@@ -358,12 +360,12 @@ void ehem_ctx_destroy(ehem_ctx *ctx)
 /* Process-global init / cleanup (REQ-API-002)                                */
 /* -------------------------------------------------------------------------- */
 
-/* The ONLY mutable file-scope state in the library, and the sanctioned
- * exception in REQ-API-002: it guards the process-global backend init so the
- * wrappers below are idempotent. The raw global steps live in the backends
+/* The init guard, a sanctioned exception of REQ-API-002: it makes the wrappers
+ * below idempotent. The REQ names the only other mutable file-scope state:
+ * test-only hooks (set only by setters no production code calls) and vendored
+ * cJSON's own objects. The raw global steps live in the backends
  * (curl_global_init/cleanup, wolfCrypt_Init/Cleanup) so this file stays free of
- * libcurl and wolfSSL. Not thread-safe — call at startup and shutdown
- * (documented in the public header).
+ * libcurl and wolfSSL. Not thread-safe (ehem.h): call at startup and shutdown.
  *
  * The crypto step doubles as the backend compatibility check (REQ-API-010): a
  * library other than the one the SDK was built against is refused with

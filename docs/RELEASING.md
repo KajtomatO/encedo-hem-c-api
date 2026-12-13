@@ -20,7 +20,9 @@ Each release job (Linux, Windows) builds two dependency prefixes (see
 | dynamic | `package.sh <deps> <os> dist` | `deps` (wolfSSL shared, libcurl static) | `encedo-hem-<label>-<os>-x86_64-shared` (the shared SDK; `package-lib.sh shared`), `wolfssl-<wv>-<os>-x86_64` (+ the wolfSSL source on Linux; `package-wolfssl.sh`) |
 | static | `package.sh <deps-openssl> <os> dist static` | `deps-openssl` (OpenSSL + libcurl, both static) | `encedo-hem-<label>-<os>-x86_64` (the static SDK with its archives; `package-lib.sh static`) |
 
-Both write into the same `dist/`, and each run rewrites `SHA256SUMS` over
+`<label>` is the tag without its `v` on a tag build (`2.0.0-rc1`,
+`2.0.0`) and `<version>+g<sha>` on any other build (`package.sh`). Both
+write into the same `dist/`, and each run rewrites `SHA256SUMS` over
 every archive there: 4 Linux archives, 3 Windows archives and the checksum
 file — 8 assets. The **plain name** means OpenSSL backend and every
 third-party library inside (the default, self-contained package);
@@ -78,13 +80,20 @@ caches 1–2 and 2–3.
 
 ## Version number
 
-Semantic versioning per REQ-API-008: a bug fix — or a change that touches
-nothing under `include/`, such as 1.2.1's removal of hem-tool — is a patch,
-new API is a minor, and an ABI break is a major (with a SONAME bump). Bump
-`VERSION` in `CMakeLists.txt` on `development` before the first rc of the
-new version. The SONAME follows the major only (1.x stays
-`libencedo-hem.so.1`). hem-tool's version is encedo-hem-tool's own and
-need not match.
+Semantic versioning per REQ-API-012 (the 2.x ABI promise, stated in
+`include/ehem/ehem.h` and docs/API-GUIDE.md "Options and the ABI"): a bug fix — or a change that touches nothing under
+`include/`, such as 1.2.1's removal of hem-tool — is a patch, new API that
+keeps the promise is a minor, and an ABI break is a major, with a SONAME
+bump. The SONAME follows the major only: every 2.x release is
+`libencedo-hem.so.2` (`.so.2.<minor>.<patch>`); the Windows DLL keeps the
+name `libencedo-hem.dll`. Bump `VERSION` in `CMakeLists.txt` on
+`development` before the first rc of the new version — for a major before
+its first ABI-breaking commit, as M14 did for 2.0.0 (STEP-M14-020), so no
+build carries an old SONAME with a broken ABI. A major also starts a new
+exported-symbol baseline (`tests/unit/exports_baseline_<major>.0.txt`,
+frozen at its RC gate) and needs the "Migrating from <previous major>"
+section of docs/API-GUIDE.md. hem-tool's version is encedo-hem-tool's own
+and need not match.
 
 ## Where to tag
 
@@ -102,18 +111,29 @@ technically either works.
 
 ### 1. Release candidate
 
+Before the first rc of a new version — always before a major's, whose
+SONAME is new — push `development` and run Actions → Release → **Run
+workflow** on it: the 8 archives appear as artifacts labelled
+`<version>+g<sha>` and prove the packaging (every assert, the unit
+suites, the consumer gates, the classifier) without spending a tag
+(2.0.0: the RC gate, STEP-M14-300).
+
 ```sh
 git switch development && git pull
 git status                      # clean: nothing the workflow needs is untracked
-git tag -a v1.2.1-rc1 -m "1.2.1-rc1 - <what this candidate is for>"
-git push origin v1.2.1-rc1
+git tag -a v2.0.0-rc1 -m "2.0.0-rc1 - <what this candidate is for>"
+git push origin v2.0.0-rc1
 ```
 
 Then on GitHub (Actions → Release): wait for the run to finish green, and
 check the pre-release under Releases. From 1.2.1 it has eight assets (1.2.0:
 twelve, with hem-tool; 1.1: six): per platform the static SDK package and
 its `-shared` one and the wolfSSL archive; the wolfSSL source tarball;
-`SHA256SUMS` (GitHub lists its own two source archives besides).
+`SHA256SUMS` (GitHub lists its own two source archives besides). The tag
+push also runs `ci.yml`, whose `live` job runs only on a dispatch or a
+`v*` tag: both of its legs (device policy 0x0 and 0x7: `integration`,
+`disruptive`, `disposable` on a fresh hem-playground module) must be green
+too (REQ-BUILD-012).
 
 The packages are proven by the job itself — the unit suite on each Release
 build, the link asserts, the sample consumer built and run against each
@@ -125,7 +145,13 @@ to attend beyond a look at the published set:
    `CertUtil -hashfile <file> SHA256` compared by hand (Windows).
 2. List each archive: libraries, headers, CMake config, `.pc`, `README.txt`,
    `LICENSES/` — and no program (REQ-BUILD-010: no `hem-tool` file in any
-   asset).
+   asset). The Linux `-shared` package holds
+   `libencedo-hem.so.<project version>` (`.so.2.0.0` in every 2.0.0 rc
+   too) with the SONAME of the major
+   (`readelf -d`: `libencedo-hem.so.2` for every 2.x; `package-lib.sh`
+   asserts it in the job), and the CMake package version file
+   (`encedo-hem-config-version.cmake`, `SameMajorVersion`) and
+   `encedo-hem.pc` carry the version.
 3. Optionally build `examples/status.c` against an unpacked package
    (`-DCMAKE_PREFIX_PATH=<package>`, `find_package(encedo-hem)`) and run it
    against a device.
@@ -135,8 +161,8 @@ number. Delete the bad pre-release in the GitHub UI (Releases → the
 release → Delete) and its tag if you want:
 
 ```sh
-git push --delete origin v1.2.1-rc1
-git tag -d v1.2.1-rc1
+git push --delete origin v2.0.0-rc1
+git tag -d v2.0.0-rc1
 ```
 
 ### 2. Final release
@@ -149,13 +175,32 @@ Before tagging:
 - **the user-facing docs describe this version** — they are what the
   repository page shows once `main` moves, and the tag freezes them:
   - `README.md`: the Status block (version, date, scope, the next
-    milestone), new APIs in their sections, the Documentation list and the
-    Layout;
-  - `docs/COVERAGE.md`: every endpoint the release binds marked BOUND
-    with its symbols (`docs/API-GUIDE.md` is kept complete by a CTest
-    gate, the other two are not);
-  - `KNOWN-ISSUES.md`: anything users of the packages will hit;
-- CI is green on `development`.
+    milestone), the supported-firmware statement ("Supported firmware":
+    which HEM firmware the release speaks, and which SDK release a device
+    on older firmware stays on), new APIs in their sections, the
+    Documentation list and the Layout;
+  - `docs/COVERAGE.md`: built against the OpenAPI file of the supported
+    firmware (`requirements/start_point/hem-api-<fw>/`): every path and
+    method with a disposition, every one the release binds marked BOUND
+    with its symbols and REQ (`docs/API-GUIDE.md` is kept complete by a
+    CTest gate, COVERAGE and KNOWN-ISSUES are not — for 2.0.0 the one-off
+    path check of STEP-M14-270, re-run at the RC gate);
+  - `docs/API-GUIDE.md`: for a major, the "Migrating from <previous
+    major>" section covers the scripted header diff against the previous
+    release's tag (every removed or changed function, struct member, macro
+    and enum value) and the changed outcomes (REQ-API-012);
+  - `KNOWN-ISSUES.md`: anything users of the packages will hit, current
+    firmware apart from history;
+  - `docs/FW-1.3.1-DIFFERENCES.md` (2.x): the physical-device column
+    filled for the rows the release relies on;
+- the physical validation is done (2.0.0: STEP-M14-310 — the rc carries
+  the virtual-HEM proof, the physical 1.3.1 device validates before the
+  final tag);
+- CI is green on `development` — and the `live` job of `ci.yml` (added by
+  STEP-M14-290; it runs on a dispatch or a `v*` tag) green on the rc's tag
+  push or a dispatch of the commit to be released (REQ-BUILD-012);
+- the virtual HEM is pinned to a commit and recorded ("The virtual HEM
+  pin", below).
 
 The release text (the tag message) is written last, from the README
 Status block and the milestone's ARCHITECTURE.md §11 entry.
@@ -169,15 +214,15 @@ Then:
 
    ```sh
    git switch main && git pull
-   git tag -a v1.2.1 --cleanup=whitespace -F release-notes-1.2.1.md   # or: -m "..."
-   git push origin v1.2.1
+   git tag -a v2.0.0 --cleanup=whitespace -F release-notes-2.0.0.md   # or: -m "..."
+   git push origin v2.0.0
    ```
 
    The file is Markdown: GitHub renders it, and the workflow appends the
    checksums. Keep `--cleanup=whitespace`. Without it, git treats every
    line that starts with `#` as a comment and drops it, so Markdown
    headings silently disappear from the release text. The first line is
-   the tag's subject and opens the release text. `git cat-file -p v1.2.1`
+   the tag's subject and opens the release text. `git cat-file -p v2.0.0`
    shows exactly what was stored.
 3. Check the run and the release as in step 1.
 
@@ -186,7 +231,12 @@ fix it and publish the next patch version.
 
 After an SDK release, encedo-hem-tool bumps its pin (`cmake/sdk-version.cmake`
 + the `c/sdk` submodule) and releases its own `c-v<version>` against the new
-plain package — its procedure, in its `c/docs/RELEASING.md`.
+plain package — its procedure, in its `c/docs/RELEASING.md`. An SDK major
+(2.0.0) is a source and ABI break for the tool too: its pin bump is code
+work against "Migrating from 1.x" (the changed signatures, the new error
+codes in its exit-code map, the firmware 1.3.x behaviour) and a major of
+its own; it pins `find_package(encedo-hem <pin> EXACT)`, which a 2.x
+package does not satisfy for a 1.x pin.
 
 ## Changing the pinned dependencies
 
@@ -231,3 +281,27 @@ No published package may contain wolfSSL statically linked (ARCHITECTURE.md
 its source. No static library ships with wolfSSL either: the `-shared` SDK
 package carries the shared library only (user decision 2026-10-14) — static
 linking is the plain-named OpenSSL package.
+
+## The virtual HEM pin
+
+`ci.yml`'s `live` job (REQ-BUILD-012) checks out
+[hem-playground](https://github.com/encedo/hem-playground) at a full
+commit — its step "Check out hem-playground (pinned commit)"; the
+`ci_workflow` check refuses anything but 40 hex digits, so never a branch
+or a tag. A release records the commit it was tested against:
+
+| SDK | hem-playground | Firmware string | The hosted module |
+|---|---|---|---|
+| 2.0.0 | `c740331faca2835cb5ce883f5ea39add7b1c1330` — `main` of 2026-12-13 (`v1.0.1-22-gc740331`; the user's decision of 2026-12-13) | `Encedo nGINE FW v1.3.1-sim` | the same commit on 2026-12-13 (its pages show `v1.0.1 (c740331)`) |
+| 2.0.0-rc1 | `f475f49f0d85c915977a7e0544720f994b75ea17` (2026-11-26) | `Encedo nGINE FW v1.3.1-sim` | the same commit on 2026-11-26 |
+
+The commit pins the playground's code only. Its base images
+(`node:24-alpine`, `redis:7.4-alpine`, `caddy:2.10-alpine`) and the Alpine
+`openssl` package float: every run's job summary lists their digests and
+the package version, and the summary of the release's tag run is the
+record (REQ-BUILD-012).
+
+To move the pin: replay the job locally at the new commit
+(tests/README.md, "Replay it locally"), change the `ref:`, revise
+REQ-BUILD-012's statement, and dispatch `ci.yml` on the branch before the
+next tag (release candidate or final) is pushed.

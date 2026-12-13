@@ -3,16 +3,51 @@
  *
  * INTERNAL, and the ONLY internal header that pulls <curl/curl.h>. It exists so
  * the pure CURLcode → ehem_rc mapping can be unit-tested directly (no network),
- * which is how STEP-M1-060 verifies error translation offline. Nothing in
- * include/ehem/ includes this, keeping the public headers libcurl-free
- * (REQ-NET-002 rationale).
+ * which is how STEP-M1-060 verifies error translation offline — and, since
+ * STEP-M14-190, the response-body write callback's growth wipe (REQ-API-014).
+ * Nothing in include/ehem/ includes this, keeping the public headers
+ * libcurl-free (REQ-NET-002 rationale).
  */
 #ifndef EHEM_TRANSPORT_CURL_H
 #define EHEM_TRANSPORT_CURL_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <curl/curl.h>
 
 #include "ehem/ehem.h"
+
+/*
+ * The growable response body the write callback fills (one per transfer,
+ * zero-initialised). `data` stays NUL-terminated past `len`; `cap` is the
+ * allocation. `released` is a test seam, NULL in the transport: when set it
+ * is called with every block the buffer gives up (outgrown by the callback,
+ * or freed by ehem_curl_body_free) AFTER the block is wiped and BEFORE it is
+ * freed, so a unit test can see that nothing of the body is left in it.
+ */
+typedef struct ehem_curl_body {
+    uint8_t *data;
+    size_t   len;
+    size_t   cap;
+    int      oom;          /* allocation failed: the callback aborted */
+    void   (*released)(void *arg, const uint8_t *block, size_t cap);
+    void    *released_arg;
+} ehem_curl_body;
+
+/*
+ * CURLOPT_WRITEFUNCTION of the default transport (userdata: an
+ * ehem_curl_body). Appends size * nmemb bytes; growth allocates a new block,
+ * copies, zeroizes the old block and frees it — never realloc, which could
+ * leave a copy of a secret-bearing body in freed heap (REQ-API-014). Returns
+ * nmemb, or 0 (curl aborts with CURLE_WRITE_ERROR) with `oom` set when the
+ * allocation fails or the size overflows.
+ */
+size_t ehem_curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata);
+
+/* Zeroize and free the body's block (a failed transfer's partial body);
+ * leaves the struct empty. NULL-safe. */
+void ehem_curl_body_free(ehem_curl_body *b);
 
 /*
  * Translate a libcurl result into a transport-level ehem_rc (REQ-API-003,

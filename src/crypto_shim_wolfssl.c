@@ -31,7 +31,8 @@
 #include <wolfssl/wolfcrypt/ed25519.h>      /* local Ed25519 verify */
 #include <wolfssl/wolfcrypt/ed448.h>        /* local Ed448 verify */
 #include <wolfssl/wolfcrypt/signature.h>    /* wc_SignatureVerify */
-#include <wolfssl/wolfcrypt/error-crypt.h>  /* SIG_VERIFY_E, ASN_PARSE_E */
+#include <wolfssl/wolfcrypt/error-crypt.h>  /* SIG_VERIFY_E, ASN_PARSE_E,
+                                             * PUBLIC_KEY_E */
 #include <wolfssl/wolfcrypt/aes.h>          /* AES-128-CBC (scheme A, M8) */
 #include <wolfssl/wolfcrypt/sha256.h>       /* wc_Sha256Hash (BIP39 checksum) */
 #include <wolfssl/wolfcrypt/random.h>       /* WC_RNG (mnemonic entropy, M10) */
@@ -134,9 +135,12 @@ ehem_rc ehem_hmac_sha256(const uint8_t *key, size_t key_len,
  * wolfCrypt_Init() — see ehem_crypto_backend_global_init() below. Callers reach
  * this via the auth flow, which guarantees ehem_global_init() has run.
  *
- * generic validates u as a real public key and rejects e.g. small-order /
- * non-canonical points (→ EHEM_ERR_PROTOCOL); the device's spk is always a
- * valid key, so this only ever fires on a malformed/hostile peer key.
+ * wc_curve25519_generic does NOT validate u (5.7.2, 5.9.4): a small-order
+ * peer point gives an all-zero result with rc 0. That result is refused here
+ * (EHEM_ERR_PROTOCOL, the output zeroed), as RFC 7748 section 6.1 allows and
+ * as the OpenSSL shim's EVP_PKEY_derive does (backend parity, STEP-M14-300);
+ * the device's spk is always a valid key, so this only ever fires on a
+ * malformed or hostile peer key.
  */
 static ehem_rc x25519_scalarmult(const uint8_t scalar[EHEM_X25519_KEYSIZE],
                                  const uint8_t u[EHEM_X25519_KEYSIZE],
@@ -155,7 +159,19 @@ static ehem_rc x25519_scalarmult(const uint8_t scalar[EHEM_X25519_KEYSIZE],
                                    EHEM_X25519_KEYSIZE, k,
                                    EHEM_X25519_KEYSIZE, u);
     ehem_zeroize(k, sizeof k);
-    return rc == 0 ? EHEM_OK : EHEM_ERR_PROTOCOL;
+    if (rc != 0) {
+        return EHEM_ERR_PROTOCOL;
+    }
+    /* All-zero output = a small-order u (see above); constant-time check. */
+    uint8_t acc = 0;
+    for (size_t i = 0; i < EHEM_X25519_KEYSIZE; i++) {
+        acc |= out[i];
+    }
+    if (acc == 0) {
+        ehem_zeroize(out, EHEM_X25519_KEYSIZE);
+        return EHEM_ERR_PROTOCOL;
+    }
+    return EHEM_OK;
 }
 
 ehem_rc ehem_x25519_keypair_from_seed(const uint8_t seed[EHEM_X25519_KEYSIZE],
@@ -266,38 +282,65 @@ ehem_rc ehem_cert_parse_leaf(const uint8_t *der, size_t der_len,
  *             binding itself lives in proto_crypto.c)
  * -------------------------------------------------------------------------- */
 
-/* Curve id + the digest the device pairs with it (its exdsa alg table). */
-static int ecdsa_curve_params(ehem_ecdsa_curve curve,
-                              int *curve_id, enum wc_HashType *hash)
+/* Curve id, field size in bytes (one half of a raw r || s signature) and
+ * the digest the device pairs with it (its exdsa alg table). */
+static int ecdsa_curve_params(ehem_ecdsa_curve curve, int *curve_id,
+                              size_t *half, enum wc_HashType *hash)
 {
     switch (curve) {
-    case EHEM_ECDSA_SECP256R1: *curve_id = ECC_SECP256R1;
+    case EHEM_ECDSA_SECP256R1: *curve_id = ECC_SECP256R1; *half = 32;
                                *hash = WC_HASH_TYPE_SHA256; return 0;
-    case EHEM_ECDSA_SECP384R1: *curve_id = ECC_SECP384R1;
+    case EHEM_ECDSA_SECP384R1: *curve_id = ECC_SECP384R1; *half = 48;
                                *hash = WC_HASH_TYPE_SHA384; return 0;
-    case EHEM_ECDSA_SECP521R1: *curve_id = ECC_SECP521R1;
+    case EHEM_ECDSA_SECP521R1: *curve_id = ECC_SECP521R1; *half = 66;
                                *hash = WC_HASH_TYPE_SHA512; return 0;
-    case EHEM_ECDSA_SECP256K1: *curve_id = ECC_SECP256K1;
+    case EHEM_ECDSA_SECP256K1: *curve_id = ECC_SECP256K1; *half = 32;
                                *hash = WC_HASH_TYPE_SHA256; return 0;
     }
     return -1;
 }
 
+/* The DER ECDSA-Sig-Value of the largest raw signature (P-521): a SEQUENCE
+ * (long-form length, 3 header bytes) of two INTEGERs of up to 66 + 1 bytes
+ * (a 0x00 sign pad) with 2 header bytes each. */
+#define ECDSA_DER_MAX (3 + 2 * (2 + 66 + 1))
+
+/*
+ * The signature is the device's raw r || s (firmware 1.3.x, decision D6),
+ * verified as it is on the wire. wolfCrypt's verify takes DER, so the raw
+ * halves are re-encoded first (wc_ecc_rs_raw_to_sig strips leading zeros
+ * and adds the sign pad); the DER form is local to this function and never
+ * leaves the shim.
+ */
 ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
                           const uint8_t *pub_x963, size_t pub_len,
                           const uint8_t *msg, size_t msg_len,
-                          const uint8_t *sig_der, size_t sig_len,
+                          const uint8_t *sig, size_t sig_len,
                           int *valid_out)
 {
     int curve_id;
+    size_t half;
     enum wc_HashType hash;
+    byte der[ECDSA_DER_MAX];
+    word32 der_len = (word32)sizeof der;
 
-    if (pub_x963 == NULL || pub_len == 0 || sig_der == NULL || sig_len == 0 ||
+    if (pub_x963 == NULL || pub_len == 0 || sig == NULL || sig_len == 0 ||
         valid_out == NULL || (msg == NULL && msg_len != 0) ||
-        ecdsa_curve_params(curve, &curve_id, &hash) != 0) {
+        ecdsa_curve_params(curve, &curve_id, &half, &hash) != 0) {
         return EHEM_ERR_ARG;
     }
+    if (sig_len != 2 * half) {
+        return EHEM_ERR_ARG;            /* not raw r || s of this curve (DER?) */
+    }
     *valid_out = 0;
+
+    /* A curve this wolfSSL build does not have is "this build can't", not
+     * bad input — as for a compressed point without HAVE_COMP_KEY below:
+     * secp256k1 needs HAVE_ECC_KOBLITZ, which the MSYS2 package (5.9.4)
+     * is built without (its import would fail as a protocol error). */
+    if (wc_ecc_get_curve_idx(curve_id) < 0) {
+        return EHEM_ERR_UNSUPPORTED;
+    }
 
     /* Library-side allocation: the DLL sizes its own ecc_key, so a prebuilt
      * wolfSSL with layout-changing options cannot overrun our stack (the
@@ -317,17 +360,30 @@ ehem_rc ehem_ecdsa_verify(ehem_ecdsa_curve curve,
     if (rc == NOT_COMPILED_IN) {
         result = EHEM_ERR_UNSUPPORTED;
     } else if (rc == 0) {
-        rc = wc_SignatureVerify(hash, WC_SIGNATURE_TYPE_ECC,
-                                msg, (word32)msg_len,
-                                sig_der, (word32)sig_len,
-                                key, (word32)sizeof(ecc_key));
+        rc = wc_ecc_rs_raw_to_sig(sig, (word32)half, sig + half, (word32)half,
+                                  der, &der_len);
+        /* wc_SignatureVerify refuses a DER longer than wc_ecc_sig_size()
+         * with BAD_FUNC_ARG. Only a half above the order's bit length gets
+         * there — on P-521 (521 bits, no sign-pad allowance) a half whose
+         * top byte is >= 0x80 needs 67 bytes, so 140 / 141 > 139 — and such
+         * a half is >= 2^521 > n: a clean mismatch, as on OpenSSL. */
+        int der_cap = wc_ecc_sig_size(key);
+        if (rc == 0 && der_cap > 0 && der_len > (word32)der_cap) {
+            rc = SIG_VERIFY_E;
+        } else if (rc == 0) {
+            rc = wc_SignatureVerify(hash, WC_SIGNATURE_TYPE_ECC,
+                                    msg, (word32)msg_len,
+                                    der, der_len,
+                                    key, (word32)sizeof(ecc_key));
+        }
         if (rc == 0) {
             *valid_out = 1;
             result = EHEM_OK;
-        } else if (rc == SIG_VERIFY_E) {
-            result = EHEM_OK;           /* well-formed, just not a match */
-        } else if (rc == ASN_PARSE_E || rc == ASN_ECC_KEY_E) {
-            result = EHEM_OK;           /* signature bytes not valid DER */
+        } else if (rc == SIG_VERIFY_E || rc == MP_ZERO_E ||
+                   rc == ASN_PARSE_E || rc == ASN_ECC_KEY_E) {
+            /* well-formed, just not a match — r or s of 0 or not below
+             * the group order included */
+            result = EHEM_OK;
         }
     }
     wc_ecc_key_free(key);
@@ -353,16 +409,29 @@ ehem_rc ehem_ed25519_verify(const uint8_t pub[EHEM_ED25519_PUB_SIZE],
         return EHEM_ERR_PROTOCOL;
     }
 
+    /* Two refusals of malformed input are clean mismatches, as on OpenSSL
+     * (whose Ed25519 verify answers 0 for both): a public key that does not
+     * decode to a curve point — refused by the import's key check
+     * (PUBLIC_KEY_E, wolfSSL 5.7.x) or, where the import does not check
+     * (5.6.x), by the verify (BAD_FUNC_ARG) — and an S that is not below the
+     * group order (the verify's BAD_FUNC_ARG; every other argument it checks
+     * is valid here). No signature verifies under either, so the backends
+     * agree on "not valid" (REQ-SYS-021: a logger proof with a flipped key
+     * bit is EHEM_ERR_VERIFY_FAILED on both). */
     ehem_rc result = EHEM_ERR_PROTOCOL;
-    if (wc_ed25519_import_public(pub, EHEM_ED25519_PUB_SIZE, &key) == 0) {
+    int irc = wc_ed25519_import_public(pub, EHEM_ED25519_PUB_SIZE, &key);
+    if (irc == PUBLIC_KEY_E) {
+        result = EHEM_OK;               /* not a curve point: no match */
+    } else if (irc == 0) {
         int res = 0;
         int rc = wc_ed25519_verify_msg(sig, EHEM_ED25519_SIG_SIZE,
                                        msg, (word32)msg_len, &res, &key);
         if (rc == 0) {
             *valid_out = (res == 1);
             result = EHEM_OK;
-        } else if (rc == SIG_VERIFY_E) {
-            result = EHEM_OK;           /* well-formed, just not a match */
+        } else if (rc == SIG_VERIFY_E || rc == BAD_FUNC_ARG) {
+            result = EHEM_OK;           /* well-formed, just not a match —
+                                         * S not below the order included */
         }
     }
     wc_ed25519_free(&key);

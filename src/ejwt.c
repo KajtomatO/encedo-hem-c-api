@@ -1,7 +1,7 @@
 /*
  * ejwt.c — base64 codecs + compact eJWT builder.
  *
- * implements: REQ-AUTH-001
+ * implements: REQ-AUTH-001, REQ-AUTH-014 (the array scope claim of a set)
  *
  * The eJWT is assembled to be byte-identical to the python client's build_ejwt
  * (encedo-hem-python-api auth.py), locked in by tests/unit/test_ejwt.c against
@@ -136,6 +136,49 @@ size_t ehem_b64url_decode(const char *in, size_t in_len, uint8_t *out, size_t ou
     return b64_decode(in, in_len, out, out_cap, B64_URL_ALPHA);
 }
 
+/* Index of `c` in the standard alphabet, or -1. */
+static int b64_std_index(char c)
+{
+    const char *hit;
+    if (c == '\0') {
+        return -1;
+    }
+    hit = strchr(B64_STD_ALPHA, c);
+    return (hit != NULL) ? (int)(hit - B64_STD_ALPHA) : -1;
+}
+
+/* implements: REQ-SYS-004 (the strict check behind the install-cert chain) */
+bool ehem_b64_std_is_canonical(const char *s, size_t n)
+{
+    size_t pad = 0;
+    size_t data;
+    size_t i;
+    int last;
+
+    if (s == NULL || n == 0 || n % 4 != 0) {
+        return false;
+    }
+    if (s[n - 1] == '=') {
+        pad = (s[n - 2] == '=') ? 2 : 1;
+    }
+    data = n - pad;
+    for (i = 0; i < data; i++) {
+        if (b64_std_index(s[i]) < 0) {
+            return false;           /* outside the alphabet, or '=' too early */
+        }
+    }
+    /* Canonical: the bits of the last data character that encode no byte are
+     * zero — 4 of them before "==", 2 before "=". */
+    last = b64_std_index(s[data - 1]);
+    if (pad == 2) {
+        return (last & 0x0F) == 0;
+    }
+    if (pad == 1) {
+        return (last & 0x03) == 0;
+    }
+    return true;
+}
+
 /*
  * Shared tail of every compact token: "<b64url(header)>.<b64url(payload)>.
  * <b64url(HMAC-SHA256)>" — the signing input is the first two segments joined
@@ -225,7 +268,20 @@ ehem_rc ehem_ejwt_build(const char *jti, const char *spk,
         return EHEM_ERR_PROTOCOL;
     }
 
-    /* Compact payload JSON, keys in order jti/aud/exp/iat/iss/scope. */
+    /* A scope set is single-space separated (REQ-AUTH-013 validated it at the
+     * token chokepoint); an empty value cannot be put on the wire. */
+    size_t scope_len = strlen(scope);
+    if (scope_len > 0 &&
+        (scope[0] == ' ' || scope[scope_len - 1] == ' ' ||
+         strstr(scope, "  ") != NULL)) {
+        return EHEM_ERR_ARG;
+    }
+
+    /* Compact payload JSON, keys in order jti/aud/exp/iat/iss/scope. The
+     * scope claim is a JSON string for one value — the 1.x bytes, the python
+     * fixture — and a JSON array of the values in the caller's order for a
+     * set (firmware 1.3.x, OAS 228, 263-268).
+     * implements: REQ-AUTH-014 (the eJWT scope claim of a set) */
     ehem_json *obj = ehem_json_new_object();
     if (obj == NULL) {
         return EHEM_ERR_NOMEM;
@@ -235,7 +291,7 @@ ehem_rc ehem_ejwt_build(const char *jti, const char *spk,
               ehem_json_add_int64 (obj, "exp", exp) &&
               ehem_json_add_int64 (obj, "iat", now) &&
               ehem_json_add_string(obj, "iss", iss) &&
-              ehem_json_add_string(obj, "scope", scope);
+              ehem_json_add_word_list(obj, "scope", scope);
     char *payload_json = ok ? ehem_json_print(obj) : NULL;
     ehem_json_free(obj);
     if (payload_json == NULL) {

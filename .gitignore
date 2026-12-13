@@ -70,3 +70,6 @@ hem.env
 tmp/
 scripts/release/__pycache__/
 .self-note.txt
+
+# Python bytecode (scripts/trace)
+__pycache__/
