@@ -3,7 +3,7 @@ id: REQ-AUTH-009
 title: Mobile confirmation wait — pollable state machine with blocking wrapper, distinct rejected/timeout results
 status: implemented
 priority: must
-revision: 5   # 2026-11-27 (STEP-M14-130 done): needs-reverify → implemented — the authreq iat peek for authreqs of any size (eb9e62b); the attended phone run is carried by STEP-M14-310. Rev 4: 2026-11-26 (M14): criteria revision — the drift evidence is read from an authreq of any size (the 1.x `iat` peek gave up on payload segments over 1024 characters, so the broker-401 recovery silently did not fire); `scope` is one value or a set (REQ-AUTH-013 / REQ-AUTH-014); the attended real-phone run is re-proven on firmware 1.3.1 (physical validation, STEP-M14-310); verified → needs-reverify until STEP-M14-130 is done and that attended run is recorded
+revision: 6   # 2026-12-13 (record only, STEP-M14-310 closed): the open physical criterion records why it was not run — the user skipped the remaining physical tests. Rev 5: 2026-11-27 (STEP-M14-130 done): needs-reverify → implemented — the authreq iat peek for authreqs of any size (eb9e62b); the attended phone run is carried by STEP-M14-310. Rev 4: 2026-11-26 (M14): criteria revision — the drift evidence is read from an authreq of any size (the 1.x `iat` peek gave up on payload segments over 1024 characters, so the broker-401 recovery silently did not fire); `scope` is one value or a set (REQ-AUTH-013 / REQ-AUTH-014); the attended real-phone run is re-proven on firmware 1.3.1 (physical validation, STEP-M14-310); verified → needs-reverify until STEP-M14-130 is done and that attended run is recorded
 source: user decision 2026-07-22 (M8 decomposition); ARCHITECTURE.md §5 mobile-app confirmation bullet; start_point HEM-SDK-8/HEM-AUTH-2 (distinct rejection vs timeout, blocking with confirm_timeout); rev bump 2026-08-06 = STEP-M9-055 asymmetric drift gate (user decision: threshold only); rev 4 2026-11-26 (M14, §6.2 approved by the user: 'I accept all of them'): user decisions D4 (scope sets) and D10 (payload decode sized from the segment), ARCHITECTURE.md §11 M14 phase 3; OAS 1.3.1 1305-1307, 1318-1344, 9892-9940 (an authreq carries one sealed entry per paired app — up to 8 — plus `ctx`, `note` and the scope; requirements/start_point/hem-api-1.3.1/openapi_1.3.1.yaml); M14 study auth.json items token-cache-payload-buffers and confirm-engine-broker
 depends_on: ["REQ-AUTH-002", "REQ-AUTH-007", "REQ-AUTH-008", "REQ-AUTH-013"]
 supersedes: null
@@ -118,6 +118,9 @@ unchanged by the firmware (REQ-AUTH-008 rev 7).
       `EHEM_ERR_USER_REJECTED`; unanswered → `EHEM_ERR_CONFIRM_TIMEOUT` —
       back to back, recording any broker 401 and whether the drift
       recovery ran.
+      — 2026-12-13 (STEP-M14-310): not run (no phone session). The user
+      skipped the remaining physical tests on 2026-12-13 ("Skip remaning
+      tests"), and STEP-M14-310 closed without them. Open.
 
 **History (fw 1.2.2, SDK ≤ 1.2.1):**
 - [x] Live (attended, real phone, STEP-M8-080, 2026-08-05): approved →
