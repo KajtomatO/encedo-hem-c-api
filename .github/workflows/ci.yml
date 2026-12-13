@@ -264,11 +264,15 @@ jobs:
       # The playground's code is pinned to a full commit (REQ-BUILD-012; a
       # change of it is a commit of this file). Its base images and the Alpine
       # openssl package float: their digests / version go to the job summary.
+      # The 2.0.0 pin (STEP-M14-320, the user's decision of 2026-12-13):
+      # c740331, hem-playground's main of 2026-12-13 (v1.0.1-22-gc740331,
+      # firmware string v1.3.1-sim, the hosted module's commit that day);
+      # f475f49 before it.
       - name: Check out hem-playground (pinned commit)
         uses: actions/checkout@v5
         with:
           repository: encedo/hem-playground
-          ref: f475f49f0d85c915977a7e0544720f994b75ea17
+          ref: c740331faca2835cb5ce883f5ea39add7b1c1330
           path: hem-playground
           persist-credentials: false
 

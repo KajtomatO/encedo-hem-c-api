@@ -558,7 +558,9 @@ Until 1.2.0 hem-tool was built here (`src/tools/hem-tool/`, the targets
   - *CI* (user decisions 2026-11-29, REQ-BUILD-012; §11 M14 phase 6): one
     job, `live` in `.github/workflows/ci.yml`, on Linux (gcc, wolfSSL),
     matrix policy 0x0 / 0x7, only on `workflow_dispatch` and `v*` tag
-    pushes. Each leg builds and starts hem-playground at a pinned commit on
+    pushes. Each leg builds and starts hem-playground at a pinned commit
+    (for 2.0.0 `c740331`, the playground's `main` of 2026-12-13 — the
+    user's decision that day; docs/RELEASING.md, "The virtual HEM pin") on
     the runner's loopback interface (Docker Compose, Caddy's local CA as
     `EHEM_TEST_CACERT`), initialises the fresh module with a passphrase
     generated in the job (no repository secret; the init's check-in goes to

@@ -198,7 +198,9 @@ Before tagging:
   final tag);
 - CI is green on `development` — and the `live` job of `ci.yml` (added by
   STEP-M14-290; it runs on a dispatch or a `v*` tag) green on the rc's tag
-  push or a dispatch of the commit to be released (REQ-BUILD-012).
+  push or a dispatch of the commit to be released (REQ-BUILD-012);
+- the virtual HEM is pinned to a commit and recorded ("The virtual HEM
+  pin", below).
 
 The release text (the tag message) is written last, from the README
 Status block and the milestone's ARCHITECTURE.md §11 entry.
@@ -279,3 +281,27 @@ No published package may contain wolfSSL statically linked (ARCHITECTURE.md
 its source. No static library ships with wolfSSL either: the `-shared` SDK
 package carries the shared library only (user decision 2026-10-14) — static
 linking is the plain-named OpenSSL package.
+
+## The virtual HEM pin
+
+`ci.yml`'s `live` job (REQ-BUILD-012) checks out
+[hem-playground](https://github.com/encedo/hem-playground) at a full
+commit — its step "Check out hem-playground (pinned commit)"; the
+`ci_workflow` check refuses anything but 40 hex digits, so never a branch
+or a tag. A release records the commit it was tested against:
+
+| SDK | hem-playground | Firmware string | The hosted module |
+|---|---|---|---|
+| 2.0.0 | `c740331faca2835cb5ce883f5ea39add7b1c1330` — `main` of 2026-12-13 (`v1.0.1-22-gc740331`; the user's decision of 2026-12-13) | `Encedo nGINE FW v1.3.1-sim` | the same commit on 2026-12-13 (its pages show `v1.0.1 (c740331)`) |
+| 2.0.0-rc1 | `f475f49f0d85c915977a7e0544720f994b75ea17` (2026-11-26) | `Encedo nGINE FW v1.3.1-sim` | the same commit on 2026-11-26 |
+
+The commit pins the playground's code only. Its base images
+(`node:24-alpine`, `redis:7.4-alpine`, `caddy:2.10-alpine`) and the Alpine
+`openssl` package float: every run's job summary lists their digests and
+the package version, and the summary of the release's tag run is the
+record (REQ-BUILD-012).
+
+To move the pin: replay the job locally at the new commit
+(tests/README.md, "Replay it locally"), change the `ref:`, revise
+REQ-BUILD-012's statement, and dispatch `ci.yml` on the branch before the
+next tag (release candidate or final) is pushed.

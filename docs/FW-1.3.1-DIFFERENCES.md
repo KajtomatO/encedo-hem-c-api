@@ -1310,6 +1310,31 @@ the app image's `openssl` package `3.5.9-r1`.
   broker registrations of `test_notify_register_live` (one per leg) stay
   dangling at `api.encedo.com` by design.
 
+## Run 2026-12-13 (STEP-M14-320, the live CI job replayed at the 2.0.0 pin)
+
+The virtual HEM of the 2.0.0 release: hem-playground **c740331**
+(`c740331faca2835cb5ce883f5ea39add7b1c1330`, its `main` of 2026-12-13,
+`v1.0.1-22-gc740331`; the user's decision of 2026-12-13), fixed in ci.yml's
+`live` job (REQ-BUILD-012 rev 7; docs/RELEASING.md, "The virtual HEM pin").
+Against f475f49 the simulator (`server/` but `server/web/pg.css`) is
+unchanged; the Manager and its SDK, the Dockerfile and `deploy/deploy.sh` (an
+optional `MANAGER_COMMIT` build argument), `server/web/pg.css`, the README,
+the unused top-level `sdk` submodule and the playground's own tests moved. The hosted
+module ran the same commit that day (its pages: `v1.0.1 (c740331)`).
+
+- **The firmware string:** `Encedo nGINE FW v1.3.1-sim`, as at f475f49 —
+  on the fresh local modules and on the hosted module.
+- **The replay** (10:25-10:34Z, the job's own steps on the dev host, one
+  fresh module per policy, the SDK at 5c2a84d, unpaced, KDF count 1000):
+  policy 0x0 and 0x7 each `integration` 30/30 (222 s), `disruptive` 4/4,
+  `disposable` 2/2, none skipped, no passphrase in the logs. Images:
+  `node:24-alpine@sha256:0b019592…`, `redis:7.4-alpine@sha256:7f7d30b7…`,
+  `caddy:2.10-alpine@sha256:4c6e91c6…`; the app image's `openssl`
+  `3.5.10-r0`.
+- **Nothing new** about the virtual HEM vs the OAS: no row above changes.
+  The `v2.0.0` tag run's job summary is the release's record of the
+  floating images.
+
 ## Open probes
 
 Behaviour the 1.3.1 contract states but no run has checked on the virtual

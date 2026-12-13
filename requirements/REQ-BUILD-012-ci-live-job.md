@@ -1,10 +1,10 @@
 ---
 id: REQ-BUILD-012
 title: The live CI job — a fresh hem-playground module per job, integration / disruptive / disposable labels, on dispatch and v* tags
-status: implemented
+status: needs-reverify
 priority: must
-revision: 6   # 2026-12-05 (STEP-M14-300, record only): the v2.0.0-rc1 criterion ticked — ci.yml tag run 47450597333 on 3d4d281, both live legs green on all three labels beside release run 47450597009; the floating base images recorded (node:24-alpine digest and Alpine openssl changed since STEP-M14-290); every criterion ticked, status kept implemented: the statement's playground pin is fixed at STEP-M14-320. Rev 5: 2026-11-30 (STEP-M14-290 done): approved → implemented — every criterion but the v2.0.0-rc1 one ticked: push run 46328045560 (live skipped, every unit leg green) and dispatch 46328263578 (both live legs green on all three labels, 4 min 59 s / 4 min 54 s, the leak check clean, the artifacts the ctest logs only); the rc1 criterion is STEP-M14-300's (already in its implements and DoD). Rev 4: 2026-11-29 (the user's decision on the review of the rev-3 implementation, 'ANY_FIRMWARE wins'): EHEM_TEST_ANY_FIRMWARE=1 switches the whole firmware gate off, the -sim check of a set EHEM_TEST_KDF_ITERS included (REQ-TEST-008 unchanged) — the 'KDF count' bullet and the rev-3 criterion say so; status kept (approved). Rev 3: 2026-11-29 (§6.2, approved by the user 2026-11-29: "Approve as written"): the job runs at a reduced client-side PBKDF2 count — the statement, the new 'KDF count' bullet, criteria 1 and 2, a new criterion; meaning change; status kept (approved until STEP-M14-290 is done). Rev 2: 2026-11-29 (STEP-M14-290, record only): the locally provable criteria ticked with dated evidence (the offline ci.yml check, the init helper, the local replay of the committed job, tests/README) and the replay of record re-run after STEP-M14-288 / 289 / 287 changed code (last: tree identity c07c2def…a174f); the push / dispatch / rc1 criteria open; no meaning change, status kept (approved until STEP-M14-290 is done). Rev 1: 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
-source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 1 — "a self-hosted hem-playground module per CI job (Linux, gcc/wolfSSL; matrix policy 0x0 / 0x7; an in-job init with a loopback guard; Windows stays unit only). The hosted module stays the developers' target; no pool"; decision 2 — api.encedo.com: "ALL of it — the init's check-in and every cloud-contacting test, the disruptive ones included"; decision 4 — trigger: workflow_dispatch and release-candidate / release tags (v*), ordinary pushes stay unit only); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-BUILD-012 (approved)", its text as this statement; ARCHITECTURE.md §1, §9 and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: hem-playground f475f49 in Docker Compose, Caddy on 127.0.0.1:80/443, the module `test.localhost` unseeded with the RTC unset, Caddy's local CA, the self-signed attestation pair, the check-in before `auth/init`) and the lead's prototype `playground-experiment.yml` with its local replay (development d40cb3d, 2026-11-28/29: policy 0x0 integration 29 / 29 + disruptive 4 / 4, policy 0x7 29 / 29 + 4 / 4, about 12.5 min per policy job, no passphrase in the ctest logs; scratch, input to STEP-M14-290); .github/workflows/ci.yml (on: push without filters — tag pushes included —, pull_request, workflow_dispatch; workflow-level `concurrency` group `ci-${{ github.ref }}` with cancel-in-progress) and .github/workflows/release.yml (on: push to main and `v*` tags, workflow_dispatch) as of 2026-11-29; the lead's measurement of the live suite's time on local modules (2026-11-29, scratchpad perf/: of a 667 s integration leg ~270 s request pacing, 196 s the client's PBKDF2 — 600 000 rounds, ~0.56 s × 348 sign-ins — and 184 s the module's 500 ms sign-in delay) and the user's decisions on it: 'Pace 0 before the dispatch (Recommended)' and, asked whether the job's own module may use a low client-side KDF count, 'Now, before the dispatch', then the §6.2 report 'Approve as written (Recommended)' (2026-11-29); src/proto_auth.c:86-97 (the hidden seam ehem_auth_test_set_kdf_iters; init :1767-1769 and login :778-780 derive with the same count); the user's answers 2026-11-29 on the review of the rev-3 implementation: REQ-TEST-008's override vs the -sim check — 'ANY_FIRMWARE wins'; ./dev passing EHEM_TEST_KDF_ITERS through — 'No need to add README warning' (no ./dev guard); the 13 live targets moved from the shared to the static SDK — 'Accept, all static (Recommended)'
+revision: 7   # 2026-12-13 (STEP-M14-320, §6.2 — the user's instruction of 2026-12-13 'hem-playground -> pin current origin/main commit'; the impact report in the step's notes, presented to the user in chat on 2026-12-13 for approval): the pin moves from f475f49 to c740331 (hem-playground's main and the hosted module's commit of 2026-12-13; server/ unchanged but pg.css, the Manager and its SDK moved) — 'The module' bullet, the base-image clause and the final-release sentence; the source line; three rev-7 criteria (the local replay at the pin — ticked; a pre-tag dispatch and the v2.0.0 tag push at the pin — open, STEP-M14-320); implemented → needs-reverify until STEP-M14-320 is done. Rev 6: 2026-12-05 (STEP-M14-300, record only): the v2.0.0-rc1 criterion ticked — ci.yml tag run 47450597333 on 3d4d281, both live legs green on all three labels beside release run 47450597009; the floating base images recorded (node:24-alpine digest and Alpine openssl changed since STEP-M14-290); every criterion ticked, status kept implemented: the statement's playground pin is fixed at STEP-M14-320. Rev 5: 2026-11-30 (STEP-M14-290 done): approved → implemented — every criterion but the v2.0.0-rc1 one ticked: push run 46328045560 (live skipped, every unit leg green) and dispatch 46328263578 (both live legs green on all three labels, 4 min 59 s / 4 min 54 s, the leak check clean, the artifacts the ctest logs only); the rc1 criterion is STEP-M14-300's (already in its implements and DoD). Rev 4: 2026-11-29 (the user's decision on the review of the rev-3 implementation, 'ANY_FIRMWARE wins'): EHEM_TEST_ANY_FIRMWARE=1 switches the whole firmware gate off, the -sim check of a set EHEM_TEST_KDF_ITERS included (REQ-TEST-008 unchanged) — the 'KDF count' bullet and the rev-3 criterion say so; status kept (approved). Rev 3: 2026-11-29 (§6.2, approved by the user 2026-11-29: "Approve as written"): the job runs at a reduced client-side PBKDF2 count — the statement, the new 'KDF count' bullet, criteria 1 and 2, a new criterion; meaning change; status kept (approved until STEP-M14-290 is done). Rev 2: 2026-11-29 (STEP-M14-290, record only): the locally provable criteria ticked with dated evidence (the offline ci.yml check, the init helper, the local replay of the committed job, tests/README) and the replay of record re-run after STEP-M14-288 / 289 / 287 changed code (last: tree identity c07c2def…a174f); the push / dispatch / rc1 criteria open; no meaning change, status kept (approved until STEP-M14-290 is done). Rev 1: 2026-11-29: created and approved with the §6.2 impact report of the STEP-M14-290 decisions (user, 'OK').
+source: user decisions 2026-11-29 (STEP-M14-290 questions: decision 1 — "a self-hosted hem-playground module per CI job (Linux, gcc/wolfSSL; matrix policy 0x0 / 0x7; an in-job init with a loopback guard; Windows stays unit only). The hosted module stays the developers' target; no pool"; decision 2 — api.encedo.com: "ALL of it — the init's check-in and every cloud-contacting test, the disruptive ones included"; decision 4 — trigger: workflow_dispatch and release-candidate / release tags (v*), ordinary pushes stay unit only); §6.2 impact report approved by the user 2026-11-29 ('OK') — "NEW REQ-BUILD-012 (approved)", its text as this statement; ARCHITECTURE.md §1, §9 and §11 M14 phase 6 (decision record of 2026-11-29); the STEP-M14-280 experiment (2026-11-27: hem-playground f475f49 in Docker Compose, Caddy on 127.0.0.1:80/443, the module `test.localhost` unseeded with the RTC unset, Caddy's local CA, the self-signed attestation pair, the check-in before `auth/init`) and the lead's prototype `playground-experiment.yml` with its local replay (development d40cb3d, 2026-11-28/29: policy 0x0 integration 29 / 29 + disruptive 4 / 4, policy 0x7 29 / 29 + 4 / 4, about 12.5 min per policy job, no passphrase in the ctest logs; scratch, input to STEP-M14-290); .github/workflows/ci.yml (on: push without filters — tag pushes included —, pull_request, workflow_dispatch; workflow-level `concurrency` group `ci-${{ github.ref }}` with cancel-in-progress) and .github/workflows/release.yml (on: push to main and `v*` tags, workflow_dispatch) as of 2026-11-29; the lead's measurement of the live suite's time on local modules (2026-11-29, scratchpad perf/: of a 667 s integration leg ~270 s request pacing, 196 s the client's PBKDF2 — 600 000 rounds, ~0.56 s × 348 sign-ins — and 184 s the module's 500 ms sign-in delay) and the user's decisions on it: 'Pace 0 before the dispatch (Recommended)' and, asked whether the job's own module may use a low client-side KDF count, 'Now, before the dispatch', then the §6.2 report 'Approve as written (Recommended)' (2026-11-29); src/proto_auth.c:86-97 (the hidden seam ehem_auth_test_set_kdf_iters; init :1767-1769 and login :778-780 derive with the same count); the user's answers 2026-11-29 on the review of the rev-3 implementation: REQ-TEST-008's override vs the -sim check — 'ANY_FIRMWARE wins'; ./dev passing EHEM_TEST_KDF_ITERS through — 'No need to add README warning' (no ./dev guard); the 13 live targets moved from the shared to the static SDK — 'Accept, all static (Recommended)'; the user's decision of 2026-12-13 on the 2.0.0 pin (STEP-M14-320): 'hem-playground -> pin current origin/main commit' — c740331faca2835cb5ce883f5ea39add7b1c1330 that day
 depends_on: ["REQ-BUILD-002", "REQ-TEST-002", "REQ-TEST-007", "REQ-TEST-008", "REQ-TEST-010"]
 supersedes: null
 superseded_by: null
@@ -42,8 +42,10 @@ passphrase.
   '0x7']`, `fail-fast: false`, a job timeout, `permissions: contents:
   read`, no `secrets.` reference.
 - **The module:** hem-playground checked out at a full 40-hex commit
-  (f475f49f0d85c915977a7e0544720f994b75ea17, the hosted module's commit of
-  2026-11-26, until a step changes it) without persisted credentials, its
+  (c740331faca2835cb5ce883f5ea39add7b1c1330 since rev 7 — the 2.0.0 pin,
+  hem-playground's `main` and the hosted module's commit of 2026-12-13;
+  before it f475f49f0d85c915977a7e0544720f994b75ea17, the hosted module's
+  commit of 2026-11-26) without persisted credentials, its
   `manager` submodule over HTTPS; the job stops unless the resolved Compose
   model publishes ports on `127.0.0.1` only — Caddy's, no other service's,
   no host networking; `.env` generated in the job (random
@@ -53,13 +55,14 @@ passphrase.
   local root taken from the container; torn down (`docker compose down -v`)
   and the generated files removed in an `always()` step. The commit pins
   the playground's code only: its base images (`node:24-alpine`,
-  `redis:7.4-alpine`, `caddy:2.10-alpine` at f475f49) and the Alpine
+  `redis:7.4-alpine`, `caddy:2.10-alpine` at f475f49 and c740331) and the Alpine
   `openssl` package float, so the job writes the resolved image digests and
   the `openssl` package version to the job summary next to the commit.
   Before the final release the virtual HEM is tied to a specific
   hem-playground commit or tag (user note 2026-11-29): the release gate
-  STEP-M14-320 fixes the pin and records it, with the digests, in the
-  release records; a branch ref is never used.
+  STEP-M14-320 fixes the pin — c740331, the user's decision of
+  2026-12-13 — and records it, with the digests, in the release records
+  (docs/RELEASING.md, "The virtual HEM pin"); a branch ref is never used.
 - **The init:** the passphrase is generated in the job into a 0600 file
   under `$RUNNER_TEMP` and masked; the committed init helper (REQ-TEST-010
   guard, `EHEM_TEST_DISPOSABLE=1`) checks in (the fresh module has no RTC;
@@ -398,3 +401,36 @@ starts only on a dispatch or a `v*` tag push, both deliberate acts.
       mirror, the Ubuntu archive, api.encedo.com —, what it records, what it
       uploads and the leak check, the timeouts, Windows, the `ci_workflow`
       check, "Replay it locally") and "Live-test timeouts".
+- [x] Rev 7, the 2.0.0 pin (STEP-M14-320): ci.yml's hem-playground checkout
+      names c740331faca2835cb5ce883f5ea39add7b1c1330, the `ci_workflow`
+      check passes, and a local replay of the job at that commit is green
+      on both policies and all three labels. — 2026-12-13: the commit is
+      hem-playground's `main` (`git ls-remote`, `v1.0.1-22-gc740331`,
+      2026-12-13); against f475f49 it changes the Manager submodule
+      (171dde8 → 66ba2b7), the unused top-level `sdk` submodule, the
+      Dockerfile and `deploy/deploy.sh` (an optional `MANAGER_COMMIT`
+      build argument), `server/web/pg.css`, the README and the
+      playground's own tests — `server/` (the simulator) unchanged but
+      `pg.css`. The hosted module's pages show
+      `v1.0.1 (c740331)` and its `fwv` `Encedo nGINE FW v1.3.1-sim` the
+      same day. Replay 10:25:04-10:33:50Z on the dev host (a fresh clone,
+      Compose project `ehem-replay`, `127.0.0.1:443`, the job's own steps
+      — `.env`, the loopback check, build, `playground_init`, the three
+      labels, the leak check, `down -v`; the SDK at 5c2a84d, gcc and
+      wolfSSL, `EHEM_TEST_PACE_MS=0`, `EHEM_TEST_KDF_ITERS=1000`, one
+      attempt per test; no container, volume or image of the project
+      left afterwards): policy 0x0 — `integration` 30/30 (222 s),
+      `disruptive` 4/4 (16 s), `disposable` 2/2 (13 s); policy 0x7 — the
+      same counts and times; none skipped, no passphrase in any log; the
+      fresh module `fwv` `Encedo nGINE FW v1.3.1-sim`, `inited: False
+      rtc: unset`. Images: `node:24-alpine@sha256:0b019592…77c4`,
+      `redis@sha256:7f7d30b7…7fbe`, `caddy@sha256:4c6e91c6…530d` (redis
+      and caddy the local tags, not pulled), Alpine `openssl-3.5.10-r0`.
+- [ ] Rev 7: a dispatch of ci.yml at the pin on the commit to be released
+      (after the user's push, before `v2.0.0` is tagged — docs/RELEASING.md
+      "Final release") runs both `live` legs green, all three labels, none
+      skipped; run id (STEP-M14-320).
+- [ ] Rev 7: the `v2.0.0` tag push runs both `live` legs green at the pin,
+      all three labels, none skipped; the run id, and the image digests and
+      `openssl` version from its job summary, recorded here and in
+      docs/RELEASING.md (STEP-M14-320).

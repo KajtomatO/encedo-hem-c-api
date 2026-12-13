@@ -87,8 +87,8 @@ tests/support/integration_env.h) reboots the module, then declares it
 back only when a status probe has **failed** first (a down gap) and a
 later one answers. The virtual HEM shows no gap: hem-playground swaps in
 the new boot inside the reboot request itself (`server/sim/index.mjs:184`
-at the commit the CI job pins, f475f49; the "Reboots take time" bullet
-above), so every probe answers and the hook gives up at its bound —
+at the commit the CI job pins, c740331 — unchanged since f475f49; the
+"Reboots take time" bullet above), so every probe answers and the hook gives up at its bound —
 `[reboot-each] device did not return within the bound (180 s / 180
 status probes; …) — aborting`, exit 1 — in every live binary it runs in,
 the `disruptive` ones included, after rebooting the module each time;
